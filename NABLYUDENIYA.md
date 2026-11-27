@@ -12,7 +12,7 @@
 
 На Node 24.12.0 я дважды вызвал собранные `exportDocx` и `importDocx` профиля `standard` для одного и того же абзаца `Привет, host 🦊`. Текст оба раза вернулся тем же: `Привет, host 🦊`. Файл — нет.
 
-Первый запуск: 9533 байта, sha256 `4bbf873647dfa6d770532ef269d1c17d6c6fed092bd7df1a8d62380f57a86b2b`, в `docProps/core.xml` метки `dcterms:created` и `dcterms:modified` равны `2026-11-27T18:58:45.035Z`. Второй запуск: 9536 байт, sha256 `d9602c5c92c08561da19a984df5b83a35c9975f8f3cd50b1bc6475f3637a621c`, `dcterms:created` равен `2026-11-27T18:58:46.321Z`, а `dcterms:modified` — `2026-11-27T18:58:46.322Z`.
+Первый запуск: 9533 байта, sha256 `009ad751b37c114215d9d2c0e185b7a69dc2604d7d5b5c6d1e161a0d9ed8f393`, в `docProps/core.xml` метки `dcterms:created` и `dcterms:modified` равны `2026-11-27T19:02:09.604Z`. Второй запуск: 9536 байт, sha256 `2549ba300dc9288bf66868780970e77ec35aa1a920830fd0db77fbfdd5685caa`, `dcterms:created` равен `2026-11-27T19:02:10.875Z`, а `dcterms:modified` — `2026-11-27T19:02:10.876Z`.
 
 Эти часы пишет конструктор `Document` из библиотеки `docx` в `packages/docx/src/ooxml/exporter.ts`: туда передаются `creator` и `lastModifiedBy`, но не фиксированные `created` и `modified`.
 
