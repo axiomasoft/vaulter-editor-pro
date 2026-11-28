@@ -561,6 +561,7 @@ interface ParseContext {
   styles: StyleRegistry
   numbering: Map<number, ParsedNumbering>
   rels: ReadonlyMap<string, ParsedRelationship>
+  relsByPart: ReadonlyMap<string, ReadonlyMap<string, ParsedRelationship>>
   entries: Record<string, Uint8Array>
   validatedMedia: Map<string, ValidatedMediaAsset>
   quotas?: ZipQuotas
@@ -1568,10 +1569,7 @@ function parseHeaderFooterPart(
     return null
   }
   const relsPath = partPath.replace(/^word\/([^/]+)$/, 'word/_rels/$1.rels')
-  let partRels = baseCtx.rels
-  if (entries[relsPath]) {
-    partRels = parseRelationships(decodeUtf8(entries[relsPath]), 'word', relsPath)
-  }
+  const partRels = baseCtx.relsByPart.get(relsPath.toLowerCase()) ?? baseCtx.rels
   const root = parseXmlPart(decodeUtf8(entries[partPath]), partPath)
   const localCtx: ParseContext = {
     ...baseCtx,
@@ -1602,10 +1600,7 @@ function parseNotesPart(
     return []
   }
   const relsPath = partPath.replace(/^word\/([^/]+)$/, 'word/_rels/$1.rels')
-  let partRels = baseCtx.rels
-  if (entries[relsPath]) {
-    partRels = parseRelationships(decodeUtf8(entries[relsPath]), 'word', relsPath)
-  }
+  const partRels = baseCtx.relsByPart.get(relsPath.toLowerCase()) ?? baseCtx.rels
   const root = parseXmlPart(decodeUtf8(entries[partPath]), partPath)
   const localCtx: ParseContext = {
     ...baseCtx,
@@ -1786,11 +1781,12 @@ export async function importOoxmlToIntermediate(
   // Enforce strict External relationship allowlist across ALL .rels files in the archive.
   const relsByPart = new Map<string, Map<string, ParsedRelationship>>()
   for (const [entryName, entryBytes] of Object.entries(entries)) {
-    if (entryName.endsWith('.rels')) {
-      const relsIdx = entryName.indexOf('/_rels/')
+    const partKey = entryName.toLowerCase()
+    if (partKey.endsWith('.rels')) {
+      const relsIdx = partKey.indexOf('/_rels/')
       const baseDir = relsIdx === -1 ? '' : entryName.slice(0, relsIdx)
       const parsedRels = parseRelationships(decodeUtf8(entryBytes), baseDir, entryName)
-      relsByPart.set(entryName, parsedRels)
+      relsByPart.set(partKey, parsedRels)
     }
   }
 
@@ -1838,6 +1834,7 @@ export async function importOoxmlToIntermediate(
     styles,
     numbering,
     rels: docRels,
+    relsByPart,
     entries,
     validatedMedia,
     quotas: options.quotas,
