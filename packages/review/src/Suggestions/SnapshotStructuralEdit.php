@@ -437,7 +437,7 @@ final readonly class SnapshotStructuralEdit
         $newNodeType = self::strVal($input->payload['new_node_type'] ?? null, 'paragraph');
         $newAttrs = self::stringMapOrEmpty($input->payload['new_attrs'] ?? null);
         $position = self::strVal($input->payload['position'] ?? null, 'after');
-        $offset = self::intVal($input->payload['offset_utf16'] ?? $input->from, $input->from);
+        $offset = self::blockSplitOffset($input->payload, $input->from);
 
         if (in_array($newBlockId, BlockIdentity::extractIds($doc), true)) {
             throw new SuggestionConflictException('The target new_block_id already exists in the document.');
@@ -516,6 +516,12 @@ final readonly class SnapshotStructuralEdit
         }
 
         return $updated;
+    }
+
+    /** @param array<string, mixed> $payload */
+    public static function blockSplitOffset(array $payload, int $from): int
+    {
+        return self::intVal($payload['offset_utf16'] ?? $from, $from);
     }
 
     /**
