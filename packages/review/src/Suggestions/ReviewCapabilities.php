@@ -32,6 +32,7 @@ final readonly class ReviewCapabilities
         ListOperation::WrapBullet->value,
         ListOperation::WrapOrdered->value,
         ListOperation::Lift->value,
+        ListOperation::OutdentItem->value,
         ListOperation::ToggleType->value,
         ListOperation::SinkItem->value,
         ListOperation::SplitItem->value,

@@ -13,6 +13,7 @@ enum ListOperation: string
     case WrapBullet = 'wrap_bullet';
     case WrapOrdered = 'wrap_ordered';
     case Lift = 'lift';
+    case OutdentItem = 'outdent_item';
     case ToggleType = 'toggle_type';
     case SinkItem = 'sink_item';
     case SplitItem = 'split_item';
