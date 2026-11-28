@@ -61,6 +61,35 @@ it('indexes the same block text a depth-first lookup finds', function (): void {
         ->and($index->text('missing'))->toBeNull();
 });
 
+it('keeps a repeated quote that sits between two edits in one block', function (): void {
+    $resolver = new SnapshotAnchorResolver;
+    $old = 'the cat and the dog';
+    $anchor = blockTextsAnchor('gap', 12, 15, 'the', ['prefix' => 'and ', 'suffix' => ' dog']);
+
+    $one = $resolver->resolveBlockEdit($anchor, $old, 'the kitten and the dog');
+    $two = $resolver->resolveBlockEdit($anchor, $old, 'the kitten and the puppy');
+
+    expect($one->state)->toBe(AnchorState::Attached)
+        ->and($one->selectorPayload['from_utf16'])->toBe(15)
+        ->and($one->selectorPayload['to_utf16'])->toBe(18)
+        ->and($two->state)->toBe(AnchorState::Attached)
+        ->and($two->selectorPayload['from_utf16'])->toBe(15)
+        ->and($two->selectorPayload['to_utf16'])->toBe(18)
+        ->and($two->quoteText)->toBe('the');
+});
+
+it('detaches a quote when either side of an interior match is ambiguous', function (string $before, string $after, int $from): void {
+    $anchor = blockTextsAnchor('ambiguous', $from, $from + 4, 'word');
+    $result = (new SnapshotAnchorResolver)->resolveBlockEdit($anchor, $before, $after);
+
+    expect($result->state)->toBe(AnchorState::Detached)
+        ->and($result->quoteText)->toBe('word');
+})->with([
+    ['Aword BwordC', 'XwordY', 1],
+    ['Aword BwordC', 'XwordY', 7],
+    ['AwordB', 'Xword YwordZ', 1],
+]);
+
 it('resolves every anchor of a write from the indexes exactly as from the documents', function (): void {
     $old = ['type' => 'doc', 'content' => [
         blockTextsParagraph('a', 'keep the quote here'),
