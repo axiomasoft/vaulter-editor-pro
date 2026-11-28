@@ -2478,6 +2478,11 @@ export function decorateDocumentForExport(
       const nextContent: TipTapNode[] = []
       let pos = 0
       let insertedAtZero = false
+      // One accepted replacement for the whole UTF-16 range. A mark boundary
+      // splits the range into several runs; emitting `after` on each run
+      // duplicates the accepted text.
+      let replaceInsertionMarks: TipTapMark[] | null = null
+      let replaceEmitted = false
 
       const buildSuggMark = (
         type: 'add' | 'delete' | 'replaceDeletion' | 'replaceInsertion' | 'markChange',
@@ -2495,6 +2500,26 @@ export function decorateDocumentForExport(
           ...extra,
         },
       })
+
+      const pushReplacement = (marks: readonly TipTapMark[]): void => {
+        if (replaceEmitted) return
+        replaceEmitted = true
+        const after = s.after ?? ''
+        if (after === '') return
+        if (projection === 'proposed') {
+          nextContent.push({
+            type: 'text',
+            text: after,
+            ...(marks.length > 0 ? { marks: [...marks] } : {}),
+          })
+          return
+        }
+        nextContent.push({
+          type: 'text',
+          text: after,
+          marks: [...marks, buildSuggMark('replaceInsertion', `${s.id}_ins`)],
+        })
+      }
 
       if (s.kind === 'insert' && from === 0 && current.length === 0) {
         if (projection === 'proposed') {
@@ -2575,28 +2600,17 @@ export function decorateDocumentForExport(
             })
           }
         } else if (s.kind === 'replace') {
-          if (projection === 'proposed') {
-            nextContent.push({
-              type: 'text',
-              text: s.after ?? '',
-              ...(inline.marks ? { marks: inline.marks } : {}),
-            })
-          } else {
-            if (mid !== '') {
-              nextContent.push({
-                ...inline,
-                text: mid,
-                marks: [...(inline.marks ?? []), buildSuggMark('replaceDeletion', s.id)],
-              })
-            }
-            if ((s.after ?? '') !== '') {
-              nextContent.push({
-                ...inline,
-                text: s.after ?? '',
-                marks: [...(inline.marks ?? []), buildSuggMark('replaceInsertion', `${s.id}_ins`)],
-              })
-            }
+          if (replaceInsertionMarks === null) {
+            replaceInsertionMarks = [...(inline.marks ?? [])]
           }
+          if (projection === 'review' && mid !== '') {
+            nextContent.push({
+              ...inline,
+              text: mid,
+              marks: [...(inline.marks ?? []), buildSuggMark('replaceDeletion', s.id)],
+            })
+          }
+          if (end >= to) pushReplacement(replaceInsertionMarks)
         } else if (s.kind === 'mark_change') {
           const markName = String(s.payload?.mark_name ?? 'bold')
           const op = String(s.payload?.operation ?? 'added')
@@ -2622,6 +2636,10 @@ export function decorateDocumentForExport(
         }
 
         if (post !== '') nextContent.push({ ...inline, text: post })
+      }
+
+      if (s.kind === 'replace' && replaceInsertionMarks !== null) {
+        pushReplacement(replaceInsertionMarks)
       }
 
       if (s.kind === 'insert' && !insertedAtZero) {
