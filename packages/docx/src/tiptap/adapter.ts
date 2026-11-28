@@ -1087,6 +1087,19 @@ function attachSnapshotAnchorsToBlocks(
         const nextInlines: IntermediateInline[] = []
         let offset = 0
         for (const inline of block.inlines) {
+          // Host UTF-16 offsets count a hard break as one character, the same as textBetween(..., '\n').
+          if (inline.type === 'hardBreak') {
+            const start = offset
+            offset += 1
+            if (offset <= cand.from || start >= cand.to) {
+              nextInlines.push(inline)
+              continue
+            }
+            const ids = new Set(inline.commentIds ?? [])
+            ids.add(cand.discussionId)
+            nextInlines.push({ ...inline, commentIds: [...ids] })
+            continue
+          }
           if (inline.type !== 'text') {
             nextInlines.push(inline)
             continue
