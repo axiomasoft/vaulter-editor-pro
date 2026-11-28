@@ -101,11 +101,10 @@ final readonly class SnapshotAnchorResolver
             return $this->sameText($anchor, $oldText, $from, $to);
         }
 
-        [$delStart, $delEnd, $insLen] = $this->computeSingleEditSpan($oldText, $newText);
-        $delta = $insLen - ($delEnd - $delStart);
+        $hunks = $this->editHunks($this->toUtf16Units($oldText), $this->toUtf16Units($newText), 0);
 
-        $newFrom = $this->mapStartOffset($from, $delStart, $delEnd, $insLen, $delta);
-        $newTo = $this->mapEndOffset($to, $delStart, $delEnd, $delta);
+        $newFrom = $this->mapThroughHunks($from, $hunks, false);
+        $newTo = $this->mapThroughHunks($to, $hunks, true);
 
         if ($newFrom >= $newTo) {
             // Another copy in the old text could survive even when this range was deleted.
@@ -278,31 +277,129 @@ final readonly class SnapshotAnchorResolver
         return [$from, $to];
     }
 
-    /** @return array{0: int, 1: int, 2: int} [delStart, delEnd, insLen] in UTF-16 code units */
-    private function computeSingleEditSpan(string $oldText, string $newText): array
+    /**
+     * Hunks of a block rewrite, in order, as [delStart, delEnd, insLen] on the old text.
+     * A shared interior of at least four UTF-16 units stays put, so two edits in one
+     * block do not swallow the unchanged text between them. One short common letter
+     * does not split a single replacement.
+     *
+     * @param  list<string>  $oldUnits
+     * @param  list<string>  $newUnits
+     * @return list<array{0: int, 1: int, 2: int}>
+     */
+    private function editHunks(array $oldUnits, array $newUnits, int $oldOffset): array
     {
-        $oldUnits = $this->toUtf16Units($oldText);
-        $newUnits = $this->toUtf16Units($newText);
-        $oldLen = count($oldUnits);
-        $newLen = count($newUnits);
-
         $prefix = 0;
-        $minLen = min($oldLen, $newLen);
+        $minLen = min(count($oldUnits), count($newUnits));
         while ($prefix < $minLen && $oldUnits[$prefix] === $newUnits[$prefix]) {
             $prefix++;
         }
-
-        $suffix = 0;
-        $maxSuffix = min($oldLen - $prefix, $newLen - $prefix);
-        while ($suffix < $maxSuffix && $oldUnits[$oldLen - 1 - $suffix] === $newUnits[$newLen - 1 - $suffix]) {
-            $suffix++;
+        if ($prefix > 0) {
+            $oldUnits = array_slice($oldUnits, $prefix);
+            $newUnits = array_slice($newUnits, $prefix);
+            $oldOffset += $prefix;
         }
 
-        $delStart = $prefix;
-        $delEnd = $oldLen - $suffix;
-        $insLen = ($newLen - $suffix) - $prefix;
+        $suffix = 0;
+        $maxSuffix = min(count($oldUnits), count($newUnits));
+        while ($suffix < $maxSuffix && $oldUnits[count($oldUnits) - 1 - $suffix] === $newUnits[count($newUnits) - 1 - $suffix]) {
+            $suffix++;
+        }
+        if ($suffix > 0) {
+            $oldUnits = array_slice($oldUnits, 0, count($oldUnits) - $suffix);
+            $newUnits = array_slice($newUnits, 0, count($newUnits) - $suffix);
+        }
 
-        return [$delStart, $delEnd, $insLen];
+        if ($oldUnits === [] && $newUnits === []) {
+            return [];
+        }
+        if ($oldUnits === [] || $newUnits === []) {
+            return [[$oldOffset, $oldOffset + count($oldUnits), count($newUnits)]];
+        }
+
+        $shared = $this->longestSharedSlice($oldUnits, $newUnits);
+        if ($shared === null) {
+            return [[$oldOffset, $oldOffset + count($oldUnits), count($newUnits)]];
+        }
+        [$oldStart, $newStart, $length] = $shared;
+        $left = $this->editHunks(array_slice($oldUnits, 0, $oldStart), array_slice($newUnits, 0, $newStart), $oldOffset);
+        $right = $this->editHunks(
+            array_slice($oldUnits, $oldStart + $length),
+            array_slice($newUnits, $newStart + $length),
+            $oldOffset + $oldStart + $length,
+        );
+
+        return [...$left, ...$right];
+    }
+
+    /**
+     * @param  list<string>  $oldUnits
+     * @param  list<string>  $newUnits
+     * @return array{0: int, 1: int, 2: int}|null
+     */
+    private function longestSharedSlice(array $oldUnits, array $newUnits): ?array
+    {
+        $oldCount = count($oldUnits);
+        $newCount = count($newUnits);
+        if ($oldCount === 0 || $newCount === 0 || $oldCount * $newCount > 250_000) {
+            return null;
+        }
+
+        $bestLength = 0;
+        $bestOld = 0;
+        $bestNew = 0;
+        $previous = array_fill(0, $newCount + 1, 0);
+        for ($oldIndex = 1; $oldIndex <= $oldCount; $oldIndex++) {
+            $current = array_fill(0, $newCount + 1, 0);
+            for ($newIndex = 1; $newIndex <= $newCount; $newIndex++) {
+                if ($oldUnits[$oldIndex - 1] !== $newUnits[$newIndex - 1]) {
+                    continue;
+                }
+                $current[$newIndex] = $previous[$newIndex - 1] + 1;
+                if ($current[$newIndex] > $bestLength) {
+                    $bestLength = $current[$newIndex];
+                    $bestOld = $oldIndex - $bestLength;
+                    $bestNew = $newIndex - $bestLength;
+                }
+            }
+            $previous = $current;
+        }
+
+        return $bestLength >= 4 ? [$bestOld, $bestNew, $bestLength] : null;
+    }
+
+    /**
+     * @param  list<array{0: int, 1: int, 2: int}>  $hunks
+     */
+    private function mapThroughHunks(int $point, array $hunks, bool $isEnd): int
+    {
+        $shift = 0;
+        foreach ($hunks as [$delStart, $delEnd, $insLen]) {
+            $delta = $insLen - ($delEnd - $delStart);
+            if ($delStart === $delEnd) {
+                if ($isEnd ? $point <= $delStart : $point < $delStart) {
+                    return $point + $shift;
+                }
+                $shift += $delta;
+
+                continue;
+            }
+            if ($isEnd) {
+                if ($point <= $delStart) {
+                    return $point + $shift;
+                }
+                if ($point <= $delEnd) {
+                    return $delStart + $shift;
+                }
+            } elseif ($point < $delStart) {
+                return $point + $shift;
+            } elseif ($point < $delEnd) {
+                return $delStart + $shift + $insLen;
+            }
+            $shift += $delta;
+        }
+
+        return $point + $shift;
     }
 
     /** @return list<string> */
@@ -315,38 +412,6 @@ final readonly class SnapshotAnchorResolver
         $be = mb_convert_encoding($text, 'UTF-16BE', 'UTF-8');
 
         return str_split($be, 2);
-    }
-
-    private function mapStartOffset(int $from, int $delStart, int $delEnd, int $insLen, int $delta): int
-    {
-        if ($delStart === $delEnd) {
-            // Pure insertion: assoc = 0 moves start right when inserted exactly at `from`.
-            return $from >= $delStart ? $from + $insLen : $from;
-        }
-        if ($from < $delStart) {
-            return $from;
-        }
-        if ($from < $delEnd) {
-            return $delStart + $insLen;
-        }
-
-        return $from + $delta;
-    }
-
-    private function mapEndOffset(int $to, int $delStart, int $delEnd, int $delta): int
-    {
-        if ($delStart === $delEnd) {
-            // Pure insertion: assoc = -1 keeps end left when inserted exactly at `to`.
-            return $to <= $delStart ? $to : $to + $delta;
-        }
-        if ($to <= $delStart) {
-            return $to;
-        }
-        if ($to <= $delEnd) {
-            return $delStart;
-        }
-
-        return $to + $delta;
     }
 
     /** @return list<int> */
