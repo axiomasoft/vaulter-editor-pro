@@ -83,12 +83,16 @@ describe('DOCX corpus D1–D5 roundtrip and loss report', () => {
           <w:p><w:r><w:t>First</w:t></w:r></w:p>
           <w:p><w:r><w:t>Second</w:t></w:r></w:p>
         </w:sdtContent></w:sdt>
+        <w:tbl><w:sdt><w:sdtContent><w:tr><w:sdt><w:sdtContent><w:tc>
+          <w:p><w:r><w:t>Cell</w:t></w:r></w:p>
+        </w:tc></w:sdtContent></w:sdt></w:tr></w:sdtContent></w:sdt></w:tbl>
       </w:body></w:document>`))
     const imported = await importDocx(zipSync(entries), { profile: 'standard' })
     expect(imported.model.sections[0].blocks).toMatchObject([
       { inlines: [{ text: 'A' }, { text: 'B', marks: [{ type: 'bold' }] }, { text: 'C' }] },
       { inlines: [{ text: 'First' }] },
       { inlines: [{ text: 'Second' }] },
+      { type: 'table', rows: [{ cells: [{ blocks: [{ inlines: [{ text: 'Cell' }] }] }] }] },
     ])
     expect(imported.report.diagnostics).toEqual(expect.arrayContaining([
       expect.objectContaining({ feature: 'w:smartTag', action: 'degraded' }),

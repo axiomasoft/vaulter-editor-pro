@@ -1436,7 +1436,8 @@ function parseTable(
         .filter((n) => Number.isFinite(n) && n > 0)
     : []
 
-  const rawRows = findChildren(tblNode, 'tr')
+  const rawRows = Array.from(contentChildren(tblNode, location, ctx.diagnostics), ({ child }) => child)
+    .filter(child => child.localName === 'tr')
   const rows: IntermediateTableRow[] = []
   // Track originating cells for vertical merges keyed by column index.
   const openVerticalMerges = new Map<number, IntermediateTableCell>()
@@ -1456,7 +1457,8 @@ function parseTable(
       hRuleRaw === 'exact' || hRuleRaw === 'atLeast' || hRuleRaw === 'auto' ? hRuleRaw : null
 
     const cells: IntermediateTableCell[] = []
-    const rawCells = findChildren(tr, 'tc')
+    const rawCells = Array.from(contentChildren(tr, `${location}.row[${r}]`, ctx.diagnostics), ({ child }) => child)
+      .filter(child => child.localName === 'tc')
     let colCursor = 0
 
     for (let c = 0; c < rawCells.length; c += 1) {
