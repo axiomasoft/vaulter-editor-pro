@@ -341,14 +341,19 @@ final readonly class ExchangeOperations implements DriveExtension
         }
 
         $applied = $job->state === ExchangeJobState::Applied;
+        $appliedGeneration = null;
+        $appliedPosition = null;
+        if ($applied) {
+            [$appliedGeneration, $appliedPosition] = $this->appliedCoordinates($nodeSnap->id, $job, $docMeta);
+        }
 
         return new ExchangePreviewData(
             job: $job,
             previewDocument: $previewDoc,
             semantic: $semantic,
             writeMode: $applied ? $docMeta['write_mode'] : null,
-            appliedGeneration: $applied ? $docMeta['collab_epoch'] : null,
-            appliedPosition: $applied ? $docMeta['state_version'] : null,
+            appliedGeneration: $appliedGeneration,
+            appliedPosition: $appliedPosition,
         );
     }
 
@@ -747,6 +752,30 @@ final readonly class ExchangeOperations implements DriveExtension
                 default => ExchangeException::stalePreview($conflict->reason),
             };
         }
+    }
+
+    /**
+     * @param  array{collab_epoch: int, state_version: int, tenant_id: int|string, ...}  $docMeta
+     * @return array{0: int, 1: int}
+     */
+    private function appliedCoordinates(string $nodeId, ExchangeJobData $job, array $docMeta): array
+    {
+        if ($job->applyReceiptId !== null && ! $this->context->actor->isSystem()) {
+            // A settled journal receipt retains its marker across replay expiry and mode changes.
+            try {
+                $marker = $this->resolveCommandJournal()?->receiptMarker(
+                    $this->buildCommandActor($nodeId, $docMeta['tenant_id']),
+                    $job->applyReceiptId,
+                );
+                if ($marker !== null) {
+                    return [$marker['generation'], $marker['position']];
+                }
+            } catch (NodeNotFoundException) {
+                // A snapshot job can be read without a collaboration identity.
+            }
+        }
+
+        return [$docMeta['collab_epoch'], $docMeta['state_version']];
     }
 
     private function syncPendingJournalState(string $nodeId, ExchangeJobData $job): ?ExchangeJobData
