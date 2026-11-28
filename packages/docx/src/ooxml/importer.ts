@@ -892,8 +892,17 @@ function parseRunElement(
         ...(revision ? { revision } : {}),
         ...(formattingChange ? { formattingChange } : {}),
       })
-    } else if (child.localName === 'br') {
-      const brType = getAttr(child, 'w:type', 'type')
+    } else if (child.localName === 'tab') {
+      out.push({
+        type: 'text',
+        text: '\t',
+        marks,
+        ...(commentIds.length > 0 ? { commentIds } : {}),
+        ...(revision ? { revision } : {}),
+        ...(formattingChange ? { formattingChange } : {}),
+      })
+    } else if (child.localName === 'cr' || child.localName === 'br') {
+      const brType = child.localName === 'br' ? getAttr(child, 'w:type', 'type') : null
       if (brType !== 'page') {
         out.push({
           type: 'hardBreak',
