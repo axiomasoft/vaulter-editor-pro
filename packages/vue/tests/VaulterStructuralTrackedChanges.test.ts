@@ -289,6 +289,25 @@ it.each(['first', 'middle', 'last'])('tracks a nested %s item outdent and restor
   expect(editor.state.doc.eq(editedOriginal)).toBe(true)
 })
 
+it('publishes a captured list outdent only when the editor applies it', () => {
+  const { editor, onStructuralSuggestions } = openStructuralEditor({
+    author: () => 'alice',
+    content: '<ul><li><p data-block-id="parent">A</p><ul><li><p data-block-id="target">B</p></li><li><p data-block-id="next">C</p></li></ul></li></ul><p>End</p>',
+    capabilities: () => ({ ...DEFAULT_REVIEW_CAPABILITIES, list_operations: ['outdent_item'] }),
+  })
+  const before = editor.state.doc
+  before.descendants((node, pos) => {
+    if (node.attrs.blockId === 'target') editor.commands.setTextSelection(pos + 1)
+  })
+  const captured = editor.captureTransaction(() => { editor.commands.liftListItem('listItem') })
+  expect(captured?.steps.length).toBeGreaterThan(1)
+  expect(before.eq(editor.state.doc)).toBe(true)
+  expect(onStructuralSuggestions).not.toHaveBeenCalled()
+  editor.view.dispatch(captured!)
+  expect(onStructuralSuggestions).toHaveBeenCalledTimes(1)
+  expect(onStructuralSuggestions.mock.calls[0][0][0].payload.listOp).toBe('outdent_item')
+})
+
 it('refuses to encode a nested outdent as a list unwrap or indent', () => {
   const { editor, onStructuralSuggestions, onUnsupportedEdit } = openStructuralEditor({
     author: () => 'alice',

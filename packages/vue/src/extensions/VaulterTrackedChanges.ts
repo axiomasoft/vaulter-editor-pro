@@ -501,6 +501,10 @@ export const VaulterTrackedChanges = Extension.create<TrackedChangesOptions, Tra
   },
 
   dispatchTransaction({ transaction, next }) {
+    if (this.editor.isCapturingTransaction) {
+      next(transaction)
+      return
+    }
     const bypass = isHistoryTransaction(transaction) || passthrough.some(key => transaction.getMeta(key) !== undefined)
     const composing = this.storage.composition
     const currentPluginState = REVIEW_TRACKED_PLUGIN_KEY.getState(this.editor.state)
