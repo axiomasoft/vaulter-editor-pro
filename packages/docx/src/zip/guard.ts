@@ -265,12 +265,14 @@ function readUint32LE(bytes: Uint8Array, offset: number): number {
   )
 }
 
+type LocatedZipEntry = ZipEntryMeta & { dataStartOffset: number }
+
 /**
  * Pure-TS Central Directory parser for browser/isomorphic environments before calling `fflate`.
  * Reads EOCD + Central Directory File Headers + Local File Header offsets so `externalFileAttributes`
  * (`S_IFLNK`) and byte-range overlaps are verified identically to Node `yauzl`.
  */
-export function parseZipCentralDirectory(bytes: Uint8Array): ZipEntryMeta[] {
+export function parseZipCentralDirectory(bytes: Uint8Array): LocatedZipEntry[] {
   if (bytes.length < 22) {
     throw new DocxSecurityError('zip_invalid_archive', 'Buffer is too small to be a valid ZIP archive.')
   }
@@ -316,7 +318,7 @@ export function parseZipCentralDirectory(bytes: Uint8Array): ZipEntryMeta[] {
   }
 
   const decoder = new TextDecoder('utf-8', { fatal: false })
-  const entries: ZipEntryMeta[] = []
+  const entries: LocatedZipEntry[] = []
   let cursor = cdOffset
 
   for (let i = 0; i < entryCount; i += 1) {
