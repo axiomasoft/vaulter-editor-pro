@@ -1260,11 +1260,16 @@ it('persists D2, D3, and D4 state atomically only when journal import settles', 
         evidence: ['ranges' => []],
     );
     expect($settled['state'])->toBe('committed');
-    DB::table($tables->table('documents'))->where('node_id', $docNode->id)->update(['state_version' => 2]);
+    DB::table($tables->table('documents'))->where('node_id', $docNode->id)->update(['state_version' => 9]);
+    $command = DB::table($tables->table('collaboration_commands'))->where('command_id', 'journal-d3-cmd')->first();
+    expect($command)->not->toBeNull()
+        ->and((int) $command->to_seq)->not->toBe(9);
 
     $this->getJson($url.'/'.$jobId)
         ->assertOk()
-        ->assertJsonPath('data.state', 'applied');
+        ->assertJsonPath('data.state', 'applied')
+        ->assertJsonPath('data.applied_generation', (int) $command->generation)
+        ->assertJsonPath('data.applied_position', (int) $command->to_seq);
     expect(DB::table($tables->table('node_comments'))->where('node_id', $docNode->id)->count())->toBe(5)
         ->and(DB::table($tables->table('document_comment_anchors'))->count())->toBe(3)
         ->and(DB::table($tables->table('document_sections'))->count())->toBe(1);

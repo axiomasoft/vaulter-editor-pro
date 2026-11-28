@@ -341,14 +341,19 @@ final readonly class ExchangeOperations implements DriveExtension
         }
 
         $applied = $job->state === ExchangeJobState::Applied;
+        $appliedGeneration = null;
+        $appliedPosition = null;
+        if ($applied) {
+            [$appliedGeneration, $appliedPosition] = $this->appliedCoordinates((string) $nodeSnap->id, $job, $docMeta);
+        }
 
         return new ExchangePreviewData(
             job: $job,
             previewDocument: $previewDoc,
             semantic: $semantic,
             writeMode: $applied ? $docMeta['write_mode'] : null,
-            appliedGeneration: $applied ? $docMeta['collab_epoch'] : null,
-            appliedPosition: $applied ? $docMeta['state_version'] : null,
+            appliedGeneration: $appliedGeneration,
+            appliedPosition: $appliedPosition,
         );
     }
 
@@ -747,6 +752,46 @@ final readonly class ExchangeOperations implements DriveExtension
                 default => ExchangeException::stalePreview($conflict->reason),
             };
         }
+    }
+
+    /**
+     * Journal apply coordinates stay on the command (`generation`, `to_seq`) after the
+     * document head moves. Snapshot apply has no separate command row, so the head is
+     * the position the apply wrote.
+     *
+     * @param  array{collab_epoch: int, state_version: int, write_mode: string, tenant_id: int|string}  $docMeta
+     * @return array{0: int, 1: int}
+     */
+    private function appliedCoordinates(string $nodeId, ExchangeJobData $job, array $docMeta): array
+    {
+        $generation = $docMeta['collab_epoch'];
+        $position = $docMeta['state_version'];
+        if ($docMeta['write_mode'] !== 'journal' || $job->applyCommandId === null || $job->applyReceiptId === null) {
+            return [$generation, $position];
+        }
+
+        $journal = $this->resolveCommandJournal();
+        if ($journal === null) {
+            return [$generation, $position];
+        }
+
+        try {
+            $record = $journal->status($this->buildCommandActor($nodeId, $docMeta['tenant_id']), $job->applyCommandId);
+        } catch (RoomWriteConflict) {
+            return [$generation, $position];
+        }
+
+        if (! is_array($record) || ($record['receipt_id'] ?? null) !== $job->applyReceiptId) {
+            return [$generation, $position];
+        }
+        if (is_int($record['generation'] ?? null)) {
+            $generation = $record['generation'];
+        }
+        if (is_int($record['to_seq'] ?? null)) {
+            $position = $record['to_seq'];
+        }
+
+        return [$generation, $position];
     }
 
     private function syncPendingJournalState(string $nodeId, ExchangeJobData $job): ?ExchangeJobData
