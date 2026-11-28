@@ -78,6 +78,18 @@ it('keeps a repeated quote that sits between two edits in one block', function (
         ->and($two->quoteText)->toBe('the');
 });
 
+it('detaches a quote when either side of an interior match is ambiguous', function (string $before, string $after, int $from): void {
+    $anchor = blockTextsAnchor('ambiguous', $from, $from + 4, 'word');
+    $result = (new SnapshotAnchorResolver)->resolveBlockEdit($anchor, $before, $after);
+
+    expect($result->state)->toBe(AnchorState::Detached)
+        ->and($result->quoteText)->toBe('word');
+})->with([
+    ['Aword BwordC', 'XwordY', 1],
+    ['Aword BwordC', 'XwordY', 7],
+    ['AwordB', 'Xword YwordZ', 1],
+]);
+
 it('resolves every anchor of a write from the indexes exactly as from the documents', function (): void {
     $old = ['type' => 'doc', 'content' => [
         blockTextsParagraph('a', 'keep the quote here'),

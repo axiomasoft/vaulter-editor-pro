@@ -346,6 +346,7 @@ final readonly class SnapshotAnchorResolver
         }
 
         $bestLength = 0;
+        $unique = false;
         $bestOld = 0;
         $bestNew = 0;
         $previous = array_fill(0, $newCount + 1, 0);
@@ -357,15 +358,19 @@ final readonly class SnapshotAnchorResolver
                 }
                 $current[$newIndex] = $previous[$newIndex - 1] + 1;
                 if ($current[$newIndex] > $bestLength) {
+                    $unique = true;
                     $bestLength = $current[$newIndex];
                     $bestOld = $oldIndex - $bestLength;
                     $bestNew = $newIndex - $bestLength;
+                } elseif ($current[$newIndex] === $bestLength) {
+                    // Equal alignments cannot establish which copy survived the edit.
+                    $unique = false;
                 }
             }
             $previous = $current;
         }
 
-        return $bestLength >= 4 ? [$bestOld, $bestNew, $bestLength] : null;
+        return $unique && $bestLength >= 4 ? [$bestOld, $bestNew, $bestLength] : null;
     }
 
     /**
