@@ -4,6 +4,7 @@ import { Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
 import {
   AddMarkStep,
+  liftTarget,
   AttrStep,
   RemoveMarkStep,
   ReplaceAroundStep,
@@ -1248,6 +1249,7 @@ function liftedListItem(doc: ProseMirrorNode, step: ReplaceAroundStep, result: P
 
   // The persisted lift operation unwraps the selected item's blocks into the list's parent.
   const range = new NodeRange(start, doc.resolve(step.gapTo), start.depth)
+  if (liftTarget(range) !== start.depth - 2) return null
   const expected = new Transform(doc).lift(range, start.depth - 2)
   return expected.doc.eq(result) ? { item: start.parent, list } : null
 }

@@ -239,6 +239,33 @@ it.each(['only', 'first', 'middle', 'last'])('tracks lifting the %s item and res
   expect(editor.state.doc.eq(before)).toBe(true)
 })
 
+it.each(['Shift-Tab', 'Backspace'])('tracks %s at the start of the only list item', key => {
+  const { editor, onStructuralSuggestions } = openStructuralEditor({
+    author: () => 'alice',
+    content: '<ul><li><p data-block-id="item">Text</p></li></ul><p data-block-id="end">End</p>',
+  })
+  editor.commands.setTextSelection(3)
+  editor.commands.keyboardShortcut(key)
+  const suggestion = onStructuralSuggestions.mock.calls[0]?.[0][0]
+  expect(suggestion).toMatchObject({ kind: 'list_change', blockId: 'item', payload: { listOp: 'lift' } })
+  expect(editor.state.doc.firstChild?.type.name).toBe('paragraph')
+})
+
+it('refuses to encode a nested outdent as a list unwrap or indent', () => {
+  const { editor, onStructuralSuggestions, onUnsupportedEdit } = openStructuralEditor({
+    author: () => 'alice',
+    content: '<ul><li><p data-block-id="outer">A</p><ul><li><p data-block-id="inner">B</p></li></ul></li></ul><p>End</p>',
+  })
+  editor.state.doc.descendants((node, pos) => {
+    if (node.attrs.blockId === 'inner') editor.commands.setTextSelection(pos + 1)
+  })
+  const before = editor.state.doc
+  editor.commands.keyboardShortcut('Shift-Tab')
+  expect(onStructuralSuggestions).not.toHaveBeenCalled()
+  expect(onUnsupportedEdit).toHaveBeenCalled()
+  expect(editor.state.doc.eq(before)).toBe(true)
+})
+
 it('tracks list_change and textual table_change with fresh cell blockIds', () => {
   const { editor, onStructuralSuggestions } = openStructuralEditor({
     author: () => 'alice',
