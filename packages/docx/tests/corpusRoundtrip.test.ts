@@ -71,6 +71,31 @@ describe('DOCX corpus D1–D5 roundtrip and loss report', () => {
     ])
   })
 
+  it('imports visible text in smart tags and content controls and reports wrapper metadata loss', async () => {
+    const blank = await exportDocx({ type: 'doc', content: [{ type: 'paragraph' }] })
+    const entries = unzipSync(blank.binary!)
+    entries['word/document.xml'] = new Uint8Array(encodeUtf8(`
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p><w:r><w:t>A</w:t></w:r><w:smartTag w:element="place">
+          <w:r><w:rPr><w:b/></w:rPr><w:t>B</w:t></w:r>
+        </w:smartTag><w:r><w:t>C</w:t></w:r></w:p>
+        <w:sdt><w:sdtPr><w:alias w:val="Label"/></w:sdtPr><w:sdtContent>
+          <w:p><w:r><w:t>First</w:t></w:r></w:p>
+          <w:p><w:r><w:t>Second</w:t></w:r></w:p>
+        </w:sdtContent></w:sdt>
+      </w:body></w:document>`))
+    const imported = await importDocx(zipSync(entries), { profile: 'standard' })
+    expect(imported.model.sections[0].blocks).toMatchObject([
+      { inlines: [{ text: 'A' }, { text: 'B', marks: [{ type: 'bold' }] }, { text: 'C' }] },
+      { inlines: [{ text: 'First' }] },
+      { inlines: [{ text: 'Second' }] },
+    ])
+    expect(imported.report.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ feature: 'w:smartTag', action: 'degraded' }),
+      expect.objectContaining({ feature: 'w:sdt', action: 'degraded' }),
+    ]))
+  })
+
   it('D1: roundtrips body/table widths, header row, 2x2 merge, bold, link, lists, and units losslessly', async () => {
     const exported = await exportDocx(
       { document: CORPUS_D1.document, sourceMarker: CORPUS_D1.sourceMarker },

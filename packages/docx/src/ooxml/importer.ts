@@ -948,6 +948,28 @@ function parseRunElement(
   return out
 }
 
+/** Walk visible Word content, unwrapping unsupported metadata without importing its properties. */
+function* contentChildren(
+  node: XmlElementNode,
+  path: string,
+  diagnostics: LossReportBuilder,
+): Generator<{ child: XmlElementNode; location: string }> {
+  for (const [index, child] of node.children.entries()) {
+    const location = `${path}[${index}]`
+    if (child.localName !== 'sdt' && child.localName !== 'smartTag') {
+      yield { child, location }
+      continue
+    }
+
+    diagnostics.warn(
+      'CONTENT_WRAPPER_DEGRADED', child.name, location, 'degraded',
+      `Imported the visible content without the ${child.name} metadata.`,
+    )
+    const content = child.localName === 'sdt' ? findChild(child, 'sdtContent') : child
+    if (content) yield* contentChildren(content, location, diagnostics)
+  }
+}
+
 function parseParagraph(
   pNode: XmlElementNode,
   tblStyleId: string | null,
@@ -1093,9 +1115,7 @@ function parseParagraph(
   )
 
   const inlines: IntermediateInline[] = []
-  let idx = 0
-  for (const child of pNode.children) {
-    const childLoc = `${location}.c[${idx++}]`
+  for (const { child, location: childLoc } of contentChildren(pNode, `${location}.c`, ctx.diagnostics)) {
     if (child.localName === 'pPr') {
       continue
     }
@@ -1134,7 +1154,7 @@ function parseParagraph(
           anchor = safeAnchor
         }
       }
-      for (const hChild of child.children) {
+      for (const { child: hChild } of contentChildren(child, childLoc, ctx.diagnostics)) {
         if (hChild.localName === 'r') {
           inlines.push(...parseRunElement(hChild, resolvedP, href, anchor, null, ctx, childLoc))
         }
@@ -1175,7 +1195,7 @@ function parseParagraph(
         )
       }
 
-      for (const revChild of child.children) {
+      for (const { child: revChild, location: revLoc } of contentChildren(child, childLoc, ctx.diagnostics)) {
         if (revChild.localName === 'r') {
           inlines.push(
             ...parseRunElement(revChild, resolvedP, null, null, ctx.revisionsEnabled ? rev : null, ctx, childLoc),
@@ -1195,7 +1215,7 @@ function parseParagraph(
               anchor = safeAnchor
             }
           }
-          for (const hChild of revChild.children) {
+          for (const { child: hChild } of contentChildren(revChild, revLoc, ctx.diagnostics)) {
             if (hChild.localName === 'r') {
               inlines.push(
                 ...parseRunElement(
@@ -1493,9 +1513,8 @@ function parseTable(
               : null
 
       const cellBlocks: IntermediateBlock[] = []
-      let bIdx = 0
-      for (const tcChild of tc.children) {
-        const bLoc = `${location}.row[${r}].cell[${c}].b[${bIdx++}]`
+      const cellPath = `${location}.row[${r}].cell[${c}].b`
+      for (const { child: tcChild, location: bLoc } of contentChildren(tc, cellPath, ctx.diagnostics)) {
         if (tcChild.localName === 'p') {
           cellBlocks.push(...parseParagraph(tcChild, tblStyleId, ctx, bLoc).blocks)
         } else if (tcChild.localName === 'tbl') {
@@ -1854,10 +1873,7 @@ export async function importOoxmlToIntermediate(
   let currentBlocks: IntermediateBlock[] = []
   let pendingBodyBookmarks: IntermediateInline[] = []
   let trailingSectPr: XmlElementNode | null = null
-  let bodyIndex = 0
-
-  for (const child of bodyEl.children) {
-    const loc = `body[${bodyIndex++}]`
+  for (const { child, location: loc } of contentChildren(bodyEl, 'body', diagnostics)) {
     if (child.localName === 'bookmarkStart') {
       const bmName = getAttr(child, 'w:name', 'name')
       if (bmName && bmName !== '_GoBack') {
