@@ -1348,7 +1348,7 @@ final readonly class SuggestionOperations implements DriveExtension
         }
 
         $extra = $row->isStructural() ? $row->targetSelector : [];
-        $this->suggestions->update($query, $row, [
+        $values = [
             'base_position' => $position,
             'target_selector' => SuggestionRepository::selector(
                 $from,
@@ -1359,7 +1359,14 @@ final readonly class SuggestionOperations implements DriveExtension
                 $conflictReason,
                 $conflictWithId,
             ),
-        ]);
+        ];
+        if ($row->kind === SuggestionKind::BlockSplit->value && $from !== $row->from && isset($row->payload['offset_utf16'])) {
+            $payload = $row->payload;
+            $payload['offset_utf16'] = $from;
+            $values['payload'] = json_encode($payload, JSON_THROW_ON_ERROR);
+        }
+
+        $this->suggestions->update($query, $row, $values);
     }
 
     /**
@@ -1508,6 +1515,7 @@ final readonly class SuggestionOperations implements DriveExtension
     private function hasTextRange(TextSuggestion $row): bool
     {
         return ! $row->isStructural()
+            || $row->kind === SuggestionKind::BlockSplit->value
             || $row->kind === SuggestionKind::MarkChange->value
             || ($row->kind === SuggestionKind::AttrChange->value && ($row->payload['node_type'] ?? null) === 'link');
     }

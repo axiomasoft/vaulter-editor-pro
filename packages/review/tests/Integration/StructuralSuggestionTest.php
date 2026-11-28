@@ -594,3 +594,25 @@ it('rejects unsupported structures before mutation and exposes HTTP capabilities
     expect(implode('', array_column($updatedPara, 'text')))->toBe('Alpha Delta');
     expect($reviewMgr->list($node->id))->toHaveCount(2);
 });
+
+it('rebases a pending block split after accepting a shorter replacement before it', function (): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $review = app(ReviewManager::class)->suggestions($drive);
+    $node = $docs->create('rebase-split', 'vaulter/rich-text', makeStructuralRichDoc());
+    $split = $review->save($node->id, StructuralSuggestionInput::blockSplit(
+        (string) Str::uuid7(), (string) Str::uuid7(), 0, 1, 2, 'p_1', 6, 'structural', 'right',
+    ));
+    $edit = $review->save($node->id, new TextSuggestionInput(
+        (string) Str::uuid7(), (string) Str::uuid7(), 0, 1, 2, 'p_1', 0, 5, 'Alpha', '🦊',
+    ));
+    $review->accept($node->id, $edit->id, 0, $edit->version);
+    $fresh = $review->find($node->id, $split->id);
+    $review->accept($node->id, $fresh->id, 0, $fresh->version);
+    $blocks = docArray($docs, $node)['content'];
+    expect(implode('', array_column($blocks[1]['content'], 'text')))->toBe('🦊 ')
+        ->and(implode('', array_column($blocks[2]['content'], 'text')))->toBe('Beta')
+        ->and([$fresh->from, $fresh->to, $fresh->payload['offset_utf16']])->toBe([3, 3, 3]);
+});
