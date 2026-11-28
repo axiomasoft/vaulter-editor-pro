@@ -1,8 +1,10 @@
+import { NodeRange } from '@tiptap/pm/model'
 import type { Mark, Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
 import {
   AddMarkStep,
+  liftTarget,
   AttrStep,
   RemoveMarkStep,
   ReplaceAroundStep,
@@ -630,6 +632,38 @@ export function trackStructure(
     )
   }
 
+  // Lifting one item out of a list can leave list shells in the slice, just like a wrap.
+  const lifted = steps.length === 1 && steps[0] instanceof ReplaceAroundStep
+    ? liftedListItem(state.doc, steps[0], incoming.doc)
+    : null
+  if (lifted) {
+    if (!isCapabilityAllowed('list_change', capabilities) || !capabilities.list_operations.includes('lift')) {
+      return { status: 'unsupported', reason: 'unsupported_list_op:lift' }
+    }
+    const outgoing = state.tr.step(steps[0])
+    const blockId = firstAddressableBlockId(lifted.item)
+    if (!blockId) return { status: 'unsupported', reason: 'missing_block_id' }
+    cloneMeta(incoming, outgoing)
+    copySelectionSafe(incoming, outgoing)
+
+    const id = createId()
+    const groupId = createId()
+    const payload = {
+      listOp: 'lift',
+      previousListType: lifted.list.type.name,
+      previousListAttrs: { ...lifted.list.attrs },
+      liftedChildCount: lifted.item.childCount,
+      inverseSteps: serializeInverseSteps(state.doc, steps),
+    }
+    const conflict = findOverlapConflict(
+      { suggestionId: id, parentId: null, kind: 'list_change', blockId, from: 0, to: 0, payload },
+      author,
+      existingSuggestions,
+    )
+    const { suggestion, record } = buildRecordAndSuggestion(id, groupId, null, 'list_change', blockId, 0, 0, author, payload, conflict)
+    return { status: 'handled', result: { transaction: outgoing, added: [suggestion], addedRecords: [record], updatedRecords: [], removedIds: [] } }
+  }
+
   // 3. Single ReplaceAroundStep: attr_change (same node type), list toggle, list wrap, list sink, table header toggle, or node_type_change (rejected if disabled)
   if (steps.length === 1 && steps[0] instanceof ReplaceAroundStep) {
     const step = steps[0]
@@ -903,38 +937,6 @@ export function trackStructure(
     const id = createId()
     const groupId = createId()
     const payload = { listOp: 'split_item', newBlockId }
-    const conflict = findOverlapConflict(
-      { suggestionId: id, parentId: null, kind: 'list_change', blockId, from: 0, to: 0, payload },
-      author,
-      existingSuggestions,
-    )
-    const { suggestion, record } = buildRecordAndSuggestion(id, groupId, null, 'list_change', blockId, 0, 0, author, payload, conflict)
-    return { status: 'handled', result: { transaction: outgoing, added: [suggestion], addedRecords: [record], updatedRecords: [], removedIds: [] } }
-  }
-
-  // 7. List lift (removing list/listItem wrapper while preserving block text)
-  if (findAncestorByType(state.doc, steps[0] instanceof ReplaceStep ? steps[0].from + 1 : 0, ['listItem']) && isLiftListTransaction(state.doc, steps)) {
-    if (!isCapabilityAllowed('list_change', capabilities) || !capabilities.list_operations.includes('lift')) {
-      return { status: 'unsupported', reason: 'unsupported_list_op:lift' }
-    }
-    const firstFrom = steps[0] instanceof ReplaceStep || steps[0] instanceof ReplaceAroundStep ? steps[0].from : 0
-    const listAncestor = findAncestorByType(state.doc, firstFrom + 1, ['bulletList', 'orderedList'])
-    const outgoing = state.tr
-    for (const step of steps) outgoing.step(step)
-    const liftedIds = extractBlockIdsFromNode(outgoing.doc)
-    const blockId = liftedIds[0] ?? firstAddressableBlockId(listAncestor?.node ?? outgoing.doc)
-    if (!blockId) return { status: 'unsupported', reason: 'missing_block_id' }
-    cloneMeta(incoming, outgoing)
-    copySelectionSafe(incoming, outgoing)
-
-    const id = createId()
-    const groupId = createId()
-    const payload = {
-      listOp: 'lift',
-      previousListType: listAncestor?.node.type.name ?? 'bulletList',
-      previousListAttrs: listAncestor ? { ...listAncestor.node.attrs } : null,
-      inverseSteps: serializeInverseSteps(state.doc, steps),
-    }
     const conflict = findOverlapConflict(
       { suggestionId: id, parentId: null, kind: 'list_change', blockId, from: 0, to: 0, payload },
       author,
@@ -1239,19 +1241,15 @@ function findFirstTableInRange(doc: ProseMirrorNode, posFrom: number): { pos: nu
   return found
 }
 
-function isLiftListTransaction(doc: ProseMirrorNode, steps: readonly Step[]): boolean {
-  const probe = new Transform(doc)
-  for (const s of steps) {
-    if (probe.maybeStep(s).failed) return false
-  }
-  // Check that at least one paragraph was moved out of a list or reduced list depth cleanly
-  let beforeListCount = 0
-  let afterListCount = 0
-  doc.descendants(n => {
-    if (n.type.name === 'listItem') beforeListCount++
-  })
-  probe.doc.descendants(n => {
-    if (n.type.name === 'listItem') afterListCount++
-  })
-  return afterListCount < beforeListCount
+function liftedListItem(doc: ProseMirrorNode, step: ReplaceAroundStep, result: ProseMirrorNode) {
+  const start = doc.resolve(step.gapFrom)
+  if (start.parent.type.name !== 'listItem' || start.pos !== start.start() || step.gapTo !== start.end()) return null
+  const list = start.node(-1)
+  if (list.type.name !== 'bulletList' && list.type.name !== 'orderedList') return null
+
+  // The persisted lift operation unwraps the selected item's blocks into the list's parent.
+  const range = new NodeRange(start, doc.resolve(step.gapTo), start.depth)
+  if (liftTarget(range) !== start.depth - 2) return null
+  const expected = new Transform(doc).lift(range, start.depth - 2)
+  return expected.doc.eq(result) ? { item: start.parent, list } : null
 }

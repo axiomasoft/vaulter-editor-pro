@@ -345,6 +345,23 @@ function revertListChange(tr: Transform, record: TrackedStructuralRecord, schema
   }
 
   if (listOp === 'lift') {
+    const count = record.payload.liftedChildCount
+    if (typeof count === 'number' && Number.isInteger(count) && count > 0) {
+      const steps = record.payload.inverseSteps
+      if (!Array.isArray(steps) || steps.length !== 1) return false
+      const inverse = Step.fromJSON(schema, steps[0])
+      if (!(inverse instanceof ReplaceAroundStep)) return false
+
+      // Keep edits inside the lifted blocks while rejoining the original list fragments.
+      const start = tr.doc.resolve(anchor.pos)
+      let end = anchor.pos
+      if (start.index() + count > start.parent.childCount) return false
+      for (let i = 0; i < count; i++) end += start.parent.child(start.index() + i).nodeSize
+      return !tr.maybeStep(new ReplaceAroundStep(
+        anchor.pos - (inverse.gapFrom - inverse.from), end + (inverse.to - inverse.gapTo),
+        anchor.pos, end, inverse.slice, inverse.insert, true,
+      )).failed
+    }
     const prevType = String(record.payload.previousListType ?? 'bulletList')
     const prevAttrs = (record.payload.previousListAttrs as Record<string, unknown> | undefined) ?? undefined
     const listType = schema.nodes[prevType]
