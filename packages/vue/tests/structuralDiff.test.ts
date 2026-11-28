@@ -28,6 +28,43 @@ const schema = getSchema([
 ])
 
 describe('Two-stage structural diff (prosemirror-changeset + MarkAwareEncoder + attr_change)', () => {
+  it('does not treat one shared word as the same paragraph', () => {
+    const docA = schema.nodeFromJSON({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'the cat sat' }] }],
+    })
+    const docB = schema.nodeFromJSON({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'the dog ran' }] }],
+    })
+    const diff = computeStructuralDiff(docA, docB)
+    expect(diff.alignments.map((item) => item.kind)).toEqual(['deleted', 'inserted'])
+  })
+
+  it('keeps the surviving paragraphs when a similar middle paragraph is deleted', () => {
+    const paragraph = (text: string) => ({ type: 'paragraph', content: [{ type: 'text', text }] })
+    const docA = schema.nodeFromJSON({
+      type: 'doc',
+      content: [
+        paragraph('please review the timeline'),
+        paragraph('please review the budget'),
+        paragraph('please review the roster'),
+      ],
+    })
+    const docB = schema.nodeFromJSON({
+      type: 'doc',
+      content: [
+        paragraph('please review the timeline'),
+        paragraph('please review the roster'),
+      ],
+    })
+    const diff = computeStructuralDiff(docA, docB)
+    const matched = diff.alignments.filter((item) => item.kind === 'matched').map((item) => item.fromNode?.textContent)
+    expect(matched).toEqual(['please review the timeline', 'please review the roster'])
+    expect(diff.alignments.filter((item) => item.kind === 'deleted').map((item) => item.fromNode?.textContent))
+      .toEqual(['please review the budget'])
+  })
+
   it.each(['list', 'table'])('reports mark-only edits at document positions inside a %s', (kind) => {
     const makeDoc = (bold: boolean) => {
       const paragraph = {
@@ -187,7 +224,8 @@ describe('Two-stage structural diff (prosemirror-changeset + MarkAwareEncoder + 
     const textReads = vi.spyOn(ProseMirrorNode.prototype, 'textContent', 'get')
     try {
       const diff = computeStructuralDiff(before, after)
-      expect(diff.alignments.filter((a) => a.kind === 'matched')).toHaveLength(n)
+      // A one-word rewrite is not the same block, so every tenth paragraph is a delete plus an insert.
+      expect(diff.alignments.filter((a) => a.kind === 'matched')).toHaveLength(n - 20)
       // Linear in the block count (two reads per block plus the changed blocks' inline diff), not ~n^2.
       expect(textReads.mock.calls.length).toBeLessThan(10 * n)
     } finally {

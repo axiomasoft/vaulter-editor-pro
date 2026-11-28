@@ -157,7 +157,13 @@ function collectAlignItems(parent: ProseMirrorNode): AlignItem[] {
 }
 
 function wordsOf(item: AlignItem): Set<string> {
-  item.words ??= new Set(item.text.toLowerCase().split(/\s+/).filter(Boolean))
+  item.words ??= new Set(
+    item.text
+      .toLowerCase()
+      .split(/\s+/)
+      .map((word) => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+      .filter((word) => word.length > 0),
+  )
   return item.words
 }
 
@@ -177,16 +183,28 @@ function signatureSimilarity(a: AlignItem, b: AlignItem): boolean {
   if (minLen === 0) {
     return false
   }
-  // Allow pairing blocks of the same node type when they share substantial prefix/word overlap.
+  // Pair blocks only when most of the shorter text is the same. One shared word,
+  // or any two lists, is not the same block.
   const wordsA = wordsOf(a)
   const wordsB = wordsOf(b)
+  const denom = Math.min(wordsA.size, wordsB.size)
   let shared = 0
-  for (const w of wordsA) {
-    if (wordsB.has(w)) {
-      shared++
+  if (denom > 0) {
+    for (const word of wordsA) {
+      if (wordsB.has(word)) {
+        shared++
+      }
+    }
+    if (shared / denom >= 0.8) {
+      return true
     }
   }
-  return shared > 0 || (a.node.childCount > 0 && b.node.childCount > 0 && (a.node.type.name === 'bulletList' || a.node.type.name === 'orderedList' || a.node.type.name === 'table'))
+  let prefix = 0
+  while (prefix < minLen && ta[prefix] === tb[prefix]) {
+    prefix++
+  }
+
+  return prefix >= 24 && prefix / Math.max(ta.length, tb.length) >= 0.5
 }
 
 function alignSequence(
