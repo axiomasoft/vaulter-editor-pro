@@ -344,7 +344,7 @@ final readonly class ExchangeOperations implements DriveExtension
         $appliedGeneration = null;
         $appliedPosition = null;
         if ($applied) {
-            [$appliedGeneration, $appliedPosition] = $this->appliedCoordinates((string) $nodeSnap->id, $job, $docMeta);
+            [$appliedGeneration, $appliedPosition] = $this->appliedCoordinates($nodeSnap->id, $job, $docMeta);
         }
 
         return new ExchangePreviewData(
@@ -755,43 +755,27 @@ final readonly class ExchangeOperations implements DriveExtension
     }
 
     /**
-     * Journal apply coordinates stay on the command (`generation`, `to_seq`) after the
-     * document head moves. Snapshot apply has no separate command row, so the head is
-     * the position the apply wrote.
-     *
-     * @param  array{collab_epoch: int, state_version: int, write_mode: string, tenant_id: int|string}  $docMeta
+     * @param  array{collab_epoch: int, state_version: int, tenant_id: int|string, ...}  $docMeta
      * @return array{0: int, 1: int}
      */
     private function appliedCoordinates(string $nodeId, ExchangeJobData $job, array $docMeta): array
     {
-        $generation = $docMeta['collab_epoch'];
-        $position = $docMeta['state_version'];
-        if ($docMeta['write_mode'] !== 'journal' || $job->applyCommandId === null || $job->applyReceiptId === null) {
-            return [$generation, $position];
+        if ($job->applyReceiptId !== null && ! $this->context->actor->isSystem()) {
+            // A settled journal receipt retains its marker across replay expiry and mode changes.
+            try {
+                $marker = $this->resolveCommandJournal()?->receiptMarker(
+                    $this->buildCommandActor($nodeId, $docMeta['tenant_id']),
+                    $job->applyReceiptId,
+                );
+                if ($marker !== null) {
+                    return [$marker['generation'], $marker['position']];
+                }
+            } catch (NodeNotFoundException) {
+                // A snapshot job can be read without a collaboration identity.
+            }
         }
 
-        $journal = $this->resolveCommandJournal();
-        if ($journal === null) {
-            return [$generation, $position];
-        }
-
-        try {
-            $record = $journal->status($this->buildCommandActor($nodeId, $docMeta['tenant_id']), $job->applyCommandId);
-        } catch (RoomWriteConflict) {
-            return [$generation, $position];
-        }
-
-        if (! is_array($record) || ($record['receipt_id'] ?? null) !== $job->applyReceiptId) {
-            return [$generation, $position];
-        }
-        if (is_int($record['generation'] ?? null)) {
-            $generation = $record['generation'];
-        }
-        if (is_int($record['to_seq'] ?? null)) {
-            $position = $record['to_seq'];
-        }
-
-        return [$generation, $position];
+        return [$docMeta['collab_epoch'], $docMeta['state_version']];
     }
 
     private function syncPendingJournalState(string $nodeId, ExchangeJobData $job): ?ExchangeJobData

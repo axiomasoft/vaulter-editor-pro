@@ -1270,6 +1270,16 @@ it('persists D2, D3, and D4 state atomically only when journal import settles', 
         ->assertJsonPath('data.state', 'applied')
         ->assertJsonPath('data.applied_generation', (int) $command->generation)
         ->assertJsonPath('data.applied_position', (int) $command->to_seq);
+    DB::table($tables->table('collaboration_commands'))->where('id', $command->id)->update([
+        'registered_at' => now()->subDays(2), 'replay_until' => now()->subDay(),
+    ]);
+    $this->getJson($url.'/'.$jobId)->assertOk()->assertJsonPath('data.applied_position', (int) $command->to_seq);
+    DB::table($tables->table('documents'))->where('node_id', $docNode->id)->update(['write_mode' => 'snapshot']);
+    $this->getJson($url.'/'.$jobId)
+        ->assertOk()
+        ->assertJsonPath('data.applied_generation', (int) $command->generation)
+        ->assertJsonPath('data.applied_position', (int) $command->to_seq);
+
     expect(DB::table($tables->table('node_comments'))->where('node_id', $docNode->id)->count())->toBe(5)
         ->and(DB::table($tables->table('document_comment_anchors'))->count())->toBe(3)
         ->and(DB::table($tables->table('document_sections'))->count())->toBe(1);
