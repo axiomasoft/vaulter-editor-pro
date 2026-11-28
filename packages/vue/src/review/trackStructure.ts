@@ -1,5 +1,6 @@
 import { NodeRange } from '@tiptap/pm/model'
 import type { Mark, Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { liftListItem } from '@tiptap/pm/schema-list'
 import { Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorState, Transaction } from '@tiptap/pm/state'
 import {
@@ -22,6 +23,7 @@ import {
   isSafeLinkHref,
   isTableNodeTextual,
   serializeInverseSteps,
+  anchorOutdentInverse,
   suggestionsOverlap,
   type TrackedStructuralRecord,
 } from './structuralReverter'
@@ -633,27 +635,35 @@ export function trackStructure(
   }
 
   // Lifting one item out of a list can leave list shells in the slice, just like a wrap.
-  const lifted = steps.length === 1 && steps[0] instanceof ReplaceAroundStep
-    ? liftedListItem(state.doc, steps[0], incoming.doc)
-    : null
+  const nested = steps[0] instanceof ReplaceAroundStep ? nestedOutdentRange(state, incoming.doc) : null
+  if (nested && nested.endIndex - nested.startIndex !== 1) {
+    return { status: 'unsupported', reason: 'unsupported_multi_item_outdent' }
+  }
+  const lifted = nested
+    ? { item: nested.parent.child(nested.startIndex), list: nested.parent }
+    : steps.length === 1 && steps[0] instanceof ReplaceAroundStep && liftedListItem(state.doc, steps[0], incoming.doc)
   if (lifted) {
-    if (!isCapabilityAllowed('list_change', capabilities) || !capabilities.list_operations.includes('lift')) {
-      return { status: 'unsupported', reason: 'unsupported_list_op:lift' }
+    const listOp = nested ? 'outdent_item' : 'lift'
+    if (!isCapabilityAllowed('list_change', capabilities) || !capabilities.list_operations.includes(listOp)) {
+      return { status: 'unsupported', reason: `unsupported_list_op:${listOp}` }
     }
-    const outgoing = state.tr.step(steps[0])
-    const blockId = firstAddressableBlockId(lifted.item)
-    if (!blockId) return { status: 'unsupported', reason: 'missing_block_id' }
+    const outgoing = state.tr
+    for (const step of steps) outgoing.step(step)
+    const blockId = nested ? lifted.item.firstChild?.attrs.blockId : firstAddressableBlockId(lifted.item)
+    if (typeof blockId !== 'string' || !blockId) return { status: 'unsupported', reason: 'missing_block_id' }
     cloneMeta(incoming, outgoing)
     copySelectionSafe(incoming, outgoing)
 
     const id = createId()
     const groupId = createId()
-    const payload = {
-      listOp: 'lift',
+    const inverseSteps = nested ? anchorOutdentInverse(incoming) : serializeInverseSteps(state.doc, steps)
+    if (!inverseSteps) return { status: 'unsupported', reason: 'missing_block_id' }
+    const payload = nested ? { listOp, inverseSteps } : {
+      listOp,
       previousListType: lifted.list.type.name,
       previousListAttrs: { ...lifted.list.attrs },
       liftedChildCount: lifted.item.childCount,
-      inverseSteps: serializeInverseSteps(state.doc, steps),
+      inverseSteps,
     }
     const conflict = findOverlapConflict(
       { suggestionId: id, parentId: null, kind: 'list_change', blockId, from: 0, to: 0, payload },
@@ -1239,6 +1249,17 @@ function findFirstTableInRange(doc: ProseMirrorNode, posFrom: number): { pos: nu
     return undefined
   })
   return found
+}
+
+function nestedOutdentRange(state: EditorState, result: ProseMirrorNode) {
+  const itemType = state.schema.nodes.listItem
+  if (!itemType) return null
+  const { $from, $to } = state.selection
+  const range = $from.blockRange($to, node => node.firstChild?.type === itemType)
+  if (!range || range.depth < 2 || $from.node(range.depth - 1).type !== itemType) return null
+  let matches = false
+  liftListItem(itemType)(state, tr => { matches = tr.doc.eq(result) })
+  return matches ? range : null
 }
 
 function liftedListItem(doc: ProseMirrorNode, step: ReplaceAroundStep, result: ProseMirrorNode) {

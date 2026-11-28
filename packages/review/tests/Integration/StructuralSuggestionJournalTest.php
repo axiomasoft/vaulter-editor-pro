@@ -132,6 +132,55 @@ function settleNextJournalCommand(string $nodeId, string $roomOwner, int $baseSe
     );
 }
 
+it('preserves legacy nested unwrap and promotes a single item for negotiated outdent', function (string $mode): void {
+    $paragraph = static fn (string $id): array => ['type' => 'paragraph', 'attrs' => ['blockId' => $id], 'content' => [['type' => 'text', 'text' => $id]]];
+    $item = static fn (array ...$blocks): array => ['type' => 'listItem', 'content' => $blocks];
+    $list = static fn (int $start, array ...$items): array => ['type' => 'orderedList', 'attrs' => ['start' => $start], 'content' => $items];
+    $document = static fn (array ...$items): array => ['type' => 'doc', 'content' => [['type' => 'bulletList', 'content' => $items]]];
+    $first = $item($paragraph('first'));
+    $own = $item($paragraph('own'));
+    $last = $item($paragraph('last'));
+    $other = $item($paragraph('other'));
+    $target = $item($paragraph('middle'), $list(9, $own));
+    $before = $document($item($paragraph('parent'), $list(5, $first, $target, $last), $paragraph('tail')), $other);
+    $outdent = $document($item($paragraph('parent'), $list(5, $first)), $item($paragraph('middle'), $list(9, $own, $last)), $item($paragraph('tail')), $other);
+    $legacy = $document($item($paragraph('parent'), $list(5, $first), $paragraph('middle'), $list(9, $own), $list(5, $last), $paragraph('tail')), $other);
+
+    $storage = AccessTestHelpers::storage();
+    $user = AccessTestHelpers::user(1);
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs($user);
+    $docs = app(DocumentsManager::class)->in($drive);
+    $node = $docs->create('nested-list', 'vaulter/rich-text', $before);
+    $review = app(ReviewManager::class)->suggestions($drive);
+    $owner = (string) Str::uuid();
+    if ($mode === 'journal') {
+        enableStrictJournalRoom($node, $owner);
+    }
+
+    $op = $mode === 'legacy' ? 'lift' : 'outdent_item';
+    $save = fn () => $review->save($node->id, StructuralSuggestionInput::listChange(
+        (string) Str::uuid7(), (string) Str::uuid7(), 0, 1, 2, 'middle', $op,
+    ));
+    $expected = $op === 'lift' ? $legacy : $outdent;
+    $proposal = $save();
+    $review->reject($node->id, $proposal->id, 0, $proposal->version);
+    if ($mode === 'journal') {
+        settleNextJournalCommand($node->id, $owner, 1, null);
+    }
+    expect($docs->content($node)->content->toArray())->toEqual($before);
+    $proposal = $save();
+    $review->accept($node->id, $proposal->id, 0, $proposal->version);
+    if ($mode === 'journal') {
+        $intent = app(VaulterDatabase::class)->transaction(fn () => app(CommandJournal::class)->next(app(CollaborativeState::class)->lock($node->id)));
+        expect($intent['intent']['atomic_effects'][0])->toMatchArray(['effect' => 'replace_review_document', 'expected' => $before, 'replacement' => $expected]);
+        settleNextJournalCommand($node->id, $owner, 1, 'nested-list-update');
+    } else {
+        expect($docs->content($node)->content->toArray())->toEqual($expected);
+    }
+    expect($review->find($node->id, $proposal->id)->state)->toBe('accepted');
+})->with(['snapshot', 'legacy', 'journal']);
+
 it('registers guarded accepts and update-free rejects for every strict profile', function (): void {
     $storage = AccessTestHelpers::storage();
     $user = AccessTestHelpers::user(1);

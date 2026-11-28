@@ -417,6 +417,7 @@ it('rejects unsupported structures before mutation and exposes HTTP capabilities
         ->assertOk()
         ->json('data');
     expect($capsRes['node_type_change_types'])->toBe([])
+        ->and($capsRes['list_operations'])->toContain('outdent_item', 'lift')
         ->and($capsRes['table_mode'])->toBe('text_only')
         ->and($capsRes['structural_kinds'])->toContain('mark_change', 'attr_change', 'block_split', 'block_join', 'list_change', 'table_change');
 
