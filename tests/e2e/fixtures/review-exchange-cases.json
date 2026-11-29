@@ -1,0 +1,34 @@
+{
+  "fixture_version": 1,
+  "mixed_review": {
+    "capability": "outdent_item",
+    "legacy_source": "5c0ba4b",
+    "compatible_source": "c6a63af58ed0512ea43949b89a062ca1a2037c29",
+    "seed_list": [{"text": "A", "children": [{"text": "B"}]}, {"text": "C"}],
+    "proposed_list": [{"text": "A"}, {"text": "B"}, {"text": "C"}],
+    "compatible_original": [{"text": "A", "children": [{"text": "B"}]}, {"text": "C"}],
+    "legacy_pilot_entry": {"status":409,"api_content_type":"application/json","api_code":"review_client_update_required","reload_url":"/office/pilot-review","html_status":409,"required_header":"X-Vaulter-Review-Build","same_browser_context_as_compatible_tab":true,"editor_mounted_on_new_navigation":false,"room_credential_issued":false,"emitted_updates":0},
+    "legacy_saved_lift": {
+      "stored_operation": "lift",
+      "decision": "accept",
+      "expected_list_items": [{"paragraphs": ["A", "B"]}, {"paragraphs": ["C"]}]
+    }
+  },
+  "anchor": {
+    "engine": "snapshot_utf16",
+    "block_id": "p42",
+    "text": "🧾 Срок оплаты — 15 рабочих дней.",
+    "quote": "15",
+    "from_utf16": 17,
+    "to_utf16": 19,
+    "hard_break_variant": {"content":[{"type":"text","text":"🧾 Срок оплаты — 15"},{"type":"hardBreak"},{"type":"text","text":"рабочих дней."}],"target_across_break":"15рабочих","prepare_error":"precondition_failed"},
+    "ambiguous_after": {"text": "15 или 15", "prefix": "", "suffix": "", "expected_state": "detached"}
+  },
+  "exchange": [
+    {"id":"d4-reviewed","corpus":"d4-revisions","profile":"revisions","expected_blocked":false,"initial_codes":["NATIVE_FORMATTING_REVISION"],"export_codes":[],"reimport_codes":[],"apply_with_human_confirmation":true,"same_key_same_job":true,"same_apply_same_receipt":true,"replay_expected_position":"original_preview_position","expected_writes":1},
+    {"id":"d4-strict","corpus":"d4-revisions","profile":"strict-ooxml","initial_codes":["NATIVE_FORMATTING_REVISION_UNSUPPORTED"],"expected_blocked":true,"apply_http_status":422,"apply_code":"exchange_profile_blocked","document_writes":0},
+    {"id":"stale-preview","corpus":"d4-revisions","profile":"revisions","human_edit_after_preview":"Реквизиты: счёт Б.","apply_http_status":409,"apply_code":"exchange_stale_preview","retained_text":"Реквизиты: счёт Б."},
+    {"id":"same-request-different-input","corpus":"d4-revisions","profile":"revisions","initial_profile":"revisions","retry_profile":"strict-ooxml","request_key":"contract-d4-1","http_status":409,"code":"exchange_idempotency_conflict"},
+    {"id":"live-import-outside-pilot","corpus":"d4-revisions","profile":"revisions","pilot_job_registration":"new_import","pilot_apply":"unapplied","host_http_status":409,"host_code":"pilot_docx_snapshot_required","document_writes":0}
+  ]
+}

@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
-const fixturePath = new URL('../../../../vaulter/plans/agent-office/specs/02-documents/examples/review-exchange-cases.json', import.meta.url)
+const fixturePath = new URL('../fixtures/review-exchange-cases.json', import.meta.url)
 const { mixed_review: matrix, anchor } = JSON.parse(readFileSync(fixturePath))
 const headers = { 'X-E2E-User': '3', 'X-Vaulter-Review-Build': 'review-local-e2e' }
 const api = () => process.env.E2E_BASE_URL + '/pilot-api/vaulter/v1'
