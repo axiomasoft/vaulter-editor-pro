@@ -134,82 +134,90 @@ export default async function globalSetup() {
     stdio: 'inherit',
   })
 
-  const laravelPort = await getFreePort()
-  const hubPort = await getFreePort()
-  const hubMgmtPort = await getFreePort()
   const vitePort = await getFreePort()
-
-  const backendUrl = `http://127.0.0.1:${laravelPort}`
-  const hubWsUrl = `ws://127.0.0.1:${hubPort}?protocol=2`
+  const children = []
   const jwtKeys = 'e2e-1:e2e-collab-jwt-secret-that-is-at-least-32-bytes'
   const webhookSecret = 'e2e-collab-webhook-secret'
-
-  const phpProc = spawn('php', ['-S', `127.0.0.1:${laravelPort}`, path.join(repoRoot, 'tests/e2e/php/router.php')], {
-    cwd: repoRoot,
-    env: {
-      ...process.env,
-      ...dbEnv,
-      PHP_CLI_SERVER_WORKERS: '4',
-      APP_URL: backendUrl,
-      E2E_CACHE_PATH: cachePath,
-      VAULTER_DOCX_NODE_BIN: node26,
-      VAULTER_DOCX_CLI_PATH: path.join(repoRoot, 'packages/docx/dist/cli.js'),
-      VAULTER_COLLAB_URL: hubWsUrl,
-      VAULTER_COLLAB_JWT_KEYS: jwtKeys,
-      VAULTER_COLLAB_JWT_ACTIVE_KID: 'e2e-1',
-      VAULTER_COLLAB_WEBHOOK_SECRET: webhookSecret,
-      VAULTER_COLLAB_ISSUER: backendUrl,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-
-  let phpLogs = ''
-  phpProc.stdout.on('data', (d) => {
-    phpLogs += d.toString()
-  })
-  phpProc.stderr.on('data', (d) => {
-    phpLogs += d.toString()
-  })
-
-  try {
-    await waitForHttp(`${backendUrl}/e2e/health`, 30_000, async (res) => {
-      const ct = res.headers.get('content-type') || ''
-      if (!ct.includes('application/json')) return false
-      const body = await res.json().catch(() => null)
-      return body?.status === 'ok'
-    })
-  } catch (err) {
-    throw new Error(`Laravel Testbench failed to start: ${err.message}\n${phpLogs}`)
-  }
-
   const hubCli = process.env.VAULTER_COLLAB_HUB_CLI || path.join(packagesRoot, 'vaulter-collaboration/packages/hub/src/cli.js')
-  const hubProc = spawn(node26, [hubCli, 'serve'], {
-    cwd: path.dirname(hubCli),
-    env: {
-      ...process.env,
-      NODE_ENV: 'development',
-      VAULTER_COLLAB_PORT: String(hubPort),
-      VAULTER_COLLAB_MANAGEMENT_PORT: String(hubMgmtPort),
-      VAULTER_COLLAB_WEBHOOK_SECRET: webhookSecret,
-      VAULTER_BACKEND_URL: backendUrl,
-      VAULTER_API_PREFIX: 'api/vaulter',
-      VAULTER_COLLAB_REDIS_URL: '',
-      VAULTER_COLLAB_COMPACTION_INTERVAL_MS: '1000',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
 
-  let hubLogs = ''
-  hubProc.stderr.on('data', (d) => {
-    hubLogs += d.toString()
-  })
+  async function startRealtime({ strict }) {
+    const laravelPort = await getFreePort()
+    const hubPort = await getFreePort()
+    const hubMgmtPort = await getFreePort()
+    const backendUrl = `http://127.0.0.1:${laravelPort}`
+    const hubWsUrl = `ws://127.0.0.1:${hubPort}?protocol=2`
+    const phpProc = spawn('php', ['-S', `127.0.0.1:${laravelPort}`, path.join(repoRoot, 'tests/e2e/php/router.php')], {
+      cwd: repoRoot,
+      env: {
+        ...process.env,
+        ...dbEnv,
+        PHP_CLI_SERVER_WORKERS: '4',
+        APP_URL: backendUrl,
+        E2E_CACHE_PATH: cachePath,
+        E2E_PILOT_STRICT: strict ? '1' : '0',
+        VAULTER_DOCX_NODE_BIN: node26,
+        VAULTER_DOCX_CLI_PATH: path.join(repoRoot, 'packages/docx/dist/cli.js'),
+        VAULTER_COLLAB_URL: hubWsUrl,
+        VAULTER_COLLAB_JWT_KEYS: jwtKeys,
+        VAULTER_COLLAB_JWT_ACTIVE_KID: 'e2e-1',
+        VAULTER_COLLAB_WEBHOOK_SECRET: webhookSecret,
+        VAULTER_COLLAB_ISSUER: backendUrl,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    children.push(phpProc)
+    let phpLogs = ''
+    phpProc.stdout.on('data', (d) => { phpLogs += d.toString() })
+    phpProc.stderr.on('data', (d) => { phpLogs += d.toString() })
+    try {
+      await waitForHttp(`${backendUrl}/e2e/health`, 30_000, async (res) => {
+        if (!res.headers.get('content-type')?.includes('application/json')) return false
+        return (await res.json().catch(() => null))?.status === 'ok'
+      })
+    } catch (err) {
+      throw new Error(`Laravel Testbench failed to start: ${err.message}\n${phpLogs}`)
+    }
 
-  try {
-    await waitForHttp(`http://127.0.0.1:${hubMgmtPort}/livez`, 30_000)
-    await waitForHttp(`http://127.0.0.1:${hubMgmtPort}/readyz`, 30_000)
-  } catch (err) {
-    throw new Error(`Collab Hub failed to start: ${err.message}\n${hubLogs}`)
+    const hubProc = spawn(node26, [hubCli, 'serve'], {
+      cwd: path.dirname(hubCli),
+      env: {
+        ...process.env,
+        NODE_ENV: 'development',
+        VAULTER_COLLAB_PORT: String(hubPort),
+        VAULTER_COLLAB_MANAGEMENT_PORT: String(hubMgmtPort),
+        VAULTER_COLLAB_WEBHOOK_SECRET: webhookSecret,
+        VAULTER_BACKEND_URL: backendUrl,
+        VAULTER_API_PREFIX: 'api/vaulter',
+        VAULTER_COLLAB_REDIS_URL: '',
+        VAULTER_COLLAB_MODE: strict ? 'durable' : 'buffered',
+        VAULTER_COLLAB_STRICT_PROFILE: strict ? 'true' : 'false',
+        VAULTER_COLLAB_COMPACTION_INTERVAL_MS: '1000',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    children.push(hubProc)
+    let hubLogs = ''
+    hubProc.stderr.on('data', (d) => { hubLogs += d.toString() })
+    try {
+      await waitForHttp(`http://127.0.0.1:${hubMgmtPort}/readyz`, 30_000)
+    } catch (err) {
+      throw new Error(`Collab Hub failed to start: ${err.message}\n${hubLogs}`)
+    }
+    return { backendUrl, hubWsUrl }
   }
+
+  let realtime
+  let pilot
+  try {
+    realtime = await startRealtime({ strict: false })
+    pilot = await startRealtime({ strict: true })
+  } catch (error) {
+    for (const child of children) child.kill('SIGTERM')
+    if (pgDataDir) execFileSync(path.join(pgBinDir, 'pg_ctl'), ['-D', pgDataDir, 'stop', '-m', 'immediate'], { stdio: 'ignore' })
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    throw error
+  }
+  const { backendUrl, hubWsUrl } = realtime
 
   const vaulterVueSrc = path.join(packagesRoot, 'vaulter/packages/vue/src/index.ts')
   const vaulterCollabVueSrc = path.join(packagesRoot, 'vaulter-collaboration/packages/vue-collaboration/src/index.ts')
@@ -241,6 +249,8 @@ export default async function globalSetup() {
       proxy: {
         '/api': { target: backendUrl, changeOrigin: false },
         '/e2e': { target: backendUrl, changeOrigin: false },
+        '/pilot-api': { target: pilot.backendUrl, rewrite: path => path.replace('/pilot-api', '/api') },
+        '/pilot-e2e': { target: pilot.backendUrl, rewrite: path => path.replace('/pilot-e2e', '/e2e') },
       },
     },
   })
@@ -254,8 +264,7 @@ export default async function globalSetup() {
 
   const cleanup = async () => {
     await vite.close().catch(() => {})
-    hubProc.kill('SIGTERM')
-    phpProc.kill('SIGTERM')
+    for (const child of children) child.kill('SIGTERM')
     if (pgDataDir) {
       try {
         execFileSync(path.join(pgBinDir, 'pg_ctl'), ['-D', pgDataDir, 'stop', '-m', 'immediate'], { stdio: 'ignore' })

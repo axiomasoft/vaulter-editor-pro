@@ -572,3 +572,24 @@ it('avoids full-document descendants scans on trivial text edits and selection m
     spy.mockRestore()
   }
 })
+
+it('blocks a multi-item outdent without changing the document', () => {
+  const { editor, onStructuralSuggestions, onUnsupportedEdit } = openStructuralEditor({
+    author: () => 'alice',
+    content: '<ul><li><p data-block-id="a">A</p><ul><li><p data-block-id="b">B</p></li>'
+      + '<li><p data-block-id="c">C</p></li></ul></li></ul><p data-block-id="end">End</p>',
+    capabilities: () => ({ ...DEFAULT_REVIEW_CAPABILITIES, list_operations: ['outdent_item'] }),
+  })
+  const before = editor.state.doc
+  let from = 0
+  let to = 0
+  before.descendants((node, pos) => {
+    if (node.attrs.blockId === 'b') from = pos + 1
+    if (node.attrs.blockId === 'c') to = pos + 2
+  })
+  editor.commands.setTextSelection({ from, to })
+  editor.commands.keyboardShortcut('Shift-Tab')
+  expect(onUnsupportedEdit).toHaveBeenCalledWith(expect.anything(), 'unsupported_multi_item_outdent')
+  expect(onStructuralSuggestions).not.toHaveBeenCalled()
+  expect(editor.state.doc.eq(before)).toBe(true)
+})

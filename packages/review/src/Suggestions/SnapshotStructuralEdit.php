@@ -595,7 +595,7 @@ final readonly class SnapshotStructuralEdit
      */
     private function applyListChange(array $doc, StructuralSuggestionInput $input): array
     {
-        $listOp = ListOperation::tryFrom(self::strVal($input->payload['list_op'] ?? null))
+        $listOp = ListOperation::tryFrom(self::strVal($input->payload['list_op'] ?? $input->payload['listOp'] ?? null))
             ?? throw UnsupportedSuggestionException::because('Unsupported list operation.', 'unsupported_list_operation');
         $listAttrs = self::stringMapOrEmpty($input->payload['list_attrs'] ?? null);
 

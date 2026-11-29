@@ -62,11 +62,13 @@ final readonly class ReviewCapabilities
 
     private const int MAX_NEW_TABLE_CELLS = 1000;
 
+    /** @param array{generation: int, state_version: int, position: int}|null $draftBase */
     public function build(
         ?string $documentType = null,
         ?string $writeMode = null,
         bool $journalSupported = false,
         ?int $schemaVersion = null,
+        ?array $draftBase = null,
     ): ReviewCapabilitiesData {
         $schema = TipTapSchema::richText();
         $allowedAttributes = [];
@@ -97,6 +99,7 @@ final readonly class ReviewCapabilities
             documentType: $documentType,
             writeMode: $writeMode,
             journalSupported: $journalSupported,
+            draftBase: $supported ? $draftBase : null,
         );
     }
 
@@ -293,7 +296,7 @@ final readonly class ReviewCapabilities
 
     private function validateListChange(StructuralSuggestionInput $input, TipTapSchema $schema): void
     {
-        $rawListOp = $input->payload['list_op'] ?? null;
+        $rawListOp = $input->payload['list_op'] ?? $input->payload['listOp'] ?? null;
         $listOp = is_string($rawListOp) ? ListOperation::tryFrom($rawListOp) : null;
         if ($listOp === null) {
             throw UnsupportedSuggestionException::because(

@@ -118,11 +118,21 @@ final readonly class SuggestionOperations implements DriveExtension
         }
         $docMeta = $this->documents->in($drive)->metadata($nodeSnap);
 
+        $journalSupported = $this->journalBridge->isAvailable();
+        $snapshot = $journalSupported && $docMeta->writeMode === 'journal'
+            ? $this->journalBridge->snapshot($nodeSnap->id, $docMeta->generation)
+            : null;
+
         return $this->capabilitiesResolver->build(
             documentType: $docMeta->type,
             writeMode: $docMeta->writeMode,
             schemaVersion: $docMeta->schemaVersion,
-            journalSupported: $this->journalBridge->isAvailable(),
+            journalSupported: $journalSupported,
+            draftBase: $snapshot?->tail === [] ? [
+                'generation' => $snapshot->generation,
+                'state_version' => $snapshot->stateVersion,
+                'position' => $snapshot->headSeq,
+            ] : null,
         );
     }
 

@@ -23,6 +23,7 @@ final readonly class ReviewCapabilitiesData
      * @param  array<string, list<string>>  $allowedAttributes
      * @param  list<string>  $listOperations
      * @param  list<string>  $tableOperations
+     * @param  array{generation: int, state_version: int, position: int}|null  $draftBase
      */
     #[Internal]
     public function __construct(
@@ -39,6 +40,7 @@ final readonly class ReviewCapabilitiesData
         public ?string $documentType = null,
         public ?string $writeMode = null,
         public bool $journalSupported = false,
+        public ?array $draftBase = null,
     ) {}
 
     /** @return array<string, mixed> */
@@ -58,6 +60,6 @@ final readonly class ReviewCapabilitiesData
             'document_type' => $this->documentType,
             'write_mode' => $this->writeMode,
             'journal_supported' => $this->journalSupported,
-        ];
+        ] + ($this->draftBase === null ? [] : ['draft_base' => $this->draftBase]);
     }
 }
