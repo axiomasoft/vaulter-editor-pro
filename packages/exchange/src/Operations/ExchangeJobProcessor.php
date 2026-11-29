@@ -157,7 +157,7 @@ final readonly class ExchangeJobProcessor
         try {
             $raw = $this->readBlobBounded($job->sourceBlobId, $this->options->maxExportBytes);
             $snapshot = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
-            $revisions = $snapshot['revisions'] ?? null;
+            $revisions = is_array($snapshot) ? ($snapshot['revisions'] ?? null) : null;
             if (! is_array($revisions) || ! array_is_list($revisions)) {
                 return false;
             }

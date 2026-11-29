@@ -401,7 +401,7 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
     {
         $query = $this->suggestions->query($conn)->where('id', $id)->where('proposal_id', $event->proposalId);
         $row = $query->lockForUpdate()->first(['state', 'receipt_id']);
-        if ($row === null) {
+        if ($row === null || ! is_string($row->state) || ($row->receipt_id !== null && ! is_string($row->receipt_id))) {
             return false;
         }
 

@@ -6,6 +6,7 @@ namespace Vaulter\EditorPro\Exchange\Repositories;
 
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use JsonException;
 use Packman\Attributes\Internal;
@@ -319,7 +320,7 @@ final readonly class ExchangeReviewStateStore
             ->where('target_block_id', $block)->whereNull('proposal_id');
         $mirrors = $this->lookup->table('review_proposal_mirrors');
         if ($conn->getSchemaBuilder()->hasTable($mirrors)) {
-            $query->whereNotExists(static fn ($binding) => $binding->selectRaw('1')->from($mirrors)
+            $query->whereNotExists(static fn (Builder $binding) => $binding->selectRaw('1')->from($mirrors)
                 ->whereColumn('suggestion_id', $table.'.id'));
         }
 
