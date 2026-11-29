@@ -125,7 +125,7 @@ it('projects monotonic phases and filters protected mirrors before list, page an
         ->and($this->docs->content($this->node)->content->toArray()['content'][0]['content'][0]['text'])->toBe('😀 15 days');
 });
 
-it('rechecks cached export status and downloads against current mirror visibility', function (bool $missingProposalId): void {
+it('rechecks cached export status, process results and downloads against current mirror visibility', function (bool $missingProposalId): void {
     $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
     expect($this->port->project(reviewMirrorEvent($this, target: $target), $this->edit))->toBe(MirrorResult::Projected);
     $export = app(ExchangeReviewStateStore::class);
@@ -178,7 +178,8 @@ it('rechecks cached export status and downloads against current mirror visibilit
         if (! $missingProposalId) {
             $visible = $operations->status($this->node->id, $job->id);
             expect($visible->semantic['revisions'])->toEqual($diff)
-                ->and($visible->job->diagnosticsReport['diff_summary'])->toEqual($diff);
+                ->and($visible->job->diagnosticsReport['diff_summary'])->toEqual($diff)
+                ->and($operations->process($job->id)?->diagnosticsReport['diff_summary'])->toEqual($diff);
             $download = $operations->download($this->node->id, $job->id);
             expect(stream_get_contents($download->stream))->toBe('exported docx');
             fclose($download->stream);
@@ -196,6 +197,10 @@ it('rechecks cached export status and downloads against current mirror visibilit
             $hidden = $operations->status($this->node->id, $job->id, $includePreview);
             expect($hidden->semantic)->toBeNull()->and($hidden->job->diagnosticsReport)->toBe(['output_bytes' => 13]);
         }
+        $processed = $operations->process($job->id);
+        expect($processed?->state)->toBe(ExchangeJobState::Completed)
+            ->and($processed?->diagnosticsReport)->toBe(['output_bytes' => 13])
+            ->and($jobs->findById($job->id)?->diagnosticsReport['diff_summary'])->toEqual($diff);
         expect(fn () => $operations->download($this->node->id, $job->id))->toThrow(PermissionDeniedException::class);
     } finally {
         $schema->drop('document_exchange_jobs');

@@ -299,7 +299,7 @@ final readonly class ExchangeOperations implements DriveExtension
             }
         }
 
-        $outcome['job'] = $this->visibleJob($outcome['job']);
+        $outcome['job'] = $this->processor->visibleJob($outcome['job'], $this->context);
 
         return $outcome;
     }
@@ -335,7 +335,7 @@ final readonly class ExchangeOperations implements DriveExtension
             $job = $this->syncPendingJournalState($nodeSnap->id, $job) ?? $job;
         }
 
-        $job = $this->visibleJob($job);
+        $job = $this->processor->visibleJob($job, $this->context);
         $previewDoc = null;
         $semantic = is_array($job->diagnosticsReport['semantic'] ?? null) ? self::stringMap($job->diagnosticsReport['semantic']) : null;
         if ($includePreview
@@ -392,7 +392,7 @@ final readonly class ExchangeOperations implements DriveExtension
             throw ExchangeException::jobNotReady($job->state->value);
         }
 
-        if (! $this->canReadExportSnapshot($job)) {
+        if (! $this->processor->canReadExportSnapshot($job, $this->context)) {
             throw PermissionDeniedException::forAbility(Ability::Download->value);
         }
 
@@ -412,45 +412,6 @@ final readonly class ExchangeOperations implements DriveExtension
             mimeType: self::DOCX_MIME,
             sha256: $sha,
         );
-    }
-
-    private function visibleJob(ExchangeJobData $job): ExchangeJobData
-    {
-        $report = $job->diagnosticsReport;
-        if ($job->kind !== ExchangeJobKind::Export || $report === null
-            || array_intersect_key($report, array_flip(['semantic', 'diff_summary', 'revisions', 'insertions', 'deletions'])) === []
-            || $this->canReadExportSnapshot($job)) {
-            return $job;
-        }
-
-        // Cached summaries include revision text in both change entries and rendered paragraphs.
-        unset($report['semantic'], $report['diff_summary'], $report['revisions'], $report['insertions'], $report['deletions']);
-
-        return $job->withDiagnosticsReport($report);
-    }
-
-    private function canReadExportSnapshot(ExchangeJobData $job): bool
-    {
-        if ($job->sourceBlobId === null || $job->sourceBlobId === '') {
-            return false;
-        }
-
-        try {
-            $snapshot = $this->readJsonArtifact($job->sourceBlobId, $this->options->maxExportBytes);
-            $revisions = $snapshot['revisions'] ?? null;
-            if (! is_array($revisions) || ! array_is_list($revisions)) {
-                return false;
-            }
-            foreach ($revisions as $revision) {
-                if (! is_array($revision) || ! $this->reviewState->canExportSuggestion($this->context, $job->documentId, self::stringMap($revision))) {
-                    return false;
-                }
-            }
-        } catch (ExchangeException|BlobUnavailableException|PermissionDeniedException|NodeNotFoundException) {
-            return false;
-        }
-
-        return true;
     }
 
     /**

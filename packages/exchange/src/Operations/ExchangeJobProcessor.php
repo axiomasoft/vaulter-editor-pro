@@ -32,6 +32,7 @@ use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
 use Vaulter\EditorPro\Exchange\Security\DocxZipArchiveGuard;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\Data\Snapshots\BlobSnapshot;
+use Vaulter\Media\Exceptions\Cas\BlobUnavailableException;
 use Vaulter\Media\ValueObjects\Cas\BlobScope;
 
 /**
@@ -57,7 +58,9 @@ final readonly class ExchangeJobProcessor
     {
         $token = $this->jobs->claimLease($jobId, $this->options->leaseSeconds);
         if ($token === null) {
-            return $this->jobs->findById($jobId);
+            $job = $this->jobs->findById($jobId);
+
+            return $job === null ? null : $this->visibleJob($job, $viewer);
         }
 
         $job = $this->jobs->findById($jobId);
@@ -111,6 +114,46 @@ final readonly class ExchangeJobProcessor
             $this->jobs->releaseLeaseToQueued($jobId, $token);
             throw $unexpected;
         }
+    }
+
+    public function visibleJob(ExchangeJobData $job, ?DriveContext $viewer): ExchangeJobData
+    {
+        $report = $job->diagnosticsReport;
+        if ($job->kind !== ExchangeJobKind::Export || $report === null
+            || array_intersect_key($report, array_flip(['semantic', 'diff_summary', 'revisions', 'insertions', 'deletions'])) === []
+            || $this->canReadExportSnapshot($job, $viewer)) {
+            return $job;
+        }
+
+        // Cached summaries include revision text in both change entries and rendered paragraphs.
+        unset($report['semantic'], $report['diff_summary'], $report['revisions'], $report['insertions'], $report['deletions']);
+
+        return $job->withDiagnosticsReport($report);
+    }
+
+    public function canReadExportSnapshot(ExchangeJobData $job, ?DriveContext $viewer): bool
+    {
+        if ($viewer === null || $job->sourceBlobId === null || $job->sourceBlobId === '') {
+            return false;
+        }
+
+        try {
+            $raw = $this->readBlobBounded($job->sourceBlobId, $this->options->maxExportBytes);
+            $snapshot = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            $revisions = $snapshot['revisions'] ?? null;
+            if (! is_array($revisions) || ! array_is_list($revisions)) {
+                return false;
+            }
+            foreach ($revisions as $revision) {
+                if (! is_array($revision) || ! $this->reviewState->canExportSuggestion($viewer, $job->documentId, self::stringMap($revision))) {
+                    return false;
+                }
+            }
+        } catch (JsonException|ExchangeException|BlobUnavailableException|PermissionDeniedException|NodeNotFoundException|ProfileRestrictionException) {
+            return false;
+        }
+
+        return true;
     }
 
     private function processImport(
