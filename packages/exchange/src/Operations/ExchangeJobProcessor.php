@@ -236,8 +236,7 @@ final readonly class ExchangeJobProcessor
         $discussions = self::listOfStringMaps($snapshotPayload['discussions'] ?? null);
         $revisions = array_values(array_filter(
             self::listOfStringMaps($snapshotPayload['revisions'] ?? null),
-            fn (array $revision): bool => ! isset($revision['office_proposal_id'])
-                || ($viewer !== null && $this->reviewState->canExportSuggestion($viewer, $job->documentId, $revision)),
+            fn (array $revision): bool => $this->reviewState->canExportSuggestion($viewer, $job->documentId, $revision),
         ));
         $rawOptions = is_array($snapshotPayload['options'] ?? null) ? self::stringMap($snapshotPayload['options']) : [];
 

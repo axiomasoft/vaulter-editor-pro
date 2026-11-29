@@ -3,13 +3,23 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Str;
+use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Data\ListOptions;
+use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
+use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
+use Vaulter\EditorPro\Exchange\Schema\ExchangeSchema;
 use Vaulter\EditorPro\Review\Contracts\LegacyAttachResult;
 use Vaulter\EditorPro\Review\Contracts\MirrorPhase;
 use Vaulter\EditorPro\Review\Contracts\MirrorResult;
@@ -22,6 +32,8 @@ use Vaulter\EditorPro\Review\Data\TextSuggestionInput;
 use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 use Vaulter\EditorPro\Review\ReviewManager;
+use Vaulter\Media\Contracts\Cas\BlobStore;
+use Vaulter\Media\ValueObjects\Cas\BlobScope;
 use Vaulter\ValueObjects\Access\Actor;
 
 beforeEach(function (): void {
@@ -111,6 +123,108 @@ it('projects monotonic phases and filters protected mirrors before list, page an
         ->and($closed->state)->toBe('accepted')
         ->and($closed->version)->toBe(2)
         ->and($this->docs->content($this->node)->content->toArray()['content'][0]['content'][0]['text'])->toBe('😀 15 days');
+});
+
+it('rechecks cached export status and downloads against current mirror visibility', function (bool $missingProposalId): void {
+    $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
+    expect($this->port->project(reviewMirrorEvent($this, target: $target), $this->edit))->toBe(MirrorResult::Projected);
+    $export = app(ExchangeReviewStateStore::class);
+    [$revision] = $export->loadOpenSuggestions($this->meta->documentId, $this->meta->generation, viewer: $this->edit);
+    if ($missingProposalId) {
+        unset($revision['office_proposal_id']);
+    }
+
+    $schema = app(ExchangeSchema::class);
+    $schema->create('document_exchange_jobs');
+    try {
+        app()->instance(DocxExchangeRuntime::class, Mockery::mock(DocxExchangeRuntime::class));
+        $operations = app()->makeWith(ExchangeOperations::class, ['context' => $this->edit]);
+        $commitBlob = function (string $bytes): string {
+            $stream = fopen('php://memory', 'w+b');
+            fwrite($stream, $bytes);
+            rewind($stream);
+            try {
+                return app(BlobStore::class)->commit($stream, BlobScope::forUpload('tenant', $this->tenant, (string) $this->edit->driveId()))->id;
+            } finally {
+                fclose($stream);
+            }
+        };
+        $source = $commitBlob(json_encode(['revisions' => [$revision]], JSON_THROW_ON_ERROR));
+        $output = $commitBlob('exported docx');
+        $lookup = app(ExchangeLookup::class);
+        $jobs = app(ExchangeJobRepository::class);
+        $job = app(VaulterDatabase::class)->transaction(fn () => $jobs->findOrCreate(
+            $lookup->documentForNode($this->node->id)['tenant_id'],
+            ExchangeLookup::projectScope($this->edit),
+            ExchangeLookup::effectiveSubject($this->edit),
+            $this->meta->documentId,
+            'cached-export',
+            str_repeat('f', 64),
+            ExchangeJobKind::Export,
+            ExchangeFormat::Docx,
+            'revisions',
+            $source,
+            null,
+            $this->meta->generation,
+            $this->meta->stateVersion,
+        ))['job'];
+        $diff = ['insertions' => [['text' => '30']], 'deletions' => [['text' => '15']]];
+        $jobs->finalizeOutput($job->id, $jobs->claimLease($job->id, 60), ExchangeJobState::Completed, $output, [
+            'output_bytes' => 13,
+            'diff_summary' => $diff,
+            'semantic' => ['revisions' => $diff, 'paragraphs' => ['😀 15 30 days']],
+        ]);
+
+        if (! $missingProposalId) {
+            $visible = $operations->status($this->node->id, $job->id);
+            expect($visible->semantic['revisions'])->toEqual($diff)
+                ->and($visible->job->diagnosticsReport['diff_summary'])->toEqual($diff);
+            $download = $operations->download($this->node->id, $job->id);
+            expect(stream_get_contents($download->stream))->toBe('exported docx');
+            fclose($download->stream);
+
+            app()->instance(ProposalVisibilityPolicy::class, new class implements ProposalVisibilityPolicy
+            {
+                public function canRead(DriveContext $viewer, string $documentId, string $proposalId, string $blockId): bool
+                {
+                    return false;
+                }
+            });
+        }
+
+        foreach ([true, false] as $includePreview) {
+            $hidden = $operations->status($this->node->id, $job->id, $includePreview);
+            expect($hidden->semantic)->toBeNull()->and($hidden->job->diagnosticsReport)->toBe(['output_bytes' => 13]);
+        }
+        expect(fn () => $operations->download($this->node->id, $job->id))->toThrow(PermissionDeniedException::class);
+    } finally {
+        $schema->drop('document_exchange_jobs');
+    }
+})->with(['revoked after export' => false, 'historical snapshot without Office proposal ID' => true]);
+
+it('attaches and supersedes a historically rejected legacy row after an owner conflict', function (): void {
+    $id = (string) Str::uuid7();
+    $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
+    $this->review->save($this->node->id, new TextSuggestionInput(
+        $id, $id, $this->meta->generation, $this->meta->stateVersion,
+        $this->meta->schemaVersion, 'p42', 3, 5, '15', '30', $this->proposal,
+    ));
+    $row = $this->lookup->connection()->table($this->lookup->table('document_suggestions'))->where('id', $id);
+    $row->update([
+        'state' => 'rejected',
+        'author_subject' => 'user/1',
+        'receipt_id' => null,
+        'decided_at' => $this->decisionTime->format(DATE_ATOM),
+    ]);
+    $key = $this->port->scanLegacyProposals($this->tenant, null, 1)->items[0];
+    $event = reviewMirrorEvent($this, MirrorPhase::Conflict, target: $target);
+
+    expect($this->port->attachLegacySuggestion($key, $event))->toBe(LegacyAttachResult::Attached)
+        ->and($this->port->attachLegacySuggestion($key, $event))->toBe(LegacyAttachResult::Attached);
+    $suggestion = $this->review->find($this->node->id, $id);
+    expect($suggestion->state)->toBe('superseded')
+        ->and($suggestion->officePhase)->toBe('conflict')
+        ->and($suggestion->receiptId)->toBeNull();
 });
 
 it('records a first terminal version and permanently leaves an unrenderable or over-capacity mirror in Workspace', function (): void {

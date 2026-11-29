@@ -295,9 +295,11 @@ final readonly class ExchangeOperations implements DriveExtension
         if ($outcome['created'] && $this->options->autoDispatch) {
             $refreshed = $this->jobs->findById($outcome['job']->id);
             if ($refreshed !== null) {
-                return ['created' => true, 'job' => $refreshed];
+                $outcome['job'] = $refreshed;
             }
         }
+
+        $outcome['job'] = $this->visibleJob($outcome['job']);
 
         return $outcome;
     }
@@ -333,6 +335,7 @@ final readonly class ExchangeOperations implements DriveExtension
             $job = $this->syncPendingJournalState($nodeSnap->id, $job) ?? $job;
         }
 
+        $job = $this->visibleJob($job);
         $previewDoc = null;
         $semantic = is_array($job->diagnosticsReport['semantic'] ?? null) ? self::stringMap($job->diagnosticsReport['semantic']) : null;
         if ($includePreview
@@ -389,14 +392,8 @@ final readonly class ExchangeOperations implements DriveExtension
             throw ExchangeException::jobNotReady($job->state->value);
         }
 
-        if ($job->sourceBlobId !== null && $job->sourceBlobId !== '') {
-            $snapshot = $this->readJsonArtifact($job->sourceBlobId, $this->options->maxExportBytes);
-            $revisions = $snapshot['revisions'] ?? [];
-            foreach (is_array($revisions) ? $revisions : [] as $revision) {
-                if (is_array($revision) && ! $this->reviewState->canExportSuggestion($this->context, (string) $docMeta['id'], self::stringMap($revision))) {
-                    throw PermissionDeniedException::forAbility(Ability::Download->value);
-                }
-            }
+        if (! $this->canReadExportSnapshot($job)) {
+            throw PermissionDeniedException::forAbility(Ability::Download->value);
         }
 
         $stream = $this->blobs->read($job->outputBlobId);
@@ -415,6 +412,45 @@ final readonly class ExchangeOperations implements DriveExtension
             mimeType: self::DOCX_MIME,
             sha256: $sha,
         );
+    }
+
+    private function visibleJob(ExchangeJobData $job): ExchangeJobData
+    {
+        $report = $job->diagnosticsReport;
+        if ($job->kind !== ExchangeJobKind::Export || $report === null
+            || array_intersect_key($report, array_flip(['semantic', 'diff_summary', 'revisions', 'insertions', 'deletions'])) === []
+            || $this->canReadExportSnapshot($job)) {
+            return $job;
+        }
+
+        // Cached summaries include revision text in both change entries and rendered paragraphs.
+        unset($report['semantic'], $report['diff_summary'], $report['revisions'], $report['insertions'], $report['deletions']);
+
+        return $job->withDiagnosticsReport($report);
+    }
+
+    private function canReadExportSnapshot(ExchangeJobData $job): bool
+    {
+        if ($job->sourceBlobId === null || $job->sourceBlobId === '') {
+            return false;
+        }
+
+        try {
+            $snapshot = $this->readJsonArtifact($job->sourceBlobId, $this->options->maxExportBytes);
+            $revisions = $snapshot['revisions'] ?? null;
+            if (! is_array($revisions) || ! array_is_list($revisions)) {
+                return false;
+            }
+            foreach ($revisions as $revision) {
+                if (! is_array($revision) || ! $this->reviewState->canExportSuggestion($this->context, $job->documentId, self::stringMap($revision))) {
+                    return false;
+                }
+            }
+        } catch (ExchangeException|BlobUnavailableException|PermissionDeniedException|NodeNotFoundException) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

@@ -386,7 +386,15 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
             && $row->generation === $event->generation && $row->schemaVersion === $event->schemaVersion
             && in_array($row->authorSubject, [$event->initiatorSubject, $event->legacyAuthorSubject], true) && $row->targetBlockId === $target->blockId
             && $row->from === $target->fromUtf16 && $row->to === $target->toUtf16 && $row->before === $target->before && $row->after === $target->after
-            && ($row->state === 'open' || ($row->state === $this->decision($event)['state'] && $row->receiptId === $event->receiptId));
+            && ($row->state === 'open' || $this->matchesClosedState($row->state, $row->receiptId, $event));
+    }
+
+    private function matchesClosedState(string $state, ?string $receiptId, OfficeMirrorState $event): bool
+    {
+        $desiredState = $this->decision($event)['state'];
+
+        return $receiptId === $event->receiptId
+            && ($state === $desiredState || ($state === 'rejected' && $desiredState === 'superseded' && $receiptId === null));
     }
 
     private function close(Connection $conn, string $id, OfficeMirrorState $event): bool
@@ -398,11 +406,11 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
         }
 
         $values = $this->decision($event);
-        if ($row->state === 'open') {
-            $query->increment('version', 1, $values);
-        } elseif ($row->state === $values['state'] && $row->receipt_id === $values['receipt_id']) {
+        if ($row->state === $values['state'] && $row->receipt_id === $values['receipt_id']) {
             // Normalize a legacy transition to the authoritative decision timestamp.
             $query->update($values);
+        } elseif ($row->state === 'open' || $this->matchesClosedState($row->state, $row->receipt_id, $event)) {
+            $query->increment('version', 1, $values);
         } else {
             return false;
         }

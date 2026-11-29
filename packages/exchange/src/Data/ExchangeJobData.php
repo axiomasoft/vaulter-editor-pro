@@ -38,4 +38,30 @@ final readonly class ExchangeJobData
         public DateTimeImmutable $updatedAt,
         public ?DateTimeImmutable $finishedAt = null,
     ) {}
+
+    /** @param array<string, mixed> $report */
+    public function withDiagnosticsReport(array $report): self
+    {
+        return new self(
+            id: $this->id,
+            documentId: $this->documentId,
+            requestKey: $this->requestKey,
+            kind: $this->kind,
+            format: $this->format,
+            profileId: $this->profileId,
+            state: $this->state,
+            sourceBlobId: $this->sourceBlobId,
+            sourceRevisionId: $this->sourceRevisionId,
+            sourceGeneration: $this->sourceGeneration,
+            sourcePosition: $this->sourcePosition,
+            outputBlobId: $this->outputBlobId,
+            applyCommandId: $this->applyCommandId,
+            applyReceiptId: $this->applyReceiptId,
+            diagnosticsReport: $report,
+            errorCode: $this->errorCode,
+            createdAt: $this->createdAt,
+            updatedAt: $this->updatedAt,
+            finishedAt: $this->finishedAt,
+        );
+    }
 }

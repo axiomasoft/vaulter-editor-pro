@@ -293,13 +293,37 @@ final readonly class ExchangeReviewStateStore
     }
 
     /** @param array<string, mixed> $revision */
-    public function canExportSuggestion(DriveContext $viewer, string $documentId, array $revision): bool
+    public function canExportSuggestion(?DriveContext $viewer, string $documentId, array $revision): bool
     {
         $proposal = $revision['office_proposal_id'] ?? null;
         $block = $revision['target_block_id'] ?? null;
+        if (! is_string($block) || $block === '') {
+            return false;
+        }
+        if ($proposal !== null) {
+            return is_string($proposal) && $proposal !== '' && class_exists(OfficeSuggestionVisibility::class)
+                && $this->container->make(OfficeSuggestionVisibility::class)->canRead($viewer, $documentId, $proposal, $block);
+        }
 
-        return $proposal === null || (is_string($proposal) && is_string($block) && class_exists(OfficeSuggestionVisibility::class)
-            && $this->container->make(OfficeSuggestionVisibility::class)->canRead($viewer, $documentId, $proposal, $block));
+        // Historical snapshots may lack Office metadata. Prove the revision is a native Review row.
+        $id = $revision['id'] ?? null;
+        if (! is_string($id) || ! $this->lookup->isUuid($id)) {
+            return false;
+        }
+        $conn = $this->lookup->connection();
+        $table = $this->lookup->table('document_suggestions');
+        if (! $conn->getSchemaBuilder()->hasTable($table)) {
+            return false;
+        }
+        $query = $conn->table($table)->where('id', $id)->where('document_id', $documentId)
+            ->where('target_block_id', $block)->whereNull('proposal_id');
+        $mirrors = $this->lookup->table('review_proposal_mirrors');
+        if ($conn->getSchemaBuilder()->hasTable($mirrors)) {
+            $query->whereNotExists(static fn ($binding) => $binding->selectRaw('1')->from($mirrors)
+                ->whereColumn('suggestion_id', $table.'.id'));
+        }
+
+        return $query->exists();
     }
 
     /** @param array<string, mixed> $preview */
