@@ -17,6 +17,7 @@ use Vaulter\Drive\Enums\Access\Ability;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
+use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
@@ -52,7 +53,7 @@ final readonly class ExchangeJobProcessor
         private Container $container,
     ) {}
 
-    public function process(string $jobId, DriveHandle $drive): ?ExchangeJobData
+    public function process(string $jobId, DriveHandle $drive, ?DriveContext $viewer = null): ?ExchangeJobData
     {
         $token = $this->jobs->claimLease($jobId, $this->options->leaseSeconds);
         if ($token === null) {
@@ -93,7 +94,7 @@ final readonly class ExchangeJobProcessor
                 throw PermissionDeniedException::forAbility(Ability::Download->value);
             }
 
-            return $this->processExport($job, $token, $blobScope, $drive, $nodeSnap->id);
+            return $this->processExport($job, $token, $blobScope, $drive, $nodeSnap->id, $viewer);
         } catch (ExchangeException $error) {
             if ($error->httpStatus() >= 500) {
                 $this->jobs->releaseLeaseToQueued($jobId, $token);
@@ -188,6 +189,7 @@ final readonly class ExchangeJobProcessor
         BlobScope $blobScope,
         DriveHandle $drive,
         string $nodeId,
+        ?DriveContext $viewer,
     ): ExchangeJobData {
         $snapshotPayload = null;
         if ($job->sourceBlobId !== null && $job->sourceBlobId !== '') {
@@ -232,7 +234,11 @@ final readonly class ExchangeJobProcessor
         $rawMarker = is_array($snapshotPayload['source_marker'] ?? null) ? self::stringMap($snapshotPayload['source_marker']) : null;
         $sections = self::listOfStringMaps($snapshotPayload['sections'] ?? null);
         $discussions = self::listOfStringMaps($snapshotPayload['discussions'] ?? null);
-        $revisions = self::listOfStringMaps($snapshotPayload['revisions'] ?? null);
+        $revisions = array_values(array_filter(
+            self::listOfStringMaps($snapshotPayload['revisions'] ?? null),
+            fn (array $revision): bool => ! isset($revision['office_proposal_id'])
+                || ($viewer !== null && $this->reviewState->canExportSuggestion($viewer, $job->documentId, $revision)),
+        ));
         $rawOptions = is_array($snapshotPayload['options'] ?? null) ? self::stringMap($snapshotPayload['options']) : [];
 
         $result = $this->runtime->exportDocx(

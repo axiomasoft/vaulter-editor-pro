@@ -13,8 +13,10 @@ use Packman\Config\Laravel\ConfigSectionRegistration;
 use Vaulter\EditorPro\Review\Anchors\SelectorValidator;
 use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorResolver;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
+use Vaulter\EditorPro\Review\Contracts\ProposalMirrorPort;
 use Vaulter\EditorPro\Review\Http\Support\ReviewPreconditions;
 use Vaulter\EditorPro\Review\Operations\AnchoredCommentOperations;
+use Vaulter\EditorPro\Review\Operations\ProjectOfficeProposal;
 use Vaulter\EditorPro\Review\Operations\RevisionPinOperations;
 use Vaulter\EditorPro\Review\Operations\SuggestionOperations;
 use Vaulter\EditorPro\Review\Repositories\CommentAnchorRepository;
@@ -72,6 +74,7 @@ final class ReviewBindings implements ModuleBindings
         $app->scoped(RevisionPinRepository::class);
         $app->scoped(CommentAnchorRepository::class);
         $app->scoped(SuggestionRepository::class);
+        $app->scoped(ProposalMirrorPort::class, ProjectOfficeProposal::class);
         $app->scoped(ReviewCapabilities::class);
         $app->scoped(SnapshotStructuralEdit::class);
         $app->scoped(SuggestionOverlapDetector::class);

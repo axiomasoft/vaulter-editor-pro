@@ -38,6 +38,7 @@ final class ReviewSchema implements ModuleSchema
             'document_comment_anchors',
             'document_suggestions',
             'document_comment_states',
+            'review_proposal_mirrors',
         ];
     }
 
@@ -55,6 +56,8 @@ final class ReviewSchema implements ModuleSchema
             new KeyColumnExpectation('document_suggestions', 'document_id', 'REF'),
             new KeyColumnExpectation('document_comment_states', 'tenant_id', 'HK'),
             new KeyColumnExpectation('document_comment_states', 'comment_id', 'REF'),
+            new KeyColumnExpectation('review_proposal_mirrors', 'document_id', 'REF'),
+            new KeyColumnExpectation('review_proposal_mirrors', 'tenant_id', 'HK'),
         ];
     }
 
@@ -77,6 +80,7 @@ final class ReviewSchema implements ModuleSchema
                     'document_revision_pins' => $this->defineRevisionPins($table, $ids),
                     'document_comment_anchors' => $this->defineCommentAnchors($table, $ids),
                     'document_suggestions' => $this->defineSuggestions($table, $ids),
+                    'review_proposal_mirrors' => $this->defineProposalMirrors($table, $ids),
                     'document_comment_states' => $this->defineCommentStates($table, $ids),
                     default => throw new InvalidArgumentException(sprintf('Unknown review entity [%s].', $entity)),
                 };
@@ -84,6 +88,31 @@ final class ReviewSchema implements ModuleSchema
         );
 
         $this->afterCreate($entity);
+    }
+
+    private function defineProposalMirrors(Blueprint $table, IdStrategy $ids): void
+    {
+        $table->uuid('id')->primary();
+        HostKeyColumns::add($table, 'tenant_id', nullable: false, index: false);
+        $table->string('project_scope');
+        $table->string('resource_id', 64);
+        $ids->reference($table, 'document_id');
+        $table->uuid('proposal_id');
+        $table->char('plan_digest', 64);
+        $table->char('identity_hash', 64);
+        $table->char('event_hash', 64);
+        $table->char('target_hash', 64)->nullable();
+        $table->uuid('suggestion_id')->nullable()->unique();
+        $table->bigInteger('last_source_version');
+        $table->string('phase', 16);
+        $table->string('result', 32);
+        $table->string('legacy_status', 16)->nullable();
+        $table->uuid('receipt_id')->nullable();
+        $table->string('reason', 64)->nullable();
+        $table->timestampTz('occurred_at');
+        $table->unique(['tenant_id', 'project_scope', 'resource_id', 'proposal_id'], $this->helpers->table('rmp_scope'));
+        $table->unique(['tenant_id', 'proposal_id'], $this->helpers->table('rmp_proposal'));
+        $table->foreign('document_id')->references('id')->on($this->helpers->table('documents'))->cascadeOnDelete();
     }
 
     private function defineSuggestions(Blueprint $table, IdStrategy $ids): void

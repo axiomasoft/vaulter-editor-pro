@@ -47,6 +47,7 @@ final readonly class TextSuggestion
         public ?string $journalState = null,
         public ?int $committedPosition = null,
         public bool $generationChanged = false,
+        public ?string $officePhase = null,
     ) {}
 
     public function isStructural(): bool

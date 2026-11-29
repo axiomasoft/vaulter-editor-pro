@@ -20,6 +20,7 @@ use Vaulter\EditorPro\Review\Enums\CommentFilterStatus;
 use Vaulter\EditorPro\Review\Enums\SelectorKind;
 use Vaulter\EditorPro\Review\Operations\AnchoredCommentOperations;
 use Vaulter\EditorPro\Review\Operations\SuggestionOperations;
+use Vaulter\EditorPro\Review\Support\OfficeSuggestionVisibility;
 use Vaulter\Exceptions\Access\MissingActorException;
 use Vaulter\Support\Identity;
 
@@ -162,7 +163,7 @@ final readonly class ExchangeReviewStateStore
     }
 
     /** @return list<array<string, mixed>> */
-    public function loadOpenSuggestions(int|string $documentId, int $generation, ?Connection $connection = null): array
+    public function loadOpenSuggestions(int|string $documentId, int $generation, ?Connection $connection = null, ?DriveContext $viewer = null): array
     {
         $conn = $connection ?? $this->lookup->connection();
         $table = $this->lookup->table('document_suggestions');
@@ -170,13 +171,15 @@ final readonly class ExchangeReviewStateStore
             return [];
         }
 
-        $rows = $conn->table($table)
-            ->where('document_id', $documentId)
-            ->where('generation', $generation)
-            ->where('state', 'open')
-            ->orderBy('created_at')
+        $query = $conn->table($table)->where('document_id', $documentId)->where('generation', $generation)->where('state', 'open');
+        if (class_exists(OfficeSuggestionVisibility::class)) {
+            $query = $this->container->make(OfficeSuggestionVisibility::class)->apply($query, $viewer);
+        } else {
+            $query->whereNull('proposal_id');
+        }
+        $rows = $query->orderBy('created_at')
             ->orderBy('id')
-            ->get(['id', 'group_id', 'author_subject', 'kind', 'target_block_id', 'target_selector', 'payload', 'provenance_json', 'created_at']);
+            ->get(['id', 'group_id', 'proposal_id', 'author_subject', 'kind', 'target_block_id', 'target_selector', 'payload', 'provenance_json', 'created_at']);
 
         $out = [];
         foreach ($rows as $row) {
@@ -198,6 +201,7 @@ final readonly class ExchangeReviewStateStore
 
             $out[] = [
                 'id' => Identity::stringify($row->id),
+                ...($row->proposal_id === null ? [] : ['office_proposal_id' => Identity::stringify($row->proposal_id)]),
                 'kind' => Identity::stringify($row->kind),
                 'group_id' => $groupId,
                 'author' => $author,
@@ -286,6 +290,16 @@ final readonly class ExchangeReviewStateStore
         if ($revisions !== []) {
             $this->persistSuggestions($conn, $context, $tenantId, $documentId, $jobId, $generation, $position, $schemaVersion, $revisions, $options, $now);
         }
+    }
+
+    /** @param array<string, mixed> $revision */
+    public function canExportSuggestion(DriveContext $viewer, string $documentId, array $revision): bool
+    {
+        $proposal = $revision['office_proposal_id'] ?? null;
+        $block = $revision['target_block_id'] ?? null;
+
+        return $proposal === null || (is_string($proposal) && is_string($block) && class_exists(OfficeSuggestionVisibility::class)
+            && $this->container->make(OfficeSuggestionVisibility::class)->canRead($viewer, $documentId, $proposal, $block));
     }
 
     /** @param array<string, mixed> $preview */

@@ -18,6 +18,7 @@ const props = withDefaults(
     initialProposalId?: string | null
     includeStaleGenerations?: boolean
     resolveAuthor?: (authorSubject: string) => string
+    proposalUrl?: (proposalId: string) => string
   }>(),
   {
     editor: null,
@@ -98,7 +99,7 @@ const availableProposals = computed(() => {
 const availableAuthors = computed(() => {
   const authors = new Set<string>()
   for (const s of suggestions.value) {
-    if (s.state === 'open' && !s.generation_changed) authors.add(s.author_subject)
+    if (s.proposal_id == null && s.state === 'open' && !s.generation_changed) authors.add(s.author_subject)
   }
   return Array.from(authors)
 })
@@ -108,6 +109,16 @@ const visibleSuggestions = computed(() => {
   if (!proposalFilter.value) return base
   return base.filter(s => s.proposal_id === proposalFilter.value)
 })
+
+function stateLabel(item: DocumentSuggestion): string {
+  switch (item.office_phase) {
+    case 'approved': return 'Approved, awaiting save'
+    case 'expired': return 'Expired'
+    case 'conflict': return 'Target changed'
+    case 'unavailable': return 'Unavailable'
+    default: return item.state
+  }
+}
 
 function authorLabel(authorSubject: string): string {
   return props.resolveAuthor?.(authorSubject) ?? authorSubject
@@ -122,6 +133,7 @@ const projections: Array<{ mode: TrackedProjection; label: string }> = [
 const openGroups = computed(() => {
   const byGroup = new Map<string, DocumentSuggestion[]>()
   for (const s of openSuggestions.value) {
+    if (s.proposal_id != null) continue
     const arr = byGroup.get(s.group_id) ?? []
     arr.push(s)
     byGroup.set(s.group_id, arr)
@@ -385,9 +397,10 @@ defineExpose({
               {{ authorLabel(item.author_subject) }}
             </slot>
           </span>
-          <span class="vaulter-tracked-changes__state">{{ item.state }}</span>
+          <span class="vaulter-tracked-changes__state">{{ stateLabel(item) }}</span>
           <span v-if="item.proposal_id" class="vaulter-tracked-changes__proposal-badge" :data-proposal-id="item.proposal_id">
-            proposal:{{ item.proposal_id }}
+            <a v-if="proposalUrl" :href="proposalUrl(item.proposal_id)">Open in Office Workspace</a>
+            <span v-else>{{ item.proposal_id }}</span>
           </span>
           <span v-if="item.pending_commit" class="vaulter-tracked-changes__pending" data-pending-commit="true">
             pending commit
@@ -398,7 +411,7 @@ defineExpose({
           Conflict with {{ item.conflict_with_id }} ({{ item.conflict_reason ?? 'overlap' }})
         </div>
 
-        <div class="vaulter-tracked-changes__actions">
+        <div v-if="item.proposal_id == null" class="vaulter-tracked-changes__actions">
           <button
             type="button"
             class="vaulter-tracked-changes__accept"
@@ -437,7 +450,9 @@ defineExpose({
           data-generation-changed="true"
         >
           <span>{{ item.kind }} ({{ authorLabel(item.author_subject) }})</span>
+          <a v-if="item.proposal_id && proposalUrl" :href="proposalUrl(item.proposal_id)">Open in Office Workspace</a>
           <button
+            v-else-if="item.proposal_id == null"
             type="button"
             data-action="reject-stale"
             :disabled="!canReject(item)"

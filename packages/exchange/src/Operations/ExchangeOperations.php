@@ -189,7 +189,7 @@ final readonly class ExchangeOperations implements DriveExtension
                 ? array_values(array_filter($input->options['discussions'], is_array(...)))
                 : $this->reviewState->loadDiscussions($drive, $nodeSnap->id, $docMeta['id'], $sourceGeneration);
             $revisions = $sourceRevisionId === null
-                ? $this->reviewState->loadOpenSuggestions($docMeta['id'], $sourceGeneration)
+                ? $this->reviewState->loadOpenSuggestions($docMeta['id'], $sourceGeneration, viewer: $this->context)
                 : [];
 
             $snapshotEnvelope = CanonicalJson::encode([
@@ -305,7 +305,7 @@ final readonly class ExchangeOperations implements DriveExtension
     /** Execute a single queued or lease-expired exchange job directly on behalf of the current drive handle. */
     public function process(string $jobId): ?ExchangeJobData
     {
-        return $this->processor->process($jobId, $this->activeDrive());
+        return $this->processor->process($jobId, $this->activeDrive(), $this->context);
     }
 
     public function status(NodeSnapshot|string|int $document, string $jobId, bool $includePreview = true): ExchangePreviewData
@@ -387,6 +387,16 @@ final readonly class ExchangeOperations implements DriveExtension
         }
         if ($job->state !== ExchangeJobState::Completed || $job->outputBlobId === null) {
             throw ExchangeException::jobNotReady($job->state->value);
+        }
+
+        if ($job->sourceBlobId !== null && $job->sourceBlobId !== '') {
+            $snapshot = $this->readJsonArtifact($job->sourceBlobId, $this->options->maxExportBytes);
+            $revisions = $snapshot['revisions'] ?? [];
+            foreach (is_array($revisions) ? $revisions : [] as $revision) {
+                if (is_array($revision) && ! $this->reviewState->canExportSuggestion($this->context, (string) $docMeta['id'], self::stringMap($revision))) {
+                    throw PermissionDeniedException::forAbility(Ability::Download->value);
+                }
+            }
         }
 
         $stream = $this->blobs->read($job->outputBlobId);
@@ -938,14 +948,20 @@ final readonly class ExchangeOperations implements DriveExtension
      */
     private function readImportPreviewArtifact(string $blobId): array
     {
+        return $this->readJsonArtifact($blobId, $this->options->maxImportBytes);
+    }
+
+    /** @return array<string, mixed> */
+    private function readJsonArtifact(string $blobId, int $maxBytes): array
+    {
         $stream = $this->blobs->read($blobId);
         if (! is_resource($stream)) {
             throw ExchangeException::sourceUnavailable('preview_blob_missing');
         }
 
         try {
-            $raw = stream_get_contents($stream, $this->options->maxImportBytes + 1);
-            if (! is_string($raw) || strlen($raw) > $this->options->maxImportBytes) {
+            $raw = stream_get_contents($stream, $maxBytes + 1);
+            if (! is_string($raw) || strlen($raw) > $maxBytes) {
                 throw ExchangeException::sourceUnavailable('preview_blob_unreadable');
             }
             $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);

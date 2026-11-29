@@ -319,6 +319,7 @@ export interface DocumentSuggestion {
   id: string
   group_id: string
   proposal_id: string | null
+  office_phase?: 'prepared' | 'approved' | 'committed' | 'declined' | 'expired' | 'conflict' | 'unavailable'
   document_id: string
   generation: number
   base_position: number

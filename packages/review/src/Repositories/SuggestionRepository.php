@@ -11,9 +11,12 @@ use Illuminate\Database\Query\Builder;
 use Packman\Attributes\Internal;
 use stdClass;
 use Vaulter\Configuration\DatabaseOptions;
+use Vaulter\EditorPro\Review\Contracts\PendingSuggestionReservations;
 use Vaulter\EditorPro\Review\Data\TextSuggestion;
 use Vaulter\EditorPro\Review\Enums\SuggestionKind;
 use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
+use Vaulter\EditorPro\Review\Exceptions\UnsupportedSuggestionException;
+use Vaulter\EditorPro\Review\Operations\SuggestionOperations;
 
 #[Internal]
 final readonly class SuggestionRepository
@@ -23,6 +26,23 @@ final readonly class SuggestionRepository
     public function query(Connection $connection): Builder
     {
         return $connection->table($this->options->table('document_suggestions'));
+    }
+
+    /** The caller holds the owning document lock. */
+    public function assertOpenCapacity(
+        Connection $connection,
+        string $documentId,
+        int $generation,
+        ?PendingSuggestionReservations $reservations,
+    ): void {
+        $open = $this->forDocument($connection, $documentId, $generation)->reorder()->where('state', 'open')->count();
+        $reserved = $reservations?->count($documentId, $generation) ?? 0;
+        if ($open + $reserved >= SuggestionOperations::MAX_OPEN_PER_DOCUMENT) {
+            throw UnsupportedSuggestionException::because(
+                'the document already has '.SuggestionOperations::MAX_OPEN_PER_DOCUMENT.' open suggestions; accept or reject some first.',
+                'open_suggestion_limit',
+            );
+        }
     }
 
     public function forDocument(Connection $connection, string $documentId, int $generation): Builder
@@ -142,7 +162,7 @@ final readonly class SuggestionRepository
 
     private static function data(stdClass $row): TextSuggestion
     {
-        /** @var array{id: string, group_id: string, proposal_id: string|null, document_id: int|string, generation: int|string, base_position: int|string, schema_version: int|string, author_subject: string, provenance_json?: string|null, kind: string, target_block_id: string, target_selector: string, payload: string, state: string, version: int|string, receipt_id: string|null, decided_by_subject: string|null, decided_at: string|null} $values */
+        /** @var array{id: string, group_id: string, proposal_id: string|null, document_id: int|string, generation: int|string, base_position: int|string, schema_version: int|string, author_subject: string, provenance_json?: string|null, kind: string, target_block_id: string, target_selector: string, payload: string, state: string, version: int|string, receipt_id: string|null, decided_by_subject: string|null, decided_at: string|null, office_phase?: string|null} $values */
         $values = (array) $row;
         $rawSelector = json_decode($values['target_selector'], true, flags: JSON_THROW_ON_ERROR);
         $selector = is_array($rawSelector) ? self::stringKeyMap($rawSelector) : [];
@@ -212,6 +232,7 @@ final readonly class SuggestionRepository
             journalCommandId: $journalCommandId,
             journalState: $journalState,
             committedPosition: $committedPosition,
+            officePhase: $values['office_phase'] ?? null,
         );
     }
 

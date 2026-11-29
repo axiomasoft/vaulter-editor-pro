@@ -26,7 +26,7 @@ final class SaveSuggestionRequest extends VaulterFormRequest
             'schema_version' => ['required', 'integer', 'min:1'],
             'kind' => ['required', 'string', 'max:64'],
             'target_block_id' => ['required', 'string', 'min:1', 'max:255'],
-            'proposal_id' => ['nullable', 'string', 'max:64'],
+            'proposal_id' => ['prohibited'],
             'parent_id' => ['nullable', 'string', 'max:64'],
             'expected_version' => ['sometimes', 'integer', 'min:0'],
             'from' => ['sometimes', 'integer', 'min:0'],
@@ -66,7 +66,6 @@ final class SaveSuggestionRequest extends VaulterFormRequest
                 to: self::intVal($this->input('to', 0)),
                 before: self::strVal($this->input('before', '')),
                 after: self::strVal($this->input('after', '')),
-                proposalId: is_string($this->input('proposal_id')) ? $this->input('proposal_id') : null,
                 parentId: is_string($this->input('parent_id')) ? $this->input('parent_id') : null,
             );
         }
@@ -95,7 +94,6 @@ final class SaveSuggestionRequest extends VaulterFormRequest
             targetBlockId: self::strVal($this->input('target_block_id')),
             selector: $selector,
             payload: $payload,
-            proposalId: is_string($this->input('proposal_id')) ? $this->input('proposal_id') : null,
             parentId: is_string($this->input('parent_id')) ? $this->input('parent_id') : null,
         );
     }

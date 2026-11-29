@@ -162,6 +162,7 @@ export function useTrackedChanges(
 
   function canAccept(suggestion: DocumentSuggestion): boolean {
     return !loading.value
+      && suggestion.proposal_id == null
       && suggestion.state === 'open'
       && !suggestion.conflicted
       && !suggestion.pending_commit
@@ -169,7 +170,7 @@ export function useTrackedChanges(
   }
 
   function canReject(suggestion: DocumentSuggestion): boolean {
-    return !loading.value && suggestion.state === 'open' && !suggestion.pending_commit
+    return !loading.value && suggestion.proposal_id == null && suggestion.state === 'open' && !suggestion.pending_commit
   }
 
   function requireSuggestionsApi() {

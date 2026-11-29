@@ -1,0 +1,168 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Support\Str;
+use Vaulter\Documents\DocumentsManager;
+use Vaulter\Drive\Access\Roles\RoleRegistry;
+use Vaulter\Drive\Data\ListOptions;
+use Vaulter\Drive\Operations\DriveContext;
+use Vaulter\Drive\Testing\Access\AccessTestHelpers;
+use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
+use Vaulter\EditorPro\Review\Contracts\LegacyAttachResult;
+use Vaulter\EditorPro\Review\Contracts\MirrorPhase;
+use Vaulter\EditorPro\Review\Contracts\MirrorResult;
+use Vaulter\EditorPro\Review\Contracts\MirrorTextTarget;
+use Vaulter\EditorPro\Review\Contracts\OfficeMirrorState;
+use Vaulter\EditorPro\Review\Contracts\PendingSuggestionReservations;
+use Vaulter\EditorPro\Review\Contracts\ProposalMirrorPort;
+use Vaulter\EditorPro\Review\Contracts\ProposalVisibilityPolicy;
+use Vaulter\EditorPro\Review\Data\TextSuggestionInput;
+use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
+use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
+use Vaulter\EditorPro\Review\ReviewManager;
+use Vaulter\ValueObjects\Access\Actor;
+
+beforeEach(function (): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::WRITER, subjectId: 1);
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::READER, subjectId: 2);
+    $writer = AccessTestHelpers::user(1);
+    $drive = app(Vaulter::class)->drive($storage);
+    $editor = $drive->actingAs($writer);
+    $this->docs = app(DocumentsManager::class)->in($editor);
+    $this->node = $this->docs->create('Office mirror', 'vaulter/rich-text', ['type' => 'doc', 'content' => [[
+        'type' => 'paragraph', 'attrs' => ['blockId' => 'p42'], 'content' => [['type' => 'text', 'text' => '😀 15 days']],
+    ]]]);
+    $this->meta = $this->docs->metadata($this->node);
+    $this->lookup = app(ReviewLookup::class);
+    $this->tenant = (string) $this->lookup->tenantForDocument($this->meta->documentId);
+    $this->review = app(ReviewManager::class)->suggestions($editor);
+    $reader = AccessTestHelpers::user(2);
+    $this->reader = app(ReviewManager::class)->suggestions($drive->actingAs($reader));
+    $this->readerContext = DriveContext::for($storage, Actor::user($reader), 'office-mirror-reader-test');
+    $this->edit = DriveContext::for($storage, Actor::user($writer), 'office-mirror-test');
+    $this->port = app(ProposalMirrorPort::class);
+    $this->proposal = (string) Str::uuid7();
+    $this->decisionTime = new DateTimeImmutable('2026-04-11T12:03:00+00:00');
+    app()->instance(ProposalVisibilityPolicy::class, new class implements ProposalVisibilityPolicy
+    {
+        public function canRead(DriveContext $viewer, string $documentId, string $proposalId, string $blockId): bool
+        {
+            return (string) $viewer->actor->ref()->id === '1' && $blockId === 'p42';
+        }
+    });
+});
+
+function reviewMirrorEvent(
+    object $fixture,
+    MirrorPhase $phase = MirrorPhase::Prepared,
+    int $version = 1,
+    ?string $receipt = null,
+    ?MirrorTextTarget $target = null,
+    string $project = 'default',
+    ?string $tenant = null,
+    ?string $digest = null,
+): OfficeMirrorState {
+    return new OfficeMirrorState(
+        $tenant ?? $fixture->tenant, $project, $fixture->node->id, $fixture->meta->documentId, $fixture->proposal,
+        $version, $phase, 'user/1',
+        $phase === MirrorPhase::Prepared ? null : 'user/2',
+        $phase === MirrorPhase::Prepared ? null : $fixture->decisionTime,
+        $fixture->decisionTime->modify('+1 hour'), $fixture->meta->generation, $fixture->meta->stateVersion,
+        $fixture->meta->schemaVersion, $digest ?? str_repeat('a', 64), $receipt, $target,
+    );
+}
+
+it('projects monotonic phases and filters protected mirrors before list, page and preview payloads', function (): void {
+    $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
+    $prepared = reviewMirrorEvent($this, target: $target);
+    expect($this->port->project($prepared, $this->edit))->toBe(MirrorResult::Projected)
+        ->and($this->port->project($prepared, $this->edit))->toBe(MirrorResult::AlreadyApplied);
+    $id = $this->review->list($this->node->id)[0]->id;
+    expect($this->reader->list($this->node->id))->toBe([])
+        ->and($this->reader->page($this->node->id, ListOptions::make())->items)->toBe([])
+        ->and(fn () => $this->reader->find($this->node->id, $id))->toThrow(SuggestionConflictException::class)
+        ->and($this->port->project(reviewMirrorEvent($this, target: new MirrorTextTarget('p42', 3, 5, '15', '20')), $this->edit))
+        ->toBe(MirrorResult::IdentityMismatch)
+        ->and($this->port->project(reviewMirrorEvent($this, target: $target, project: 'other'), $this->edit))
+        ->toBe(MirrorResult::IdentityMismatch);
+    $export = app(ExchangeReviewStateStore::class);
+    $visible = $export->loadOpenSuggestions($this->meta->documentId, $this->meta->generation, viewer: $this->edit);
+    expect($visible[0]['before'])->toBe('15')
+        ->and($export->loadOpenSuggestions($this->meta->documentId, $this->meta->generation, viewer: $this->readerContext))->toBe([])
+        ->and($export->canExportSuggestion($this->readerContext, $this->meta->documentId, $visible[0]))->toBeFalse();
+    $approved = reviewMirrorEvent($this, MirrorPhase::Approved, 2, target: $target);
+    expect($this->port->project($approved, $this->edit))->toBe(MirrorResult::Projected)
+        ->and($this->review->list($this->node->id)[0]->officePhase)->toBe('approved');
+    expect(fn () => $this->review->accept($this->node->id, $id, $this->meta->generation, 1))->toThrow(SuggestionConflictException::class);
+
+    $receipt = (string) Str::uuid7();
+    $committed = reviewMirrorEvent($this, MirrorPhase::Committed, 3, $receipt);
+    expect($this->port->project($committed, null))->toBe(MirrorResult::Projected)
+        ->and($this->port->project($committed, null))->toBe(MirrorResult::AlreadyApplied)
+        ->and($this->port->project($prepared, $this->edit))->toBe(MirrorResult::AlreadyApplied)
+        ->and($this->port->project(reviewMirrorEvent($this, MirrorPhase::Committed, 3, (string) Str::uuid7()), null))
+        ->toBe(MirrorResult::IdentityMismatch);
+    $closed = $this->review->find($this->node->id, $id);
+    expect($closed->receiptId)->toBe($receipt)
+        ->and($closed->decidedAt?->getTimestamp())->toBe($this->decisionTime->getTimestamp())
+        ->and($closed->state)->toBe('accepted')
+        ->and($closed->version)->toBe(2)
+        ->and($this->docs->content($this->node)->content->toArray()['content'][0]['content'][0]['text'])->toBe('😀 15 days');
+});
+
+it('records a first terminal version and permanently leaves an unrenderable or over-capacity mirror in Workspace', function (): void {
+    $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
+    $first = reviewMirrorEvent($this, MirrorPhase::Committed, 3, (string) Str::uuid7(), $target);
+    expect($this->port->project($first, null))->toBe(MirrorResult::WorkspaceOnly)
+        ->and($this->port->project(reviewMirrorEvent($this, target: $target), $this->edit))->toBe(MirrorResult::AlreadyApplied);
+    app()->instance(PendingSuggestionReservations::class, new class implements PendingSuggestionReservations
+    {
+        public function count(string $documentId, int $generation): int
+        {
+            return 1000;
+        }
+    });
+    $this->proposal = (string) Str::uuid7();
+    expect($this->port->project(reviewMirrorEvent($this, target: $target), $this->edit))->toBe(MirrorResult::WorkspaceOnly)
+        ->and($this->review->list($this->node->id))->toBe([]);
+    $this->proposal = (string) Str::uuid7();
+    expect($this->port->project(reviewMirrorEvent($this, target: $target, tenant: '987654'), $this->edit))->toBe(MirrorResult::WorkspaceOnly)
+        ->and($this->lookup->connection()->table($this->lookup->table('review_proposal_mirrors'))->count())->toBe(2);
+});
+
+it('attaches one legacy row in place and blocks duplicate rows across seek pages', function (): void {
+    $conn = $this->lookup->connection();
+    $table = $this->lookup->table('document_suggestions');
+    $write = function () use ($conn, $table): string {
+        $id = (string) Str::uuid7();
+        $this->review->save($this->node->id, new TextSuggestionInput(
+            $id, $id, $this->meta->generation, $this->meta->stateVersion,
+            $this->meta->schemaVersion, 'p42', 3, 5, '15', '30', $this->proposal,
+        ));
+        $conn->table($table)->where('id', $id)->update(['author_subject' => 'user/1']);
+
+        return $id;
+    };
+
+    $single = $write();
+    $event = reviewMirrorEvent($this, target: new MirrorTextTarget('p42', 3, 5, '15', '30'));
+    $key = $this->port->scanLegacyProposals($this->tenant, null, 1)->items[0];
+    expect($this->port->project($event, $this->edit))->toBe(MirrorResult::WorkspaceOnly)
+        ->and($this->review->list($this->node->id))->toBe([])
+        ->and($key->suggestionId)->toBe($single)
+        ->and($this->port->attachLegacySuggestion($key, $event))->toBe(LegacyAttachResult::Attached)
+        ->and($this->port->attachLegacySuggestion($key, $event))->toBe(LegacyAttachResult::Attached)
+        ->and($this->review->find($this->node->id, $single)->officePhase)->toBe('prepared');
+
+    $this->proposal = (string) Str::uuid7();
+    $write();
+    $write();
+    $page = $this->port->scanLegacyProposals($this->tenant, null, 1);
+    expect($page->nextCursor)->not->toBeNull()
+        ->and($this->port->attachLegacySuggestion($page->items[0], reviewMirrorEvent($this, target: $event->target)))->toBe(LegacyAttachResult::Duplicate)
+        ->and(array_column($this->review->list($this->node->id), 'id'))->toBe([$single])
+        ->and($conn->table($table)->count())->toBe(3);
+});
