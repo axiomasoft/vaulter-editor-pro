@@ -66,6 +66,7 @@ function exchangeExceptionFor(ExchangeErrorCode $code): ExchangeException
         ExchangeErrorCode::LeaseLost => ExchangeException::leaseLost(),
         ExchangeErrorCode::FormatDisabled => ExchangeException::formatDisabled('pdf'),
         ExchangeErrorCode::UnsupportedDocument => ExchangeException::unsupportedDocument(),
+        ExchangeErrorCode::PilotDocxSnapshotRequired => ExchangeException::pilotDocxSnapshotRequired(),
     };
 }
 

@@ -50,6 +50,7 @@ use Vaulter\EditorPro\Exchange\Http\Support\ExchangeDriveHandle;
 use Vaulter\EditorPro\Exchange\Idempotency\ExchangeJobReceiptCodec;
 use Vaulter\EditorPro\Exchange\Idempotency\ExchangeJobReplayAuthorizer;
 use Vaulter\EditorPro\Exchange\Jobs\RunDocxExchangeJob;
+use Vaulter\EditorPro\Exchange\Policies\PilotDocxSnapshotPolicy;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
@@ -88,6 +89,7 @@ final readonly class ExchangeOperations implements DriveExtension
         private ExchangeLookup $lookup,
         private ExchangeReviewStateStore $reviewState,
         private ExchangeOptions $options,
+        private PilotDocxSnapshotPolicy $snapshotPolicy,
         private Container $container,
     ) {}
 
@@ -120,6 +122,7 @@ final readonly class ExchangeOperations implements DriveExtension
             if (($abilities[Ability::Edit->value] ?? false) !== true) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
+            $this->snapshotPolicy->assertImportWriteMode($docMeta['write_mode']);
             $head = $docs->content($nodeSnap);
             if (! $head->editable || $head->type !== 'vaulter/rich-text') {
                 throw ExchangeException::unsupportedDocument('document_not_editable_richtext');
@@ -457,6 +460,8 @@ final readonly class ExchangeOperations implements DriveExtension
             return $this->replayApplied($job, $applyCommandId, $docMeta, $record);
         }
 
+        $this->snapshotPolicy->assertImportWriteMode($docMeta['write_mode']);
+
         if ((bool) ($job->diagnosticsReport['blocked'] ?? false) === true) {
             throw ExchangeException::profileBlocked();
         }
@@ -522,6 +527,8 @@ final readonly class ExchangeOperations implements DriveExtension
                 throw ExchangeException::jobNotReady($lockedJob->state->value);
             }
             if ($state->writeMode !== 'snapshot') {
+                $this->snapshotPolicy->assertImportWriteMode($state->writeMode);
+
                 throw ExchangeException::stalePreview('write_mode_changed');
             }
             if ($state->pending) {
@@ -639,6 +646,8 @@ final readonly class ExchangeOperations implements DriveExtension
                 if ($lockedJob->state !== ExchangeJobState::PreviewReady) {
                     throw ExchangeException::jobNotReady($lockedJob->state->value);
                 }
+
+                $this->snapshotPolicy->assertImportWriteMode($meta['write_mode']);
 
                 $generation = $lockedJob->sourceGeneration;
                 $position = $lockedJob->sourcePosition;

@@ -32,6 +32,7 @@ enum ExchangeErrorCode: string implements ErrorCode
     case LeaseLost = 'exchange.exchange_lease_lost';
     case FormatDisabled = 'exchange.exchange_format_disabled';
     case UnsupportedDocument = 'exchange.exchange_unsupported_document';
+    case PilotDocxSnapshotRequired = 'exchange.pilot_docx_snapshot_required';
 
     #[Override]
     public function value(): string
@@ -50,7 +51,8 @@ enum ExchangeErrorCode: string implements ErrorCode
             self::JobNotFound => 404,
             self::ZipLimitExceeded => 413,
             self::RuntimeFailed => 503,
-            self::IdempotencyConflict, self::JobNotReady, self::StalePreview, self::AlreadyApplied, self::LeaseLost => 409,
+            self::IdempotencyConflict, self::JobNotReady, self::StalePreview, self::AlreadyApplied, self::LeaseLost,
+            self::PilotDocxSnapshotRequired => 409,
             self::InvalidCommand, self::UnsafeArchive, self::ProfileBlocked, self::SourceUnavailable,
             self::FormatDisabled, self::UnsupportedDocument => 422,
         };
@@ -61,7 +63,8 @@ enum ExchangeErrorCode: string implements ErrorCode
         return match ($this) {
             self::JobNotFound => ErrorCategory::NotFound,
             self::RuntimeFailed => ErrorCategory::Unavailable,
-            self::IdempotencyConflict, self::JobNotReady, self::StalePreview, self::AlreadyApplied, self::LeaseLost => ErrorCategory::Conflict,
+            self::IdempotencyConflict, self::JobNotReady, self::StalePreview, self::AlreadyApplied, self::LeaseLost,
+            self::PilotDocxSnapshotRequired => ErrorCategory::Conflict,
             self::InvalidCommand, self::UnsafeArchive, self::ZipLimitExceeded, self::ProfileBlocked, self::SourceUnavailable,
             self::FormatDisabled, self::UnsupportedDocument => ErrorCategory::Validation,
         };
