@@ -561,6 +561,7 @@ interface ParseContext {
   styles: StyleRegistry
   numbering: Map<number, ParsedNumbering>
   rels: ReadonlyMap<string, ParsedRelationship>
+  relsByPart: ReadonlyMap<string, ReadonlyMap<string, ParsedRelationship>>
   entries: Record<string, Uint8Array>
   validatedMedia: Map<string, ValidatedMediaAsset>
   quotas?: ZipQuotas
@@ -892,8 +893,17 @@ function parseRunElement(
         ...(revision ? { revision } : {}),
         ...(formattingChange ? { formattingChange } : {}),
       })
-    } else if (child.localName === 'br') {
-      const brType = getAttr(child, 'w:type', 'type')
+    } else if (child.localName === 'tab') {
+      out.push({
+        type: 'text',
+        text: '\t',
+        marks,
+        ...(commentIds.length > 0 ? { commentIds } : {}),
+        ...(revision ? { revision } : {}),
+        ...(formattingChange ? { formattingChange } : {}),
+      })
+    } else if (child.localName === 'cr' || child.localName === 'br') {
+      const brType = child.localName === 'br' ? getAttr(child, 'w:type', 'type') : null
       if (brType !== 'page') {
         out.push({
           type: 'hardBreak',
@@ -946,6 +956,28 @@ function parseRunElement(
   }
 
   return out
+}
+
+/** Walk visible Word content, unwrapping unsupported metadata without importing its properties. */
+function* contentChildren(
+  node: XmlElementNode,
+  path: string,
+  diagnostics: LossReportBuilder,
+): Generator<{ child: XmlElementNode; location: string }> {
+  for (const [index, child] of node.children.entries()) {
+    const location = `${path}[${index}]`
+    if (child.localName !== 'sdt' && child.localName !== 'smartTag') {
+      yield { child, location }
+      continue
+    }
+
+    diagnostics.warn(
+      'CONTENT_WRAPPER_DEGRADED', child.name, location, 'degraded',
+      `Imported the visible content without the ${child.name} metadata.`,
+    )
+    const content = child.localName === 'sdt' ? findChild(child, 'sdtContent') : child
+    if (content) yield* contentChildren(content, location, diagnostics)
+  }
 }
 
 function parseParagraph(
@@ -1093,9 +1125,7 @@ function parseParagraph(
   )
 
   const inlines: IntermediateInline[] = []
-  let idx = 0
-  for (const child of pNode.children) {
-    const childLoc = `${location}.c[${idx++}]`
+  for (const { child, location: childLoc } of contentChildren(pNode, `${location}.c`, ctx.diagnostics)) {
     if (child.localName === 'pPr') {
       continue
     }
@@ -1134,7 +1164,7 @@ function parseParagraph(
           anchor = safeAnchor
         }
       }
-      for (const hChild of child.children) {
+      for (const { child: hChild } of contentChildren(child, childLoc, ctx.diagnostics)) {
         if (hChild.localName === 'r') {
           inlines.push(...parseRunElement(hChild, resolvedP, href, anchor, null, ctx, childLoc))
         }
@@ -1175,7 +1205,7 @@ function parseParagraph(
         )
       }
 
-      for (const revChild of child.children) {
+      for (const { child: revChild, location: revLoc } of contentChildren(child, childLoc, ctx.diagnostics)) {
         if (revChild.localName === 'r') {
           inlines.push(
             ...parseRunElement(revChild, resolvedP, null, null, ctx.revisionsEnabled ? rev : null, ctx, childLoc),
@@ -1195,7 +1225,7 @@ function parseParagraph(
               anchor = safeAnchor
             }
           }
-          for (const hChild of revChild.children) {
+          for (const { child: hChild } of contentChildren(revChild, revLoc, ctx.diagnostics)) {
             if (hChild.localName === 'r') {
               inlines.push(
                 ...parseRunElement(
@@ -1416,7 +1446,8 @@ function parseTable(
         .filter((n) => Number.isFinite(n) && n > 0)
     : []
 
-  const rawRows = findChildren(tblNode, 'tr')
+  const rawRows = Array.from(contentChildren(tblNode, location, ctx.diagnostics), ({ child }) => child)
+    .filter(child => child.localName === 'tr')
   const rows: IntermediateTableRow[] = []
   // Track originating cells for vertical merges keyed by column index.
   const openVerticalMerges = new Map<number, IntermediateTableCell>()
@@ -1436,7 +1467,8 @@ function parseTable(
       hRuleRaw === 'exact' || hRuleRaw === 'atLeast' || hRuleRaw === 'auto' ? hRuleRaw : null
 
     const cells: IntermediateTableCell[] = []
-    const rawCells = findChildren(tr, 'tc')
+    const rawCells = Array.from(contentChildren(tr, `${location}.row[${r}]`, ctx.diagnostics), ({ child }) => child)
+      .filter(child => child.localName === 'tc')
     let colCursor = 0
 
     for (let c = 0; c < rawCells.length; c += 1) {
@@ -1493,9 +1525,8 @@ function parseTable(
               : null
 
       const cellBlocks: IntermediateBlock[] = []
-      let bIdx = 0
-      for (const tcChild of tc.children) {
-        const bLoc = `${location}.row[${r}].cell[${c}].b[${bIdx++}]`
+      const cellPath = `${location}.row[${r}].cell[${c}].b`
+      for (const { child: tcChild, location: bLoc } of contentChildren(tc, cellPath, ctx.diagnostics)) {
         if (tcChild.localName === 'p') {
           cellBlocks.push(...parseParagraph(tcChild, tblStyleId, ctx, bLoc).blocks)
         } else if (tcChild.localName === 'tbl') {
@@ -1568,10 +1599,7 @@ function parseHeaderFooterPart(
     return null
   }
   const relsPath = partPath.replace(/^word\/([^/]+)$/, 'word/_rels/$1.rels')
-  let partRels = baseCtx.rels
-  if (entries[relsPath]) {
-    partRels = parseRelationships(decodeUtf8(entries[relsPath]), 'word', relsPath)
-  }
+  const partRels = baseCtx.relsByPart.get(relsPath.toLowerCase()) ?? baseCtx.rels
   const root = parseXmlPart(decodeUtf8(entries[partPath]), partPath)
   const localCtx: ParseContext = {
     ...baseCtx,
@@ -1602,10 +1630,7 @@ function parseNotesPart(
     return []
   }
   const relsPath = partPath.replace(/^word\/([^/]+)$/, 'word/_rels/$1.rels')
-  let partRels = baseCtx.rels
-  if (entries[relsPath]) {
-    partRels = parseRelationships(decodeUtf8(entries[relsPath]), 'word', relsPath)
-  }
+  const partRels = baseCtx.relsByPart.get(relsPath.toLowerCase()) ?? baseCtx.rels
   const root = parseXmlPart(decodeUtf8(entries[partPath]), partPath)
   const localCtx: ParseContext = {
     ...baseCtx,
@@ -1786,11 +1811,12 @@ export async function importOoxmlToIntermediate(
   // Enforce strict External relationship allowlist across ALL .rels files in the archive.
   const relsByPart = new Map<string, Map<string, ParsedRelationship>>()
   for (const [entryName, entryBytes] of Object.entries(entries)) {
-    if (entryName.endsWith('.rels')) {
-      const relsIdx = entryName.indexOf('/_rels/')
+    const partKey = entryName.toLowerCase()
+    if (partKey.endsWith('.rels')) {
+      const relsIdx = partKey.indexOf('/_rels/')
       const baseDir = relsIdx === -1 ? '' : entryName.slice(0, relsIdx)
       const parsedRels = parseRelationships(decodeUtf8(entryBytes), baseDir, entryName)
-      relsByPart.set(entryName, parsedRels)
+      relsByPart.set(partKey, parsedRels)
     }
   }
 
@@ -1838,6 +1864,7 @@ export async function importOoxmlToIntermediate(
     styles,
     numbering,
     rels: docRels,
+    relsByPart,
     entries,
     validatedMedia,
     quotas: options.quotas,
@@ -1854,10 +1881,7 @@ export async function importOoxmlToIntermediate(
   let currentBlocks: IntermediateBlock[] = []
   let pendingBodyBookmarks: IntermediateInline[] = []
   let trailingSectPr: XmlElementNode | null = null
-  let bodyIndex = 0
-
-  for (const child of bodyEl.children) {
-    const loc = `body[${bodyIndex++}]`
+  for (const { child, location: loc } of contentChildren(bodyEl, 'body', diagnostics)) {
     if (child.localName === 'bookmarkStart') {
       const bmName = getAttr(child, 'w:name', 'name')
       if (bmName && bmName !== '_GoBack') {

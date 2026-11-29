@@ -39,7 +39,6 @@ use Vaulter\EditorPro\Review\Data\TextSuggestionInput;
 use Vaulter\EditorPro\Review\Enums\SuggestionKind;
 use Vaulter\EditorPro\Review\Exceptions\JournalProjectionPending;
 use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
-use Vaulter\EditorPro\Review\Exceptions\UnsupportedSuggestionException;
 use Vaulter\EditorPro\Review\Idempotency\ReviewNodeReplayAuthorizer;
 use Vaulter\EditorPro\Review\Idempotency\SuggestionReceiptCodec;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
@@ -49,6 +48,7 @@ use Vaulter\EditorPro\Review\Suggestions\SnapshotStructuralEdit;
 use Vaulter\EditorPro\Review\Suggestions\SnapshotTextEdit;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionJournalBridge;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionOverlapDetector;
+use Vaulter\EditorPro\Review\Support\OfficeSuggestionVisibility;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
 use Vaulter\Exceptions\Access\MissingActorException;
 use Vaulter\Exceptions\Concurrency\StaleWriteException;
@@ -81,6 +81,8 @@ final readonly class SuggestionOperations implements DriveExtension
 
     private SuggestionJournalBridge $journalBridge;
 
+    private OfficeSuggestionVisibility $visibility;
+
     #[Internal]
     public function __construct(
         private DriveContext $context,
@@ -99,6 +101,7 @@ final readonly class SuggestionOperations implements DriveExtension
         $this->structuralEditor = new SnapshotStructuralEdit($this->capabilitiesResolver);
         $this->overlapDetector = new SuggestionOverlapDetector;
         $this->journalBridge = new SuggestionJournalBridge($container);
+        $this->visibility = new OfficeSuggestionVisibility($container, $lookup);
     }
 
     public function capabilities(int|string|null $nodeId = null): ReviewCapabilitiesData
@@ -115,11 +118,21 @@ final readonly class SuggestionOperations implements DriveExtension
         }
         $docMeta = $this->documents->in($drive)->metadata($nodeSnap);
 
+        $journalSupported = $this->journalBridge->isAvailable();
+        $snapshot = $journalSupported && $docMeta->writeMode === 'journal'
+            ? $this->journalBridge->snapshot($nodeSnap->id, $docMeta->generation)
+            : null;
+
         return $this->capabilitiesResolver->build(
             documentType: $docMeta->type,
             writeMode: $docMeta->writeMode,
             schemaVersion: $docMeta->schemaVersion,
-            journalSupported: $this->journalBridge->isAvailable(),
+            journalSupported: $journalSupported,
+            draftBase: $snapshot?->tail === [] ? [
+                'generation' => $snapshot->generation,
+                'state_version' => $snapshot->stateVersion,
+                'position' => $snapshot->headSeq,
+            ] : null,
         );
     }
 
@@ -135,7 +148,7 @@ final readonly class SuggestionOperations implements DriveExtension
             $query->where('proposal_id', $proposalId);
         }
 
-        $current = $this->suggestions->read($query);
+        $current = $this->suggestions->read($this->visible($query));
         if (! $includeStaleGenerations || $generation <= 0) {
             return $current;
         }
@@ -151,10 +164,15 @@ final readonly class SuggestionOperations implements DriveExtension
 
         $stale = array_map(
             self::markStale(...),
-            $this->suggestions->read($staleQuery),
+            $this->suggestions->read($this->visible($staleQuery)),
         );
 
         return [...$current, ...$stale];
+    }
+
+    private function visible(Builder $query): Builder
+    {
+        return $this->visibility->withPhase($this->visibility->apply($query, $this->context));
     }
 
     private function listingMetadata(int|string $nodeId): DocumentMetadata
@@ -206,6 +224,7 @@ final readonly class SuggestionOperations implements DriveExtension
             journalState: $s->journalState,
             committedPosition: $s->committedPosition,
             generationChanged: true,
+            officePhase: $s->officePhase,
         );
     }
 
@@ -235,7 +254,7 @@ final readonly class SuggestionOperations implements DriveExtension
             }
             $query->where('id', '>', strtolower($options->cursor));
         }
-        $rows = $this->suggestions->read($query->limit($options->perPage + 1));
+        $rows = $this->suggestions->read($this->visible($query)->limit($options->perPage + 1));
         $more = count($rows) > $options->perPage;
         if ($more) {
             array_pop($rows);
@@ -250,7 +269,7 @@ final readonly class SuggestionOperations implements DriveExtension
         $this->assertUuid($id);
         $metadata = $this->listingMetadata($nodeId);
         $query = $this->suggestions->forDocument($this->lookup->connection(), $metadata->documentId, $metadata->generation);
-        $found = $this->suggestions->read($query->where('id', $id));
+        $found = $this->suggestions->read($this->visible($query->where('id', $id)));
         if ($found !== []) {
             return $found[0];
         }
@@ -442,7 +461,7 @@ final readonly class SuggestionOperations implements DriveExtension
             $rows = $this->suggestions->read((clone $query)->lockForUpdate());
             $existing = $rows[0] ?? null;
 
-            if ($existing === null || $existing->state !== 'open' || $existing->version !== $expectedVersion) {
+            if ($existing === null || $existing->proposalId !== null || $existing->state !== 'open' || $existing->version !== $expectedVersion) {
                 throw SuggestionConflictException::because('The stale-generation suggestion could not be rejected.', 'generation_changed');
             }
 
@@ -632,6 +651,7 @@ final readonly class SuggestionOperations implements DriveExtension
             $query = $this->suggestions->lockForMutation($locked->connection(), $state->documentId, $generation, array_keys($versions), $groupId);
             $all = array_column($this->suggestions->read($query), null, 'id');
             [$selected, $versions] = $this->decisionSelection($all, $versions, $groupId, $ifMatch);
+            $this->assertManualSelection($selected);
             if ($this->isReplay($selected, $versions, $decision, $subject)) {
                 return array_values($selected);
             }
@@ -639,8 +659,8 @@ final readonly class SuggestionOperations implements DriveExtension
             $this->assertSnapshot($state);
             $this->capabilitiesResolver->assertDocumentSupported($state->type, $state->schemaVersion);
             foreach ($selected as $id => $row) {
-                if ($row->state !== 'open' || $row->isPendingJournal() || $row->version !== $versions[$id] || $row->proposalId !== null) {
-                    throw new SuggestionConflictException('The selection is stale or requires a proposal decision.');
+                if ($row->state !== 'open' || $row->isPendingJournal() || $row->version !== $versions[$id]) {
+                    throw new SuggestionConflictException('The selection is stale.');
                 }
             }
             $others = array_diff_key($all, $selected);
@@ -709,14 +729,15 @@ final readonly class SuggestionOperations implements DriveExtension
                 $resolvedCommandId = $this->resolveCommandId($commandId, $decision, $generation, $versions, $groupId);
                 $requestDigest = SuggestionJournalBridge::canonicalDigest([$verb, $this->decisionFingerprint($generation, $versions, $groupId, $resolvedCommandId)]);
 
+                $this->assertManualSelection($selected);
                 if ($this->isJournalReplay($conn, $selected, $versions, $decision, $subject, $resolvedCommandId, $requestDigest)) {
                     return array_values($selected);
                 }
 
                 $actor = $this->journalBridge->actor($this->context, $nodeId, $subject);
                 foreach ($selected as $id => $row) {
-                    if ($row->state !== 'open' || $row->isPendingJournal() || $row->version !== $versions[$id] || $row->proposalId !== null) {
-                        throw new SuggestionConflictException('The selection is stale or requires a proposal decision.');
+                    if ($row->state !== 'open' || $row->isPendingJournal() || $row->version !== $versions[$id]) {
+                        throw new SuggestionConflictException('The selection is stale.');
                     }
                 }
 
@@ -997,7 +1018,7 @@ final readonly class SuggestionOperations implements DriveExtension
     ): void {
         $selected = [];
         foreach ($selectedIds as $sid) {
-            if (isset($all[$sid]) && $all[$sid]->state === 'open') {
+            if (isset($all[$sid]) && $all[$sid]->proposalId === null && $all[$sid]->state === 'open') {
                 $selected[$sid] = $all[$sid];
             }
         }
@@ -1030,7 +1051,7 @@ final readonly class SuggestionOperations implements DriveExtension
             $submittedBase = reset($selected)->basePosition;
             $ordered = $this->orderedSelection($selected);
             foreach ($others as $other) {
-                if ($other->state === 'open' && ($other->basePosition === $baseSeq
+                if ($other->proposalId === null && $other->state === 'open' && ($other->basePosition === $baseSeq
                     || ($baseSeq === 0 && $other->basePosition === $submittedBase))) {
                     $this->rebaseAfterAccept($query, $other, $ordered, $newPosition, $destroyed);
                 }
@@ -1092,6 +1113,14 @@ final readonly class SuggestionOperations implements DriveExtension
         return [$selected, $versions];
     }
 
+    /** @param array<string, TextSuggestion> $selected */
+    private function assertManualSelection(array $selected): void
+    {
+        if (array_any($selected, static fn (TextSuggestion $row): bool => $row->proposalId !== null)) {
+            throw new SuggestionConflictException('The selection is stale or requires a proposal decision.');
+        }
+    }
+
     /** @param list<string>|null $ifMatch */
     private function saveVersion(?TextSuggestion $current, ?int $version, ?array $ifMatch): int
     {
@@ -1118,7 +1147,8 @@ final readonly class SuggestionOperations implements DriveExtension
     ): void {
         $isStructuralInput = $input instanceof StructuralSuggestionInput;
         if (($current->version ?? 0) !== $expectedVersion || ($current !== null && (
-            $current->state !== 'open'
+            $current->proposalId !== null
+            || $current->state !== 'open'
             || $current->isPendingJournal()
             || $current->authorSubject !== $author
             || $current->groupId !== $input->groupId
@@ -1190,14 +1220,7 @@ final readonly class SuggestionOperations implements DriveExtension
         ?array $doc,
     ): TextSuggestion {
         if ($current === null) {
-            $open = count(array_filter($rows, static fn (TextSuggestion $row): bool => $row->state === 'open'));
-            $reserved = $this->reservations?->count($documentId, $generation) ?? 0;
-            if ($open + $reserved >= self::MAX_OPEN_PER_DOCUMENT) {
-                throw UnsupportedSuggestionException::because(
-                    'the document already has '.self::MAX_OPEN_PER_DOCUMENT.' open suggestions; accept or reject some first.',
-                    'open_suggestion_limit',
-                );
-            }
+            $this->suggestions->assertOpenCapacity($conn, $documentId, $generation, $this->reservations);
         }
 
         $conflicted = false;
@@ -1207,7 +1230,7 @@ final readonly class SuggestionOperations implements DriveExtension
         // Overlap conflict policy v1: an open overlapping suggestion where either side is structural
         // keeps the new suggestion in `open` with an explicit conflict while preserving original author.
         foreach ($rows as $existing) {
-            if ($existing->id === $input->id || $existing->state !== 'open' || $existing->conflictWithId === $input->id) {
+            if ($existing->id === $input->id || $existing->proposalId !== null || $existing->state !== 'open' || $existing->conflictWithId === $input->id) {
                 continue;
             }
             $eitherStructural = $input instanceof StructuralSuggestionInput || $existing->isStructural();
@@ -1318,8 +1341,10 @@ final readonly class SuggestionOperations implements DriveExtension
      */
     private function rebaseAfterAccept(Builder $query, TextSuggestion $row, array $selected, int $position, array $destroyedBlockIds, ?array $doc = null): void
     {
-        $from = $row->from;
-        $to = $row->to;
+        $isSplit = $row->kind === SuggestionKind::BlockSplit->value;
+        $baseFrom = $isSplit ? SnapshotStructuralEdit::blockSplitOffset($row->payload, $row->from) : $row->from;
+        $from = $baseFrom;
+        $to = $isSplit ? $from : $row->to;
         $parent = $row->parentId;
         $conflicted = $row->conflicted;
         $conflictReason = $row->conflictReason;
@@ -1339,7 +1364,7 @@ final readonly class SuggestionOperations implements DriveExtension
                     $conflictReason = 'overlap_conflict';
                     $conflictWithId = $edit->id;
                 } elseif ($this->hasTextRange($row) && ! $edit->isStructural()
-                    && $edit->targetBlockId === $row->targetBlockId && $edit->to <= $row->from) {
+                    && $edit->targetBlockId === $row->targetBlockId && $edit->to <= $baseFrom) {
                     $shift = SnapshotAnchorResolver::utf16Length($edit->after) - ($edit->to - $edit->from);
                     $from += $shift;
                     $to += $shift;
@@ -1348,7 +1373,7 @@ final readonly class SuggestionOperations implements DriveExtension
         }
 
         $extra = $row->isStructural() ? $row->targetSelector : [];
-        $this->suggestions->update($query, $row, [
+        $values = [
             'base_position' => $position,
             'target_selector' => SuggestionRepository::selector(
                 $from,
@@ -1359,7 +1384,14 @@ final readonly class SuggestionOperations implements DriveExtension
                 $conflictReason,
                 $conflictWithId,
             ),
-        ]);
+        ];
+        if ($isSplit && $from !== $baseFrom && isset($row->payload['offset_utf16'])) {
+            $payload = $row->payload;
+            $payload['offset_utf16'] = $from;
+            $values['payload'] = json_encode($payload, JSON_THROW_ON_ERROR);
+        }
+
+        $this->suggestions->update($query, $row, $values);
     }
 
     /**
@@ -1508,6 +1540,7 @@ final readonly class SuggestionOperations implements DriveExtension
     private function hasTextRange(TextSuggestion $row): bool
     {
         return ! $row->isStructural()
+            || $row->kind === SuggestionKind::BlockSplit->value
             || $row->kind === SuggestionKind::MarkChange->value
             || ($row->kind === SuggestionKind::AttrChange->value && ($row->payload['node_type'] ?? null) === 'link');
     }

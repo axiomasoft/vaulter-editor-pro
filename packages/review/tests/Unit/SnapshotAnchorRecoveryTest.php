@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorResolver;
+use Vaulter\EditorPro\Review\Anchors\SnapshotBlockTexts;
 use Vaulter\EditorPro\Review\Data\CommentAnchorData;
 use Vaulter\EditorPro\Review\Enums\AnchorState;
 use Vaulter\EditorPro\Review\Enums\SelectorKind;
@@ -17,15 +18,15 @@ uses(RefreshDatabase::class);
  * still ambiguous detaches the comment rather than pinning it to the wrong words.
  */
 
-function recoveryAnchor(int $from, string $quote, string $prefix = '', string $suffix = '', AnchorState $state = AnchorState::Attached, SelectorKind $kind = SelectorKind::SnapshotUtf16): CommentAnchorData
+function recoveryAnchor(int $from, string $quote, string $prefix = '', string $suffix = '', AnchorState $state = AnchorState::Attached, SelectorKind $kind = SelectorKind::SnapshotUtf16, string $blockId = 'p1'): CommentAnchorData
 {
     $now = new DateTimeImmutable('2026-01-01T00:00:00Z');
     $to = $from + intdiv(strlen((string) mb_convert_encoding($quote, 'UTF-16LE', 'UTF-8')), 2);
 
     return new CommentAnchorData(
         id: 'a', commentId: 'c', documentId: 'd', generation: 1, sourcePosition: 0, schemaVersion: 1,
-        blockId: 'p1', selectorKind: $kind,
-        selectorPayload: ['schema' => 1, 'block_id' => 'p1', 'from_utf16' => $from, 'to_utf16' => $to, 'prefix' => $prefix, 'suffix' => $suffix],
+        blockId: $blockId, selectorKind: $kind,
+        selectorPayload: ['schema' => 1, 'block_id' => $blockId, 'from_utf16' => $from, 'to_utf16' => $to, 'prefix' => $prefix, 'suffix' => $suffix],
         quoteText: $quote, anchorState: $state, version: 1, etag: 'e', createdAt: $now, updatedAt: $now,
     );
 }
@@ -88,4 +89,34 @@ it('detaches when the block is gone and leaves detached or Yjs anchors alone', f
         expect($result->state)->toBe($anchor->anchorState)
             ->and($result->changed)->toBeFalse();
     }
+});
+
+it('resolves the pilot anchor in UTF-16 and detaches when the original context is lost', function (): void {
+    $text = '🧾 Срок оплаты — 15 рабочих дней.';
+    $anchor = recoveryAnchor(17, '15', blockId: 'p42');
+    $resolver = new SnapshotAnchorResolver;
+    $utf16 = mb_convert_encoding($text, 'UTF-16LE', 'UTF-8');
+
+    expect(mb_convert_encoding(substr($utf16, 0, 4), 'UTF-8', 'UTF-16LE'))->toBe('🧾')
+        ->and(mb_convert_encoding(substr($utf16, 17 * 2, (19 - 17) * 2), 'UTF-8', 'UTF-16LE'))->toBe('15')
+        ->and($anchor->selectorPayload['to_utf16'])->toBe(19)
+        ->and($resolver->resolveBlock($anchor, $text)->state)->toBe(AnchorState::Attached)
+        ->and($resolver->resolveBlock($anchor, '15 или 15')->state)->toBe(AnchorState::Detached)
+        ->and($resolver->resolveBlock(recoveryAnchor(17, '15', 'оплаты — ', ' рабочих', blockId: 'p42'), '15 или 15')->state)
+        ->toBe(AnchorState::Detached);
+});
+
+it('rejects anchor.hard_break_variant at the same block identity', function (): void {
+    $doc = ['type' => 'doc', 'content' => [
+        ['type' => 'paragraph', 'attrs' => ['blockId' => 'p42'], 'content' => [
+            ['type' => 'text', 'text' => '🧾 Срок оплаты — 15'],
+            ['type' => 'hardBreak'],
+            ['type' => 'text', 'text' => 'рабочих дней.'],
+        ]],
+    ]];
+    $resolver = new SnapshotAnchorResolver;
+
+    expect(SnapshotBlockTexts::of($doc)->text('p42'))->toBe("🧾 Срок оплаты — 15\nрабочих дней.")
+        ->and($resolver->resolveStateless(recoveryAnchor(17, '15', blockId: 'p42'), $doc)->state)->toBe(AnchorState::Attached)
+        ->and($resolver->resolveStateless(recoveryAnchor(17, '15рабочих', blockId: 'p42'), $doc)->state)->toBe(AnchorState::Detached);
 });

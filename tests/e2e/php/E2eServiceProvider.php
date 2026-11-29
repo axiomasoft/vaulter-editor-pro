@@ -8,8 +8,10 @@ use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Support\Str;
 use LogicException;
 use Vaulter\Collaboration\Contracts\HostUserResolver;
+use Vaulter\Collaboration\Persistence\UpdateLog;
 use Vaulter\Collaboration\Testing\Fixtures\FakeHostUserResolver;
 use Vaulter\Documents\Actions\Documents\CreateDocumentAction;
 use Vaulter\Documents\Content\TipTap\TipTapContent;
@@ -21,7 +23,14 @@ use Vaulter\Drive\Facades\Vaulter;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Testing\Drive\DriveTestHelpers;
+use Vaulter\EditorPro\Review\Contracts\MirrorPhase;
+use Vaulter\EditorPro\Review\Contracts\MirrorTextTarget;
+use Vaulter\EditorPro\Review\Contracts\OfficeMirrorState;
+use Vaulter\EditorPro\Review\Contracts\ProposalMirrorPort;
+use Vaulter\EditorPro\Review\Contracts\ProposalVisibilityPolicy;
+use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 use Vaulter\Testing\Fixtures\TestUser;
+use Vaulter\ValueObjects\Access\Actor;
 
 final class E2eServiceProvider extends ServiceProvider
 {
@@ -63,6 +72,9 @@ final class E2eServiceProvider extends ServiceProvider
             'vaulter-documents.revisions.checkpoint_interval_seconds' => 0,
             'vaulter.routes.middleware.authenticated' => ['api', E2eActingAs::class],
             'vaulter.routes.rate_limits.public' => 6000,
+            'vaulter-collaboration.strict_profile' => getenv('E2E_PILOT_STRICT') === '1',
+            'vaulter-collaboration.mode' => getenv('E2E_PILOT_STRICT') === '1' ? 'durable' : 'buffered',
+            'vaulter-collaboration.compaction.trigger_updates' => getenv('E2E_PILOT_STRICT') === '1' ? 1 : 100,
             'vaulter-collaboration.hub.url' => getenv('VAULTER_COLLAB_URL') ?: 'ws://127.0.0.1:1234?protocol=2',
             'vaulter-collaboration.hub.jwt_keys' => getenv('VAULTER_COLLAB_JWT_KEYS') ?: ['e2e-1' => 'e2e-collab-jwt-secret-that-is-at-least-32-bytes'],
             'vaulter-collaboration.hub.jwt_active_kid' => getenv('VAULTER_COLLAB_JWT_ACTIVE_KID') ?: 'e2e-1',
@@ -82,6 +94,37 @@ final class E2eServiceProvider extends ServiceProvider
             ));
             config(['vaulter-collaboration.compaction.trigger_updates' => 2]);
         });
+
+        if (getenv('E2E_PILOT_STRICT') === '1') {
+            $this->app->instance(ProposalVisibilityPolicy::class, new class implements ProposalVisibilityPolicy
+            {
+                public function canRead(DriveContext $viewer, string $documentId, string $proposalId, string $blockId): bool
+                {
+                    return true;
+                }
+            });
+            Route::get('/e2e/pilot-review/{node}/head', static function (string $node): array {
+                $document = Document::query()->where('node_id', $node)->firstOrFail();
+                $snapshot = app(UpdateLog::class)->snapshot($node, $document->collab_epoch);
+
+                return ['head' => $snapshot?->headSeq, 'checkpoint' => $snapshot?->checkpointSeq];
+            });
+            Route::post('/e2e/pilot-review/{node}/proposal', static function (string $node): array {
+                $document = Document::query()->where('node_id', $node)->firstOrFail();
+                $storage = DriveTestHelpers::model($node)->storage()->firstOrFail();
+                $context = DriveContext::for($storage, Actor::user(AccessTestHelpers::user(3)), 'e2e-office-review');
+                $proposal = (string) Str::uuid7();
+                $now = new \DateTimeImmutable;
+                $result = app(ProposalMirrorPort::class)->project(new OfficeMirrorState(
+                    (string) app(ReviewLookup::class)->tenantForDocument((string) $document->getKey()),
+                    'default', $node, (string) $document->getKey(), $proposal, 1, MirrorPhase::Prepared,
+                    'user/3', null, null, $now, $document->collab_epoch, $document->state_version,
+                    $document->schema_version, str_repeat('a', 64), null, new MirrorTextTarget('p42', 17, 19, '15', '30'),
+                ), $context);
+
+                return ['proposal_id' => $proposal, 'result' => $result->value];
+            });
+        }
 
         Route::get('/e2e/health', static fn () => response()->json(['status' => 'ok']));
 
@@ -118,6 +161,7 @@ final class E2eServiceProvider extends ServiceProvider
                     name: $title,
                     content: TipTapContent::fromArray($content),
                     parent: DriveTestHelpers::model($drive->root()),
+                    schemaVersion: config('vaulter-collaboration.strict_profile') ? 2 : 1,
                 ),
             );
 

@@ -437,7 +437,7 @@ final readonly class SnapshotStructuralEdit
         $newNodeType = self::strVal($input->payload['new_node_type'] ?? null, 'paragraph');
         $newAttrs = self::stringMapOrEmpty($input->payload['new_attrs'] ?? null);
         $position = self::strVal($input->payload['position'] ?? null, 'after');
-        $offset = self::intVal($input->payload['offset_utf16'] ?? $input->from, $input->from);
+        $offset = self::blockSplitOffset($input->payload, $input->from);
 
         if (in_array($newBlockId, BlockIdentity::extractIds($doc), true)) {
             throw new SuggestionConflictException('The target new_block_id already exists in the document.');
@@ -518,6 +518,12 @@ final readonly class SnapshotStructuralEdit
         return $updated;
     }
 
+    /** @param array<string, mixed> $payload */
+    public static function blockSplitOffset(array $payload, int $from): int
+    {
+        return self::intVal($payload['offset_utf16'] ?? $from, $from);
+    }
+
     /**
      * @param  array<string, mixed>  $doc
      * @param  list<string>  $destroyed
@@ -589,7 +595,7 @@ final readonly class SnapshotStructuralEdit
      */
     private function applyListChange(array $doc, StructuralSuggestionInput $input): array
     {
-        $listOp = ListOperation::tryFrom(self::strVal($input->payload['list_op'] ?? null))
+        $listOp = ListOperation::tryFrom(self::strVal($input->payload['list_op'] ?? $input->payload['listOp'] ?? null))
             ?? throw UnsupportedSuggestionException::because('Unsupported list operation.', 'unsupported_list_operation');
         $listAttrs = self::stringMapOrEmpty($input->payload['list_attrs'] ?? null);
 
@@ -598,6 +604,7 @@ final readonly class SnapshotStructuralEdit
             ListOperation::WrapOrdered => $this->wrapBlockInList($doc, $input->targetBlockId, 'orderedList', $listAttrs),
             ListOperation::ToggleType => $this->toggleEnclosingListType($doc, $input->targetBlockId, $listAttrs),
             ListOperation::Lift => $this->liftBlockFromList($doc, $input->targetBlockId),
+            ListOperation::OutdentItem => $this->outdentListItem($doc, $input->targetBlockId),
             ListOperation::SinkItem => $this->sinkListItem($doc, $input->targetBlockId),
             ListOperation::SplitItem => $this->splitListItem($doc, $input),
         };
@@ -792,6 +799,78 @@ final readonly class SnapshotStructuralEdit
         }
 
         return $node;
+    }
+
+    /**
+     * @param  array<string, mixed>  $doc
+     * @return array<string, mixed>
+     */
+    private function outdentListItem(array $doc, string $targetBlockId): array
+    {
+        $updated = $this->walkReplaceContainerChild($doc, function (array $siblings) use ($targetBlockId): ?array {
+            foreach ($siblings as $index => $parent) {
+                if (! is_array($parent) || ($parent['type'] ?? null) !== 'listItem' || ! is_array($parent['content'] ?? null)) {
+                    continue;
+                }
+                $blocks = self::nodeList($parent['content']);
+                foreach ($blocks as $nestedIndex => $nestedList) {
+                    if (! in_array($nestedList['type'] ?? null, ['orderedList', 'bulletList'], true) || ! is_array($nestedList['content'] ?? null)) {
+                        continue;
+                    }
+                    $items = self::nodeList($nestedList['content']);
+                    $itemIndex = array_find_key($items, fn (array $item): bool => $this->directListItemHasBlockId($item, $targetBlockId));
+                    if ($itemIndex === null) {
+                        continue;
+                    }
+                    $before = array_slice($blocks, 0, $nestedIndex);
+                    if ($itemIndex > 0) {
+                        $before[] = [...$nestedList, 'content' => array_slice($items, 0, $itemIndex)];
+                    }
+                    $promoted = $this->adoptFollowingItems($items[$itemIndex], $nestedList, array_slice($items, $itemIndex + 1));
+                    $replacement = [[...$parent, 'content' => $before], $promoted];
+                    $tail = array_slice($blocks, $nestedIndex + 1);
+                    if ($tail !== []) {
+                        // ProseMirror can split the parent only if the tail forms a list item.
+                        if (($tail[0]['type'] ?? null) !== 'paragraph') {
+                            throw new SuggestionConflictException('The parent list item cannot be split at the nested list.');
+                        }
+                        $replacement[] = [...$parent, 'content' => $tail];
+                    }
+                    array_splice($siblings, $index, 1, $replacement);
+
+                    return $siblings;
+                }
+            }
+
+            return null;
+        });
+        if ($updated === $doc) {
+            throw new SuggestionConflictException('A nested list item is required for outdent_item.');
+        }
+
+        return $updated;
+    }
+
+    /**
+     * @param  array<string, mixed>  $item
+     * @param  array<string, mixed>  $nestedList
+     * @param  list<array<string, mixed>>  $following
+     * @return array<string, mixed>
+     */
+    private function adoptFollowingItems(array $item, array $nestedList, array $following): array
+    {
+        if ($following === []) {
+            return $item;
+        }
+        $blocks = is_array($item['content'] ?? null) ? self::nodeList($item['content']) : [];
+        $last = array_key_last($blocks);
+        if ($last !== null && ($blocks[$last]['type'] ?? null) === $nestedList['type'] && is_array($blocks[$last]['content'] ?? null)) {
+            $blocks[$last]['content'] = [...$blocks[$last]['content'], ...$following];
+        } else {
+            $blocks[] = [...$nestedList, 'content' => $following];
+        }
+
+        return [...$item, 'content' => $blocks];
     }
 
     /**

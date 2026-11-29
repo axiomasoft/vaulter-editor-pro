@@ -109,8 +109,7 @@ it('cascades nested rejection, protects proposal decisions, and reauthorizes rep
     $proposalId = (string) Str::uuid7();
     $proposal = $this->first->save($this->node->id, reviewTextEdit(0, 2, '🦊', '🦉', proposalId: $proposalId));
     $otherProposal = $this->second->save($this->node->id, reviewTextEdit(0, 2, '🦊', '🦝', proposalId: (string) Str::uuid7()));
-    expect($this->first->list($this->node->id, $proposalId)[0]->id)->toBe($proposal->id)
-        ->and($this->first->list($this->node->id, $proposalId))->toHaveCount(1)
+    expect($this->first->list($this->node->id, $proposalId))->toBe([])
         ->and(fn () => $this->first->accept($this->node->id, $proposal->id, 0, 1))->toThrow(SuggestionConflictException::class)
         ->and(fn () => $this->second->reject($this->node->id, $otherProposal->id, 0, 1))->toThrow(SuggestionConflictException::class);
 

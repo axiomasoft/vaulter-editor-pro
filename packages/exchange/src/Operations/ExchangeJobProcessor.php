@@ -17,6 +17,7 @@ use Vaulter\Drive\Enums\Access\Ability;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
+use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
@@ -31,6 +32,7 @@ use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
 use Vaulter\EditorPro\Exchange\Security\DocxZipArchiveGuard;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\Data\Snapshots\BlobSnapshot;
+use Vaulter\Media\Exceptions\Cas\BlobUnavailableException;
 use Vaulter\Media\ValueObjects\Cas\BlobScope;
 
 /**
@@ -52,25 +54,44 @@ final readonly class ExchangeJobProcessor
         private Container $container,
     ) {}
 
-    public function process(string $jobId, DriveHandle $drive): ?ExchangeJobData
+    public function process(string $jobId, DriveHandle $drive, DriveContext $viewer): ?ExchangeJobData
     {
-        $token = $this->jobs->claimLease($jobId, $this->options->leaseSeconds);
-        if ($token === null) {
-            return $this->jobs->findById($jobId);
+        $meta = $this->jobs->findRawMetadata($jobId);
+        $driveSnap = $drive->snapshot();
+        if ($meta === null || $meta['tenant_id'] !== (string) $this->lookup->normalizeTenantId($driveSnap->tenantId)
+            || $meta['project_scope'] !== ExchangeLookup::projectScope($viewer)
+            || $meta['effective_subject'] !== ExchangeLookup::effectiveSubject($viewer)) {
+            return null;
         }
 
+        $nodeId = $this->lookup->nodeIdForDocument($meta['document_id']);
+        $token = $this->jobs->claimLease($jobId, $this->options->leaseSeconds);
         $job = $this->jobs->findById($jobId);
         if ($job === null) {
             return null;
         }
 
+        if ($token === null) {
+            if ($nodeId === null) {
+                return null;
+            }
+            try {
+                $node = $drive->nodes()->find($nodeId);
+            } catch (NodeNotFoundException) {
+                return null;
+            }
+            if (($drive->nodes()->abilities($node)->flags[Ability::View->value] ?? false) !== true) {
+                throw PermissionDeniedException::forAbility(Ability::View->value);
+            }
+
+            return $this->visibleJob($job, $viewer);
+        }
+
         try {
-            $nodeId = $this->lookup->nodeIdForDocument($job->documentId);
             if ($nodeId === null) {
                 throw ExchangeException::jobNotFound($jobId);
             }
 
-            $driveSnap = $drive->snapshot();
             $blobScope = BlobScope::forUpload('tenant', $driveSnap->tenantId, $driveSnap->id);
             $docs = $this->documents->in($drive);
 
@@ -93,7 +114,7 @@ final readonly class ExchangeJobProcessor
                 throw PermissionDeniedException::forAbility(Ability::Download->value);
             }
 
-            return $this->processExport($job, $token, $blobScope, $drive, $nodeSnap->id);
+            return $this->processExport($job, $token, $blobScope, $drive, $nodeSnap->id, $viewer);
         } catch (ExchangeException $error) {
             if ($error->httpStatus() >= 500) {
                 $this->jobs->releaseLeaseToQueued($jobId, $token);
@@ -110,6 +131,46 @@ final readonly class ExchangeJobProcessor
             $this->jobs->releaseLeaseToQueued($jobId, $token);
             throw $unexpected;
         }
+    }
+
+    public function visibleJob(ExchangeJobData $job, ?DriveContext $viewer): ExchangeJobData
+    {
+        $report = $job->diagnosticsReport;
+        if ($job->kind !== ExchangeJobKind::Export || $report === null
+            || array_intersect_key($report, array_flip(['semantic', 'diff_summary', 'revisions', 'insertions', 'deletions'])) === []
+            || $this->canReadExportSnapshot($job, $viewer)) {
+            return $job;
+        }
+
+        // Cached summaries include revision text in both change entries and rendered paragraphs.
+        unset($report['semantic'], $report['diff_summary'], $report['revisions'], $report['insertions'], $report['deletions']);
+
+        return $job->withDiagnosticsReport($report);
+    }
+
+    public function canReadExportSnapshot(ExchangeJobData $job, ?DriveContext $viewer): bool
+    {
+        if ($viewer === null || $job->sourceBlobId === null || $job->sourceBlobId === '') {
+            return false;
+        }
+
+        try {
+            $raw = $this->readBlobBounded($job->sourceBlobId, $this->options->maxExportBytes);
+            $snapshot = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            $revisions = is_array($snapshot) ? ($snapshot['revisions'] ?? null) : null;
+            if (! is_array($revisions) || ! array_is_list($revisions)) {
+                return false;
+            }
+            foreach ($revisions as $revision) {
+                if (! is_array($revision) || ! $this->reviewState->canExportSuggestion($viewer, $job->documentId, self::stringMap($revision))) {
+                    return false;
+                }
+            }
+        } catch (JsonException|ExchangeException|BlobUnavailableException|PermissionDeniedException|NodeNotFoundException|ProfileRestrictionException) {
+            return false;
+        }
+
+        return true;
     }
 
     private function processImport(
@@ -188,6 +249,7 @@ final readonly class ExchangeJobProcessor
         BlobScope $blobScope,
         DriveHandle $drive,
         string $nodeId,
+        ?DriveContext $viewer,
     ): ExchangeJobData {
         $snapshotPayload = null;
         if ($job->sourceBlobId !== null && $job->sourceBlobId !== '') {
@@ -232,7 +294,10 @@ final readonly class ExchangeJobProcessor
         $rawMarker = is_array($snapshotPayload['source_marker'] ?? null) ? self::stringMap($snapshotPayload['source_marker']) : null;
         $sections = self::listOfStringMaps($snapshotPayload['sections'] ?? null);
         $discussions = self::listOfStringMaps($snapshotPayload['discussions'] ?? null);
-        $revisions = self::listOfStringMaps($snapshotPayload['revisions'] ?? null);
+        $revisions = array_values(array_filter(
+            self::listOfStringMaps($snapshotPayload['revisions'] ?? null),
+            fn (array $revision): bool => $this->reviewState->canExportSuggestion($viewer, $job->documentId, $revision),
+        ));
         $rawOptions = is_array($snapshotPayload['options'] ?? null) ? self::stringMap($snapshotPayload['options']) : [];
 
         $result = $this->runtime->exportDocx(

@@ -88,6 +88,7 @@ drift; regenerate them with `composer docs:errors`.
 | [`exchange_unsafe_archive`](#exchange_unsafe_archive) | 422 | `never` | `cacheable` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
 | [`exchange_unsupported_document`](#exchange_unsupported_document) | 422 | `never` | `cacheable` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
 | [`exchange_zip_limit_exceeded`](#exchange_zip_limit_exceeded) | 413 | `never` | `cacheable` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
+| [`pilot_docx_snapshot_required`](#pilot_docx_snapshot_required) | 409 | `never` | `never` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
 
 #### `exchange_already_applied`
 
@@ -144,4 +145,8 @@ drift; regenerate them with `composer docs:errors`.
 #### `exchange_zip_limit_exceeded`
 
 **DOCX archive limits exceeded** — The DOCX archive exceeded size, entry count, or compression ratio limits.
+
+#### `pilot_docx_snapshot_required`
+
+**DOCX import requires snapshot mode** — DOCX import and apply are only permitted while the document is in snapshot write mode.
 <!-- editor-pro:errors:exchange:end -->

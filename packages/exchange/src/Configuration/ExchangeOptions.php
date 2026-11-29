@@ -47,6 +47,7 @@ final readonly class ExchangeOptions implements OptionsFactory
         public string $cliPath = '',
         public int $runtimeTimeoutSeconds = 30,
         public bool $persistentWorker = false,
+        public bool $pilotSnapshotOnly = false,
     ) {}
 
     /** @param array<array-key, mixed> $config */
@@ -98,11 +99,8 @@ final readonly class ExchangeOptions implements OptionsFactory
             ? trim($config['queue_name'])
             : 'default';
 
-        $rawPersistent = $config['persistent_worker'] ?? false;
-        $persistentWorker = is_bool($rawPersistent)
-            ? $rawPersistent
-            : (is_string($rawPersistent) && in_array(strtolower(trim($rawPersistent)), ['1', 'true', 'yes', 'on'], true))
-            || (is_int($rawPersistent) && $rawPersistent === 1);
+        $persistentWorker = self::boolFlag($config['persistent_worker'] ?? false);
+        $pilotSnapshotOnly = self::boolFlag($config['pilot_snapshot_only'] ?? false);
 
         return new self(
             formats: $formats,
@@ -124,7 +122,16 @@ final readonly class ExchangeOptions implements OptionsFactory
             cliPath: $cliPath,
             runtimeTimeoutSeconds: self::positiveInt($config['runtime_timeout_seconds'] ?? null, 30),
             persistentWorker: $persistentWorker,
+            pilotSnapshotOnly: $pilotSnapshotOnly,
         );
+    }
+
+    private static function boolFlag(mixed $raw): bool
+    {
+        return is_bool($raw)
+            ? $raw
+            : (is_string($raw) && in_array(strtolower(trim($raw)), ['1', 'true', 'yes', 'on'], true))
+            || (is_int($raw) && $raw === 1);
     }
 
     /** @return int<1, max> */

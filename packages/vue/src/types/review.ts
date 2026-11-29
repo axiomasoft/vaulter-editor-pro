@@ -265,6 +265,7 @@ export interface SuggestionCapabilities {
   document_type: string | null
   write_mode: string | null
   journal_supported: boolean
+  draft_base?: { generation: number; state_version: number; position: number }
 }
 
 export const DEFAULT_REVIEW_CAPABILITIES: SuggestionCapabilities = {
@@ -319,6 +320,7 @@ export interface DocumentSuggestion {
   id: string
   group_id: string
   proposal_id: string | null
+  office_phase?: 'prepared' | 'approved' | 'committed' | 'declined' | 'expired' | 'conflict' | 'unavailable'
   document_id: string
   generation: number
   base_position: number

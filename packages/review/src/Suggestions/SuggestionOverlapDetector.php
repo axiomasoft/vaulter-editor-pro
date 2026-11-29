@@ -168,7 +168,7 @@ final class SuggestionOverlapDetector
     ): bool {
         $payload = $split instanceof TextSuggestionInput ? [] : $split->payload;
         $splitKind = $payload['split_kind'] ?? 'structural';
-        $offset = $split->from;
+        $offset = SnapshotStructuralEdit::blockSplitOffset($payload, $split->from);
 
         if ($this->isInlineKind($other->kind)) {
             if ($splitKind === 'insertion') {

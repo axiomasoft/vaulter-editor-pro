@@ -166,6 +166,15 @@ final class ExchangeException extends VaulterException implements ProblemExcepti
         );
     }
 
+    public static function pilotDocxSnapshotRequired(string $writeMode = 'journal'): self
+    {
+        return new self(
+            exchangeCode: ExchangeErrorCode::PilotDocxSnapshotRequired,
+            message: 'DOCX import requires snapshot write mode in the pilot profile (current write_mode: '.$writeMode.').',
+            details: ['write_mode' => self::boundedDetail($writeMode, 32)],
+        );
+    }
+
     public function exchangeCode(): ExchangeErrorCode
     {
         return $this->exchangeCode;

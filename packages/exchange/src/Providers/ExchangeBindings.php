@@ -15,6 +15,7 @@ use Vaulter\EditorPro\Exchange\Contracts\ExchangeActorResolver;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeJobProcessor;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
+use Vaulter\EditorPro\Exchange\Policies\PilotDocxSnapshotPolicy;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\JournalImportReservations;
@@ -60,6 +61,9 @@ final class ExchangeBindings implements ModuleBindings
         $app->scoped(ExchangeManager::class);
         $app->alias(ExchangeManager::class, 'vaulter.exchange');
 
+        $app->bind(PilotDocxSnapshotPolicy::class, static fn (Container $container): PilotDocxSnapshotPolicy => new PilotDocxSnapshotPolicy(
+            snapshotOnlyImports: $container->make(ExchangeOptions::class)->pilotSnapshotOnly,
+        ));
         $app->bind(ExchangeOperations::class);
     }
 

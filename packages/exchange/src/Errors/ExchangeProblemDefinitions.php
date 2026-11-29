@@ -53,6 +53,7 @@ final class ExchangeProblemDefinitions implements ProblemDefinitionProvider
             ExchangeErrorCode::LeaseLost => ['Exchange worker lease lost', []],
             ExchangeErrorCode::FormatDisabled => ['Exchange format disabled', ['format']],
             ExchangeErrorCode::UnsupportedDocument => ['Document does not support DOCX exchange', ['reason']],
+            ExchangeErrorCode::PilotDocxSnapshotRequired => ['DOCX import requires snapshot write mode', ['write_mode']],
         };
     }
 }

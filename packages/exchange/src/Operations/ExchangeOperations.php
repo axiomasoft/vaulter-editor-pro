@@ -50,6 +50,7 @@ use Vaulter\EditorPro\Exchange\Http\Support\ExchangeDriveHandle;
 use Vaulter\EditorPro\Exchange\Idempotency\ExchangeJobReceiptCodec;
 use Vaulter\EditorPro\Exchange\Idempotency\ExchangeJobReplayAuthorizer;
 use Vaulter\EditorPro\Exchange\Jobs\RunDocxExchangeJob;
+use Vaulter\EditorPro\Exchange\Policies\PilotDocxSnapshotPolicy;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
@@ -88,6 +89,7 @@ final readonly class ExchangeOperations implements DriveExtension
         private ExchangeLookup $lookup,
         private ExchangeReviewStateStore $reviewState,
         private ExchangeOptions $options,
+        private PilotDocxSnapshotPolicy $snapshotPolicy,
         private Container $container,
     ) {}
 
@@ -120,6 +122,7 @@ final readonly class ExchangeOperations implements DriveExtension
             if (($abilities[Ability::Edit->value] ?? false) !== true) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
+            $this->snapshotPolicy->assertImportWriteMode($docMeta['write_mode']);
             $head = $docs->content($nodeSnap);
             if (! $head->editable || $head->type !== 'vaulter/rich-text') {
                 throw ExchangeException::unsupportedDocument('document_not_editable_richtext');
@@ -186,7 +189,7 @@ final readonly class ExchangeOperations implements DriveExtension
                 ? array_values(array_filter($input->options['discussions'], is_array(...)))
                 : $this->reviewState->loadDiscussions($drive, $nodeSnap->id, $docMeta['id'], $sourceGeneration);
             $revisions = $sourceRevisionId === null
-                ? $this->reviewState->loadOpenSuggestions($docMeta['id'], $sourceGeneration)
+                ? $this->reviewState->loadOpenSuggestions($docMeta['id'], $sourceGeneration, viewer: $this->context)
                 : [];
 
             $snapshotEnvelope = CanonicalJson::encode([
@@ -292,9 +295,11 @@ final readonly class ExchangeOperations implements DriveExtension
         if ($outcome['created'] && $this->options->autoDispatch) {
             $refreshed = $this->jobs->findById($outcome['job']->id);
             if ($refreshed !== null) {
-                return ['created' => true, 'job' => $refreshed];
+                $outcome['job'] = $refreshed;
             }
         }
+
+        $outcome['job'] = $this->processor->visibleJob($outcome['job'], $this->context);
 
         return $outcome;
     }
@@ -302,7 +307,7 @@ final readonly class ExchangeOperations implements DriveExtension
     /** Execute a single queued or lease-expired exchange job directly on behalf of the current drive handle. */
     public function process(string $jobId): ?ExchangeJobData
     {
-        return $this->processor->process($jobId, $this->activeDrive());
+        return $this->processor->process($jobId, $this->activeDrive(), $this->context);
     }
 
     public function status(NodeSnapshot|string|int $document, string $jobId, bool $includePreview = true): ExchangePreviewData
@@ -330,6 +335,7 @@ final readonly class ExchangeOperations implements DriveExtension
             $job = $this->syncPendingJournalState($nodeSnap->id, $job) ?? $job;
         }
 
+        $job = $this->processor->visibleJob($job, $this->context);
         $previewDoc = null;
         $semantic = is_array($job->diagnosticsReport['semantic'] ?? null) ? self::stringMap($job->diagnosticsReport['semantic']) : null;
         if ($includePreview
@@ -341,14 +347,19 @@ final readonly class ExchangeOperations implements DriveExtension
         }
 
         $applied = $job->state === ExchangeJobState::Applied;
+        $appliedGeneration = null;
+        $appliedPosition = null;
+        if ($applied) {
+            [$appliedGeneration, $appliedPosition] = $this->appliedCoordinates($nodeSnap->id, $job, $docMeta);
+        }
 
         return new ExchangePreviewData(
             job: $job,
             previewDocument: $previewDoc,
             semantic: $semantic,
             writeMode: $applied ? $docMeta['write_mode'] : null,
-            appliedGeneration: $applied ? $docMeta['collab_epoch'] : null,
-            appliedPosition: $applied ? $docMeta['state_version'] : null,
+            appliedGeneration: $appliedGeneration,
+            appliedPosition: $appliedPosition,
         );
     }
 
@@ -379,6 +390,10 @@ final readonly class ExchangeOperations implements DriveExtension
         }
         if ($job->state !== ExchangeJobState::Completed || $job->outputBlobId === null) {
             throw ExchangeException::jobNotReady($job->state->value);
+        }
+
+        if (! $this->processor->canReadExportSnapshot($job, $this->context)) {
+            throw PermissionDeniedException::forAbility(Ability::Download->value);
         }
 
         $stream = $this->blobs->read($job->outputBlobId);
@@ -452,6 +467,8 @@ final readonly class ExchangeOperations implements DriveExtension
             return $this->replayApplied($job, $applyCommandId, $docMeta, $record);
         }
 
+        $this->snapshotPolicy->assertImportWriteMode($docMeta['write_mode']);
+
         if ((bool) ($job->diagnosticsReport['blocked'] ?? false) === true) {
             throw ExchangeException::profileBlocked();
         }
@@ -517,6 +534,8 @@ final readonly class ExchangeOperations implements DriveExtension
                 throw ExchangeException::jobNotReady($lockedJob->state->value);
             }
             if ($state->writeMode !== 'snapshot') {
+                $this->snapshotPolicy->assertImportWriteMode($state->writeMode);
+
                 throw ExchangeException::stalePreview('write_mode_changed');
             }
             if ($state->pending) {
@@ -635,6 +654,8 @@ final readonly class ExchangeOperations implements DriveExtension
                     throw ExchangeException::jobNotReady($lockedJob->state->value);
                 }
 
+                $this->snapshotPolicy->assertImportWriteMode($meta['write_mode']);
+
                 $generation = $lockedJob->sourceGeneration;
                 $position = $lockedJob->sourcePosition;
                 if ($generation === null || $position === null) {
@@ -747,6 +768,30 @@ final readonly class ExchangeOperations implements DriveExtension
                 default => ExchangeException::stalePreview($conflict->reason),
             };
         }
+    }
+
+    /**
+     * @param  array{collab_epoch: int, state_version: int, tenant_id: int|string, ...}  $docMeta
+     * @return array{0: int, 1: int}
+     */
+    private function appliedCoordinates(string $nodeId, ExchangeJobData $job, array $docMeta): array
+    {
+        if ($job->applyReceiptId !== null && ! $this->context->actor->isSystem()) {
+            // A settled journal receipt retains its marker across replay expiry and mode changes.
+            try {
+                $marker = $this->resolveCommandJournal()?->receiptMarker(
+                    $this->buildCommandActor($nodeId, $docMeta['tenant_id']),
+                    $job->applyReceiptId,
+                );
+                if ($marker !== null) {
+                    return [$marker['generation'], $marker['position']];
+                }
+            } catch (NodeNotFoundException) {
+                // A snapshot job can be read without a collaboration identity.
+            }
+        }
+
+        return [$docMeta['collab_epoch'], $docMeta['state_version']];
     }
 
     private function syncPendingJournalState(string $nodeId, ExchangeJobData $job): ?ExchangeJobData
@@ -900,14 +945,20 @@ final readonly class ExchangeOperations implements DriveExtension
      */
     private function readImportPreviewArtifact(string $blobId): array
     {
+        return $this->readJsonArtifact($blobId, $this->options->maxImportBytes);
+    }
+
+    /** @return array<string, mixed> */
+    private function readJsonArtifact(string $blobId, int $maxBytes): array
+    {
         $stream = $this->blobs->read($blobId);
         if (! is_resource($stream)) {
             throw ExchangeException::sourceUnavailable('preview_blob_missing');
         }
 
         try {
-            $raw = stream_get_contents($stream, $this->options->maxImportBytes + 1);
-            if (! is_string($raw) || strlen($raw) > $this->options->maxImportBytes) {
+            $raw = stream_get_contents($stream, $maxBytes + 1);
+            if (! is_string($raw) || strlen($raw) > $maxBytes) {
                 throw ExchangeException::sourceUnavailable('preview_blob_unreadable');
             }
             $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);

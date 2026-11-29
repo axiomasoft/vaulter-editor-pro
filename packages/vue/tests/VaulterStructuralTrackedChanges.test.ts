@@ -215,6 +215,114 @@ it('tracks block_split (structural and insertion) with distinct blockIds and blo
   expect(editor.state.doc.child(1).attrs.blockId).toBe(insSplit.payload.newBlockId)
 })
 
+it.each(['only', 'first', 'middle', 'last'])('tracks lifting the %s item and restores its original list on rejection', (target) => {
+  const ids = target === 'only' ? ['only'] : ['first', 'middle', 'last']
+  const items = ids.map(id => `<li><p data-block-id="${id}">${id}</p></li>`).join('')
+  const { editor, onStructuralSuggestions } = openStructuralEditor({
+    author: () => 'alice',
+    content: `<p data-block-id="intro">Intro</p><ol start="4">${items}</ol><p data-block-id="end">End</p>`,
+  })
+  const before = editor.state.doc
+  before.descendants((node, pos) => {
+    if (node.attrs.blockId === target) editor.commands.setTextSelection(pos + 1)
+  })
+  expect(editor.commands.liftListItem('listItem')).toBe(true)
+  const suggestion = onStructuralSuggestions.mock.calls[0]?.[0][0]
+  expect(suggestion).toMatchObject({
+    kind: 'list_change',
+    blockId: target,
+    payload: { listOp: 'lift', previousListType: 'orderedList', previousListAttrs: { start: 4 } },
+  })
+  expect(editor.state.doc.content.content.some(node => node.attrs.blockId === target)).toBe(true)
+  expect(projectTrackedChanges(editor.state.doc, 'original').toJSON()).toEqual(before.toJSON())
+  expect(applySuggestionDecision(editor, 'reject', { ids: [suggestion.suggestionId] })).toBe(true)
+  expect(editor.state.doc.eq(before)).toBe(true)
+})
+
+it.each(['Shift-Tab', 'Backspace'])('tracks %s at the start of the only list item', key => {
+  const { editor, onStructuralSuggestions } = openStructuralEditor({
+    author: () => 'alice',
+    content: '<ul><li><p data-block-id="item">Text</p></li></ul><p data-block-id="end">End</p>',
+  })
+  editor.commands.setTextSelection(3)
+  editor.commands.keyboardShortcut(key)
+  const suggestion = onStructuralSuggestions.mock.calls[0]?.[0][0]
+  expect(suggestion).toMatchObject({ kind: 'list_change', blockId: 'item', payload: { listOp: 'lift' } })
+  expect(editor.state.doc.firstChild?.type.name).toBe('paragraph')
+})
+
+it.each(['first', 'middle', 'last'])('tracks a nested %s item outdent and restores edited content on rejection', target => {
+  const item = (id: string, children = '') => `<li><p data-block-id="${id}">${id}</p>${children}</li>`
+  const list = (...items: string[]) => `<ol start="5">${items.join('')}</ol>`
+  const ids = ['first', 'middle', 'last']
+  const index = ids.indexOf(target)
+  const children = ids.map(id => item(id, id === target ? '<ol start="9">' + item('own') + '</ol>' : ''))
+  const original = `<ul>${item('parent', list(...children) + '<p data-block-id="tail">tail</p>')}${item('other')}</ul><p>End</p>`
+  const { editor, onStructuralSuggestions } = openStructuralEditor({
+    author: () => 'alice',
+    content: original,
+    capabilities: () => ({
+      ...DEFAULT_REVIEW_CAPABILITIES,
+      list_operations: [...DEFAULT_REVIEW_CAPABILITIES.list_operations, 'outdent_item'],
+    }),
+  })
+  const before = editor.state.doc
+  before.descendants((node, pos) => {
+    if (node.attrs.blockId === target) editor.commands.setTextSelection(pos + 1)
+  })
+  const editedOriginal = editor.state.tr.insertText('new ').doc
+  editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+  const suggestion = onStructuralSuggestions.mock.calls[0]?.[0][0]
+  expect(suggestion).toMatchObject({ kind: 'list_change', blockId: target, payload: { listOp: 'outdent_item' } })
+  const outer = projectTrackedChanges(editor.state.doc, 'proposed').firstChild!
+  expect(outer.content.content.map(node => node.firstChild?.attrs.blockId)).toEqual(['parent', target, 'tail', 'other'])
+  expect(outer.child(0).textContent).toBe('parent' + ids.slice(0, index).join(''))
+  expect(outer.child(1).child(1).attrs.start).toBe(9)
+  expect(outer.child(1).child(1).textContent).toBe('own' + ids.slice(index + 1).join(''))
+  expect(projectTrackedChanges(editor.state.doc, 'original').eq(before)).toBe(true)
+
+  // A remote text edit can move several inverse-step boundaries.
+  editor.state.doc.descendants((node, pos) => {
+    if (node.attrs.blockId === target) editor.view.dispatch(editor.state.tr.insertText('new ', pos + 1).setMeta('vaulter:untracked', true))
+  })
+  expect(applySuggestionDecision(editor, 'reject', { ids: [suggestion.suggestionId] })).toBe(true)
+  expect(editor.state.doc.eq(editedOriginal)).toBe(true)
+})
+
+it('publishes a captured list outdent only when the editor applies it', () => {
+  const { editor, onStructuralSuggestions } = openStructuralEditor({
+    author: () => 'alice',
+    content: '<ul><li><p data-block-id="parent">A</p><ul><li><p data-block-id="target">B</p></li><li><p data-block-id="next">C</p></li></ul></li></ul><p>End</p>',
+    capabilities: () => ({ ...DEFAULT_REVIEW_CAPABILITIES, list_operations: ['outdent_item'] }),
+  })
+  const before = editor.state.doc
+  before.descendants((node, pos) => {
+    if (node.attrs.blockId === 'target') editor.commands.setTextSelection(pos + 1)
+  })
+  const captured = editor.captureTransaction(() => { editor.commands.liftListItem('listItem') })
+  expect(captured?.steps.length).toBeGreaterThan(1)
+  expect(before.eq(editor.state.doc)).toBe(true)
+  expect(onStructuralSuggestions).not.toHaveBeenCalled()
+  editor.view.dispatch(captured!)
+  expect(onStructuralSuggestions).toHaveBeenCalledTimes(1)
+  expect(onStructuralSuggestions.mock.calls[0][0][0].payload.listOp).toBe('outdent_item')
+})
+
+it('refuses to encode a nested outdent as a list unwrap or indent', () => {
+  const { editor, onStructuralSuggestions, onUnsupportedEdit } = openStructuralEditor({
+    author: () => 'alice',
+    content: '<ul><li><p data-block-id="outer">A</p><ul><li><p data-block-id="inner">B</p></li></ul></li></ul><p>End</p>',
+  })
+  editor.state.doc.descendants((node, pos) => {
+    if (node.attrs.blockId === 'inner') editor.commands.setTextSelection(pos + 1)
+  })
+  const before = editor.state.doc
+  editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+  expect(onStructuralSuggestions).not.toHaveBeenCalled()
+  expect(onUnsupportedEdit).toHaveBeenCalledWith(expect.anything(), 'unsupported_list_op:outdent_item')
+  expect(editor.state.doc.eq(before)).toBe(true)
+})
+
 it('tracks list_change and textual table_change with fresh cell blockIds', () => {
   const { editor, onStructuralSuggestions } = openStructuralEditor({
     author: () => 'alice',
@@ -463,4 +571,25 @@ it('avoids full-document descendants scans on trivial text edits and selection m
   } finally {
     spy.mockRestore()
   }
+})
+
+it('blocks a multi-item outdent without changing the document', () => {
+  const { editor, onStructuralSuggestions, onUnsupportedEdit } = openStructuralEditor({
+    author: () => 'alice',
+    content: '<ul><li><p data-block-id="a">A</p><ul><li><p data-block-id="b">B</p></li>'
+      + '<li><p data-block-id="c">C</p></li></ul></li></ul><p data-block-id="end">End</p>',
+    capabilities: () => ({ ...DEFAULT_REVIEW_CAPABILITIES, list_operations: ['outdent_item'] }),
+  })
+  const before = editor.state.doc
+  let from = 0
+  let to = 0
+  before.descendants((node, pos) => {
+    if (node.attrs.blockId === 'b') from = pos + 1
+    if (node.attrs.blockId === 'c') to = pos + 2
+  })
+  editor.commands.setTextSelection({ from, to })
+  editor.commands.keyboardShortcut('Shift-Tab')
+  expect(onUnsupportedEdit).toHaveBeenCalledWith(expect.anything(), 'unsupported_multi_item_outdent')
+  expect(onStructuralSuggestions).not.toHaveBeenCalled()
+  expect(editor.state.doc.eq(before)).toBe(true)
 })

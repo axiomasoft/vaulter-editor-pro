@@ -6,6 +6,7 @@ namespace Vaulter\EditorPro\Exchange\Repositories;
 
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use JsonException;
 use Packman\Attributes\Internal;
@@ -20,6 +21,7 @@ use Vaulter\EditorPro\Review\Enums\CommentFilterStatus;
 use Vaulter\EditorPro\Review\Enums\SelectorKind;
 use Vaulter\EditorPro\Review\Operations\AnchoredCommentOperations;
 use Vaulter\EditorPro\Review\Operations\SuggestionOperations;
+use Vaulter\EditorPro\Review\Support\OfficeSuggestionVisibility;
 use Vaulter\Exceptions\Access\MissingActorException;
 use Vaulter\Support\Identity;
 
@@ -162,7 +164,7 @@ final readonly class ExchangeReviewStateStore
     }
 
     /** @return list<array<string, mixed>> */
-    public function loadOpenSuggestions(int|string $documentId, int $generation, ?Connection $connection = null): array
+    public function loadOpenSuggestions(int|string $documentId, int $generation, ?Connection $connection = null, ?DriveContext $viewer = null): array
     {
         $conn = $connection ?? $this->lookup->connection();
         $table = $this->lookup->table('document_suggestions');
@@ -170,13 +172,15 @@ final readonly class ExchangeReviewStateStore
             return [];
         }
 
-        $rows = $conn->table($table)
-            ->where('document_id', $documentId)
-            ->where('generation', $generation)
-            ->where('state', 'open')
-            ->orderBy('created_at')
+        $query = $conn->table($table)->where('document_id', $documentId)->where('generation', $generation)->where('state', 'open');
+        if (class_exists(OfficeSuggestionVisibility::class)) {
+            $query = $this->container->make(OfficeSuggestionVisibility::class)->apply($query, $viewer);
+        } else {
+            $query->whereNull('proposal_id');
+        }
+        $rows = $query->orderBy('created_at')
             ->orderBy('id')
-            ->get(['id', 'group_id', 'author_subject', 'kind', 'target_block_id', 'target_selector', 'payload', 'provenance_json', 'created_at']);
+            ->get(['id', 'group_id', 'proposal_id', 'author_subject', 'kind', 'target_block_id', 'target_selector', 'payload', 'provenance_json', 'created_at']);
 
         $out = [];
         foreach ($rows as $row) {
@@ -198,6 +202,7 @@ final readonly class ExchangeReviewStateStore
 
             $out[] = [
                 'id' => Identity::stringify($row->id),
+                ...($row->proposal_id === null ? [] : ['office_proposal_id' => Identity::stringify($row->proposal_id)]),
                 'kind' => Identity::stringify($row->kind),
                 'group_id' => $groupId,
                 'author' => $author,
@@ -286,6 +291,40 @@ final readonly class ExchangeReviewStateStore
         if ($revisions !== []) {
             $this->persistSuggestions($conn, $context, $tenantId, $documentId, $jobId, $generation, $position, $schemaVersion, $revisions, $options, $now);
         }
+    }
+
+    /** @param array<string, mixed> $revision */
+    public function canExportSuggestion(?DriveContext $viewer, string $documentId, array $revision): bool
+    {
+        $proposal = $revision['office_proposal_id'] ?? null;
+        $block = $revision['target_block_id'] ?? null;
+        if (! is_string($block) || $block === '') {
+            return false;
+        }
+        if ($proposal !== null) {
+            return is_string($proposal) && $proposal !== '' && class_exists(OfficeSuggestionVisibility::class)
+                && $this->container->make(OfficeSuggestionVisibility::class)->canRead($viewer, $documentId, $proposal, $block);
+        }
+
+        // Historical snapshots may lack Office metadata. Prove the revision is a native Review row.
+        $id = $revision['id'] ?? null;
+        if (! is_string($id) || ! $this->lookup->isUuid($id)) {
+            return false;
+        }
+        $conn = $this->lookup->connection();
+        $table = $this->lookup->table('document_suggestions');
+        if (! $conn->getSchemaBuilder()->hasTable($table)) {
+            return false;
+        }
+        $query = $conn->table($table)->where('id', $id)->where('document_id', $documentId)
+            ->where('target_block_id', $block)->whereNull('proposal_id');
+        $mirrors = $this->lookup->table('review_proposal_mirrors');
+        if ($conn->getSchemaBuilder()->hasTable($mirrors)) {
+            $query->whereNotExists(static fn (Builder $binding) => $binding->selectRaw('1')->from($mirrors)
+                ->whereColumn('suggestion_id', $table.'.id'));
+        }
+
+        return $query->exists();
     }
 
     /** @param array<string, mixed> $preview */

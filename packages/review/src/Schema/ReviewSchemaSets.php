@@ -27,7 +27,7 @@ final class ReviewSchemaSets implements SchemaSetProvider
                 name: 'review',
                 scope: SchemaScope::Central,
                 path: dirname(__DIR__, 2).'/database/migrations',
-                version: 4,
+                version: 5,
                 drivers: ['pgsql', 'sqlite', 'mysql', 'mariadb'],
             ),
         ];

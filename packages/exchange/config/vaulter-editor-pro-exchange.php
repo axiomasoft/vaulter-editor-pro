@@ -37,4 +37,7 @@ return [
     'node_binary' => env('VAULTER_DOCX_NODE_BIN', 'node'),
     'cli_path' => env('VAULTER_DOCX_CLI_PATH', dirname(__DIR__, 2).'/docx/dist/cli.js'),
     'runtime_timeout_seconds' => 30,
+
+    // Opt-in pilot boundary: restrict DOCX import registration and apply to snapshot write mode.
+    'pilot_snapshot_only' => false,
 ];

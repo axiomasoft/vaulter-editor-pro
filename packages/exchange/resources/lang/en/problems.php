@@ -59,4 +59,8 @@ return [
         'title' => 'Document does not support DOCX exchange',
         'detail' => 'This document type or state does not support DOCX exchange.',
     ],
+    'pilot_docx_snapshot_required' => [
+        'title' => 'DOCX import requires snapshot mode',
+        'detail' => 'DOCX import and apply are only permitted while the document is in snapshot write mode.',
+    ],
 ];

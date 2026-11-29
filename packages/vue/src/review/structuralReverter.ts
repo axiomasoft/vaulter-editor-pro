@@ -1,4 +1,5 @@
 import { Fragment, type Node as ProseMirrorNode, type Schema, Slice } from '@tiptap/pm/model'
+import { Selection } from '@tiptap/pm/state'
 import { liftTarget, ReplaceAroundStep, ReplaceStep, Step, findWrapping } from '@tiptap/pm/transform'
 import { Transform } from '@tiptap/pm/transform'
 import type { StructuralSuggestionKind, SuggestionCapabilities } from '../types/review'
@@ -344,7 +345,42 @@ function revertListChange(tr: Transform, record: TrackedStructuralRecord, schema
     return false
   }
 
+  if (listOp === 'outdent_item') {
+    const steps = record.payload.inverseSteps
+    if (!Array.isArray(steps) || steps.length === 0) return false
+    for (const step of steps) {
+      if (!step || !['replace', 'replaceAround'].includes(step.stepType)) return false
+      const resolved = { ...step, structure: true }
+      for (const key of positionKeys(step.stepType)) {
+        const ref = step[key]
+        if (!ref || typeof ref.blockId !== 'string' || !Number.isInteger(ref.offset)) return false
+        const block = findBlockPosById(tr.doc, ref.blockId)
+        if (!block || !block.node.isTextblock) return false
+        resolved[key] = block.pos + (ref.atEnd ? block.node.nodeSize : 0) + ref.offset
+      }
+      if (tr.maybeStep(Step.fromJSON(schema, resolved)).failed) return false
+    }
+    return true
+  }
+
   if (listOp === 'lift') {
+    const count = record.payload.liftedChildCount
+    if (typeof count === 'number' && Number.isInteger(count) && count > 0) {
+      const steps = record.payload.inverseSteps
+      if (!Array.isArray(steps) || steps.length !== 1) return false
+      const inverse = Step.fromJSON(schema, steps[0])
+      if (!(inverse instanceof ReplaceAroundStep)) return false
+
+      // Keep edits inside the lifted blocks while rejoining the original list fragments.
+      const start = tr.doc.resolve(anchor.pos)
+      let end = anchor.pos
+      if (start.index() + count > start.parent.childCount) return false
+      for (let i = 0; i < count; i++) end += start.parent.child(start.index() + i).nodeSize
+      return !tr.maybeStep(new ReplaceAroundStep(
+        anchor.pos - (inverse.gapFrom - inverse.from), end + (inverse.to - inverse.gapTo),
+        anchor.pos, end, inverse.slice, inverse.insert, true,
+      )).failed
+    }
     const prevType = String(record.payload.previousListType ?? 'bulletList')
     const prevAttrs = (record.payload.previousListAttrs as Record<string, unknown> | undefined) ?? undefined
     const listType = schema.nodes[prevType]
@@ -471,6 +507,39 @@ export function serializeInverseSteps(baseDoc: ProseMirrorNode, steps: readonly 
     inverse.push(tempSteps[i].toJSON() as Record<string, unknown>)
   }
   return inverse
+}
+
+function positionKeys(stepType: string) {
+  return stepType === 'replaceAround' ? ['from', 'to', 'gapFrom', 'gapTo'] : ['from', 'to']
+}
+
+// An outdent may split the parent and join two nested lists. Its inverse cuts
+// at node boundaries. Bind those boundaries to live blocks so text edits on
+// either side of a cut survive both original projection and rejection.
+export function anchorOutdentInverse(transform: Transform) {
+  const anchored: Record<string, unknown>[] = []
+  for (let i = transform.steps.length - 1; i >= 0; i--) {
+    const inverse = transform.steps[i].invert(transform.docs[i])
+    if (!(inverse instanceof ReplaceStep || inverse instanceof ReplaceAroundStep)) return null
+    const doc = transform.docs[i + 1] ?? transform.doc
+    const step = inverse.toJSON()
+    for (const key of positionKeys(step.stepType)) {
+      const pos = step[key] as number
+      const $pos = doc.resolve(pos)
+      let closest: { blockId: string; atEnd: boolean; offset: number } | undefined
+      for (const dir of [-1, 1]) {
+        const head = Selection.findFrom($pos, dir, true)?.$head
+        const blockId = head?.parent.attrs.blockId
+        if (!head || !head.parent.isTextblock || typeof blockId !== 'string') continue
+        const offset = pos - (dir < 0 ? head.after() : head.before())
+        if (!closest || Math.abs(offset) < Math.abs(closest.offset)) closest = { blockId, atEnd: dir < 0, offset }
+      }
+      if (!closest) return null
+      step[key] = closest
+    }
+    anchored.push(step)
+  }
+  return anchored
 }
 
 export function rangesOverlap(fromA: number, toA: number, fromB: number, toB: number): boolean {

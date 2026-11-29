@@ -147,6 +147,16 @@ final readonly class ReviewLookup
             || (strlen($key) === strlen($maximum) && strcmp($key, $maximum) <= 0);
     }
 
+    public function fitsTenantKey(string $tenant): bool
+    {
+        return match ($this->idsOptions->hostKeys) {
+            'bigint' => $this->fitsBigint($tenant),
+            'uuid' => Str::isUuid($tenant),
+            'ulid' => Str::isUlid($tenant),
+            default => $tenant !== '',
+        };
+    }
+
     public function normalizeTenantId(int|string|null $tenantId): int|string
     {
         $key = Identity::key($tenantId);
