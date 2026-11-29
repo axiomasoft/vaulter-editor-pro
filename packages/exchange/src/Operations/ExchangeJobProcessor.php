@@ -54,27 +54,44 @@ final readonly class ExchangeJobProcessor
         private Container $container,
     ) {}
 
-    public function process(string $jobId, DriveHandle $drive, ?DriveContext $viewer = null): ?ExchangeJobData
+    public function process(string $jobId, DriveHandle $drive, DriveContext $viewer): ?ExchangeJobData
     {
-        $token = $this->jobs->claimLease($jobId, $this->options->leaseSeconds);
-        if ($token === null) {
-            $job = $this->jobs->findById($jobId);
-
-            return $job === null ? null : $this->visibleJob($job, $viewer);
+        $meta = $this->jobs->findRawMetadata($jobId);
+        $driveSnap = $drive->snapshot();
+        if ($meta === null || $meta['tenant_id'] !== (string) $this->lookup->normalizeTenantId($driveSnap->tenantId)
+            || $meta['project_scope'] !== ExchangeLookup::projectScope($viewer)
+            || $meta['effective_subject'] !== ExchangeLookup::effectiveSubject($viewer)) {
+            return null;
         }
 
+        $nodeId = $this->lookup->nodeIdForDocument($meta['document_id']);
+        $token = $this->jobs->claimLease($jobId, $this->options->leaseSeconds);
         $job = $this->jobs->findById($jobId);
         if ($job === null) {
             return null;
         }
 
+        if ($token === null) {
+            if ($nodeId === null) {
+                return null;
+            }
+            try {
+                $node = $drive->nodes()->find($nodeId);
+            } catch (NodeNotFoundException) {
+                return null;
+            }
+            if (($drive->nodes()->abilities($node)->flags[Ability::View->value] ?? false) !== true) {
+                throw PermissionDeniedException::forAbility(Ability::View->value);
+            }
+
+            return $this->visibleJob($job, $viewer);
+        }
+
         try {
-            $nodeId = $this->lookup->nodeIdForDocument($job->documentId);
             if ($nodeId === null) {
                 throw ExchangeException::jobNotFound($jobId);
             }
 
-            $driveSnap = $drive->snapshot();
             $blobScope = BlobScope::forUpload('tenant', $driveSnap->tenantId, $driveSnap->id);
             $docs = $this->documents->in($drive);
 

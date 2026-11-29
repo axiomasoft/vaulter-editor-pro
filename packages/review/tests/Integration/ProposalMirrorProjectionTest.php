@@ -8,6 +8,7 @@ use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
+use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
@@ -38,10 +39,11 @@ use Vaulter\ValueObjects\Access\Actor;
 
 beforeEach(function (): void {
     $storage = AccessTestHelpers::storage();
-    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::WRITER, subjectId: 1);
+    $this->writerGrant = AccessTestHelpers::grant($storage->rootNode, RoleRegistry::WRITER, subjectId: 1);
     AccessTestHelpers::grant($storage->rootNode, RoleRegistry::READER, subjectId: 2);
     $writer = AccessTestHelpers::user(1);
     $drive = app(Vaulter::class)->drive($storage);
+    $this->drive = $drive;
     $editor = $drive->actingAs($writer);
     $this->docs = app(DocumentsManager::class)->in($editor);
     $this->node = $this->docs->create('Office mirror', 'vaulter/rich-text', ['type' => 'doc', 'content' => [[
@@ -125,13 +127,16 @@ it('projects monotonic phases and filters protected mirrors before list, page an
         ->and($this->docs->content($this->node)->content->toArray()['content'][0]['content'][0]['text'])->toBe('😀 15 days');
 });
 
-it('rechecks cached export status, process results and downloads against current mirror visibility', function (bool $missingProposalId): void {
+it('rechecks cached export status, process results and downloads against current mirror visibility', function (bool $missingProposalId, bool $hasRevisions = true): void {
     $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
-    expect($this->port->project(reviewMirrorEvent($this, target: $target), $this->edit))->toBe(MirrorResult::Projected);
-    $export = app(ExchangeReviewStateStore::class);
-    [$revision] = $export->loadOpenSuggestions($this->meta->documentId, $this->meta->generation, viewer: $this->edit);
-    if ($missingProposalId) {
-        unset($revision['office_proposal_id']);
+    $revisions = [];
+    if ($hasRevisions) {
+        expect($this->port->project(reviewMirrorEvent($this, target: $target), $this->edit))->toBe(MirrorResult::Projected);
+        $export = app(ExchangeReviewStateStore::class);
+        $revisions = $export->loadOpenSuggestions($this->meta->documentId, $this->meta->generation, viewer: $this->edit);
+        if ($missingProposalId) {
+            unset($revisions[0]['office_proposal_id']);
+        }
     }
 
     $schema = app(ExchangeSchema::class);
@@ -149,7 +154,7 @@ it('rechecks cached export status, process results and downloads against current
                 fclose($stream);
             }
         };
-        $source = $commitBlob(json_encode(['revisions' => [$revision]], JSON_THROW_ON_ERROR));
+        $source = $commitBlob(json_encode(['revisions' => $revisions], JSON_THROW_ON_ERROR));
         $output = $commitBlob('exported docx');
         $lookup = app(ExchangeLookup::class);
         $jobs = app(ExchangeJobRepository::class);
@@ -168,12 +173,24 @@ it('rechecks cached export status, process results and downloads against current
             $this->meta->generation,
             $this->meta->stateVersion,
         ))['job'];
-        $diff = ['insertions' => [['text' => '30']], 'deletions' => [['text' => '15']]];
+        $diff = $hasRevisions ? ['insertions' => [['text' => '30']], 'deletions' => [['text' => '15']]] : [];
         $jobs->finalizeOutput($job->id, $jobs->claimLease($job->id, 60), ExchangeJobState::Completed, $output, [
             'output_bytes' => 13,
             'diff_summary' => $diff,
-            'semantic' => ['revisions' => $diff, 'paragraphs' => ['😀 15 30 days']],
+            'semantic' => ['revisions' => $diff, 'paragraphs' => [$hasRevisions ? '😀 15 30 days' : '😀 15 days']],
         ]);
+
+        if (! $hasRevisions) {
+            expect($operations->process($job->id)?->diagnosticsReport['semantic']['paragraphs'])->toBe(['😀 15 days']);
+            $ownerDrive = $this->drive->asSystem('exchange-test');
+            $ownerDrive->access()->revoke($ownerDrive->root()->id, $this->writerGrant->id);
+            expect(fn () => $operations->status($this->node->id, $job->id))->toThrow(NodeNotFoundException::class)
+                ->and($operations->process($job->id))->toBeNull();
+            $readerOperations = app()->makeWith(ExchangeOperations::class, ['context' => $this->readerContext]);
+            expect($readerOperations->process($job->id))->toBeNull();
+
+            return;
+        }
 
         if (! $missingProposalId) {
             $visible = $operations->status($this->node->id, $job->id);
@@ -205,7 +222,11 @@ it('rechecks cached export status, process results and downloads against current
     } finally {
         $schema->drop('document_exchange_jobs');
     }
-})->with(['revoked after export' => false, 'historical snapshot without Office proposal ID' => true]);
+})->with([
+    'revoked mirror visibility after export' => [false],
+    'historical snapshot without Office proposal ID' => [true],
+    'revoked document access after export with no revisions' => [false, false],
+]);
 
 it('attaches and supersedes a historically rejected legacy row after an owner conflict', function (): void {
     $id = (string) Str::uuid7();
