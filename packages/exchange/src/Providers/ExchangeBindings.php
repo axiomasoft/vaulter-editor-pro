@@ -9,12 +9,14 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Foundation\Application;
 use Packman\Attributes\Internal;
 use Packman\Config\Laravel\ConfigSectionRegistration;
+use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Contracts\ExchangeActorResolver;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeJobProcessor;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
+use Vaulter\EditorPro\Exchange\Policies\NullContentProtectionPolicy;
 use Vaulter\EditorPro\Exchange\Policies\PilotDocxSnapshotPolicy;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
@@ -54,6 +56,7 @@ final class ExchangeBindings implements ModuleBindings
         $app->scoped(ExchangeJobRepository::class);
         $app->scoped(DocxExchangeRuntime::class, NodeDocxExchangeRuntime::class);
         $app->scoped(ExchangeActorResolver::class, ConfigAuthActorResolver::class);
+        $app->scopedIf(ContentProtectionPolicy::class, NullContentProtectionPolicy::class);
         if (interface_exists(PendingSuggestionReservations::class)) {
             $app->scoped(PendingSuggestionReservations::class, JournalImportReservations::class);
         }

@@ -13,6 +13,7 @@ use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeExportResult;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeImportResult;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
+use Vaulter\Support\CheckedStream;
 
 /**
  * Executes `@vaulter/editor-pro-docx` in an isolated Node subprocess using temp-file binary
@@ -64,10 +65,7 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
         $inputPath = $this->createTempFile('vedx-in-');
 
         try {
-            $written = @file_put_contents($inputPath, $docxBytes);
-            if ($written !== strlen($docxBytes)) {
-                throw ExchangeException::runtimeFailed('temp_file_failed', 'Failed to write temporary DOCX input file.');
-            }
+            CheckedStream::writeFile($inputPath, $docxBytes);
 
             $effectiveOptions = $options + ['stripSectionAndReviewMetadata' => true];
             $payload = [
@@ -305,8 +303,8 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
             $reused = is_resource($this->workerProcess);
             $pipes = $this->ensurePersistentWorker();
             $written = @fwrite($pipes[0], $line);
-            @fflush($pipes[0]);
-            if ($written !== strlen($line)) {
+            $flushed = @fflush($pipes[0]);
+            if ($written === false || $written !== strlen($line) || $flushed === false) {
                 $this->shutdown();
                 if ($reused && $attempt === 0) {
                     continue;

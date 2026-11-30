@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Carbon;
 use JsonException;
 use Packman\Attributes\Api;
@@ -46,6 +47,7 @@ use Vaulter\EditorPro\Review\Idempotency\ReviewCommentReplayAuthorizer;
 use Vaulter\EditorPro\Review\Idempotency\RevisionPinReceiptCodec;
 use Vaulter\EditorPro\Review\Repositories\CommentAnchorRepository;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
+use Vaulter\EditorPro\Review\Support\ContentProtectionGuard;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
 use Vaulter\EditorPro\Review\Support\ReviewTags;
 use Vaulter\Exceptions\Access\MissingActorException;
@@ -75,6 +77,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
         private CommentAnchorRepository $anchors,
         private SelectorValidator $selectorValidator,
         private SnapshotAnchorReconciler $snapshotReconciler,
+        private ?Container $container = null,
     ) {}
 
     /**
@@ -361,6 +364,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
 
         if ($input->anchor === null) {
             $drive = $this->drive();
+            ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $drive->nodes()->find($node)->id, 'review.comments.add');
             $created = $this->documents->comments($drive)->add(
                 $node,
                 new AddCommentInput(
@@ -409,6 +413,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             function () use ($node, $input, $anchorInput, $normalizedPayload): AnchoredCommentData {
                 $drive = $this->driveWithoutIdempotency();
                 $nodeSnapshot = $drive->nodes()->find($node);
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $nodeSnapshot->id, 'review.comments.add');
                 $doc = $this->lookup->documentForNode($nodeSnapshot->id);
 
                 if ($anchorInput->generation !== $doc['collab_epoch']) {
@@ -500,6 +505,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             $this->context->operation,
             function () use ($node, $comment, $expectedVersion, $authorizer): AnchoredCommentData {
                 $drive = $this->driveWithoutIdempotency();
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $drive->nodes()->find($node)->id, 'review.comments.resolve');
                 $resolved = $this->documents->comments($drive)->resolve($node, $comment, $expectedVersion);
                 $actor = $this->context->actor->ref();
                 if (! $this->context->actor->isSystem() && $actor->type === $resolved->authorType && Identity::stringify($actor->id) === $resolved->authorId) {
@@ -553,6 +559,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             function () use ($node, $commentId, $expectedVersion, $authorizer, $actorRef): AnchoredCommentData {
                 $drive = $this->driveWithoutIdempotency();
                 $this->assertMutableCommentsContext($drive);
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $drive->nodes()->find($node)->id, 'review.comments.reopen');
 
                 try {
                     $commentSnapshot = $this->documents->comments($drive)->reopen($node, $commentId, $expectedVersion);
@@ -632,6 +639,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                 if (! ($abilities[Ability::Comment->value] ?? false)) {
                     throw PermissionDeniedException::forAbility(Ability::Comment->value);
                 }
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $nodeSnapshot->id, 'review.comments.reanchor');
 
                 if (! $nodeSnapshot->kind->isDocument()) {
                     throw InvalidCommentStateException::targetIsNotDocument();
@@ -740,6 +748,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                 if (! ($abilities[Ability::Edit->value] ?? false)) {
                     throw PermissionDeniedException::forAbility(Ability::Edit->value);
                 }
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $nodeSnapshot->id, 'review.comments.reconcile_snapshot');
 
                 if (! $nodeSnapshot->kind->isDocument()) {
                     throw InvalidCommentStateException::targetIsNotDocument();
@@ -762,7 +771,9 @@ final readonly class AnchoredCommentOperations implements DriveExtension
         $nodeId = self::nodeIdOf($node);
         $commentId = self::commentIdOf($comment);
         if ($this->context->operation->idempotencyKey === null) {
-            $this->documents->comments($this->drive())->delete($node, $comment, $expectedVersion);
+            $drive = $this->drive();
+            ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $drive->nodes()->find($node)->id, 'review.comments.delete');
+            $this->documents->comments($drive)->delete($node, $comment, $expectedVersion);
 
             return;
         }
@@ -789,7 +800,9 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             new OperationSpec('review.comments.delete', new ModuleId('review')),
             $this->context->operation,
             function () use ($node, $comment, $expectedVersion): bool {
-                $this->documents->comments($this->driveWithoutIdempotency())->delete($node, $comment, $expectedVersion);
+                $drive = $this->driveWithoutIdempotency();
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $drive->nodes()->find($node)->id, 'review.comments.delete');
+                $this->documents->comments($drive)->delete($node, $comment, $expectedVersion);
 
                 return true;
             },
@@ -848,6 +861,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                     throw PermissionDeniedException::forAction('comment.edit');
                 }
                 $authorizer->provedByAuthorship();
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $existing->comment->nodeId, 'review.comments.edit');
 
                 $targetVersion = $expectedVersion ?? $existing->comment->version;
                 $updated = $this->lookup->connection()
@@ -927,6 +941,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                 if (! $isAuthor && ($abilities[Ability::Edit->value] ?? false) !== true) {
                     throw PermissionDeniedException::forAbility(Ability::Edit->value);
                 }
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $existing->comment->nodeId, 'review.comments.archive');
 
                 $targetVersion = $expectedVersion ?? $existing->comment->version;
                 $updated = $this->lookup->connection()

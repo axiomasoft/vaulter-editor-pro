@@ -11,7 +11,7 @@
         }
     ],
     "require": {
-        "php": ">=8.4 <8.6",
+        "php": ">=8.4 <8.7",
         "axiomasoft/packman": "^0.1",
         "axiomasoft/packman-plugins": "^0.1",
         "axiomasoft/packman-schema": "^0.1",
@@ -38,10 +38,11 @@
         "larastan/larastan": "^3.15",
         "orchestra/testbench": "^11.3",
         "pestphp/pest": "^5.2",
-        "phpstan/phpstan": "~2.3.7"
+        "phpstan/phpstan": "^2.3"
     },
     "autoload": {
         "psr-4": {
+            "Vaulter\\EditorPro\\Contracts\\": "src/PublicContracts/",
             "Vaulter\\EditorPro\\Exchange\\": "src/"
         }
     },

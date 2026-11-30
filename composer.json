@@ -65,7 +65,7 @@
         }
     ],
     "require": {
-        "php": ">=8.4 <8.6",
+        "php": ">=8.4 <8.7",
         "axiomasoft/vaulter-editor-pro-exchange": "^1.0",
         "axiomasoft/vaulter-editor-pro-review": "^1.0"
     },
@@ -78,9 +78,14 @@
         "laravel/pint": "^1.32",
         "orchestra/testbench": "^11.3",
         "pestphp/pest": "^5.2",
-        "phpstan/phpstan": "~2.3.7",
+        "phpstan/phpstan": "^2.3",
         "phpstan/phpstan-strict-rules": "^2.0.12",
         "spaze/phpstan-disallowed-calls": "^4.15.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "Vaulter\\EditorPro\\Contracts\\": "packages/exchange/src/PublicContracts/"
+        }
     },
     "autoload-dev": {
         "psr-4": {

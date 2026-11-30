@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\EditorPro\Review\Operations;
 
 use DateTimeImmutable;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Carbon;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
@@ -34,6 +35,7 @@ use Vaulter\EditorPro\Review\Idempotency\ReviewNodeReplayAuthorizer;
 use Vaulter\EditorPro\Review\Idempotency\RevisionPinReceiptCodec;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 use Vaulter\EditorPro\Review\Repositories\RevisionPinRepository;
+use Vaulter\EditorPro\Review\Support\ContentProtectionGuard;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
 use Vaulter\Idempotency\IdempotentWrite;
 use Vaulter\Modules\ModuleId;
@@ -57,6 +59,7 @@ final readonly class RevisionPinOperations implements DriveExtension
         private ReviewLookup $lookup,
         private RevisionPinRepository $pins,
         private ReviewOptions $options,
+        private ?Container $container = null,
     ) {}
 
     /**
@@ -131,6 +134,7 @@ final readonly class RevisionPinOperations implements DriveExtension
                 if (! ($abilities[$ability->value] ?? false)) {
                     throw PermissionDeniedException::forAbility($ability->value);
                 }
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $node->id, 'review.pins.pin');
 
                 $docOps = $this->documents->forContext($this->context);
                 $docOps->lockForRelatedWrite($node->id);
@@ -199,6 +203,7 @@ final readonly class RevisionPinOperations implements DriveExtension
                 if (! ($abilities[Ability::Edit->value] ?? false)) {
                     throw PermissionDeniedException::forAbility(Ability::Edit->value);
                 }
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $node->id, 'review.pins.unpin');
 
                 $docOps = $this->documents->forContext($this->context);
                 $docOps->lockForRelatedWrite($node->id);
@@ -238,6 +243,7 @@ final readonly class RevisionPinOperations implements DriveExtension
                 if (! ($abilities[Ability::Edit->value] ?? false)) {
                     throw PermissionDeniedException::forAbility(Ability::Edit->value);
                 }
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $node->id, 'review.pins.release_expired');
 
                 $docRow = $this->lookup->documentForNode($node->id);
 
