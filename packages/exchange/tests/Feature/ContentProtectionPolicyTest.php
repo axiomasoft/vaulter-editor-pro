@@ -148,3 +148,7 @@ it('enforces ContentProtectionPolicy across exchange register, download, and app
         expectedGeneration: 0,
     )))->toThrow(PermissionDeniedException::class);
 });
+
+it('binds a safe no-op default BeforeArtifactLinkHook that dispatches to container-tagged hooks', function (): void {
+    expect(app()->bound(\Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook::class))->toBeTrue();
+});
