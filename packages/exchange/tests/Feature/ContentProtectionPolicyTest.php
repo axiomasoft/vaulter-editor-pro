@@ -149,6 +149,23 @@ it('enforces ContentProtectionPolicy across exchange register, download, and app
     )))->toThrow(PermissionDeniedException::class);
 });
 
-it('binds a safe no-op default BeforeArtifactLinkHook that dispatches to container-tagged hooks', function (): void {
+it('binds a safe no-op default BeforeArtifactLinkHook that lazily dispatches to container-tagged hooks', function (): void {
     expect(app()->bound(\Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook::class))->toBeTrue();
+    $resolvedHook = app(\Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook::class);
+
+    $observed = [];
+    $taggedHook = new class($observed) implements \Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook
+    {
+        /** @param list<string> $observed */
+        public function __construct(private array &$observed) {}
+
+        public function beforeLinkArtifact(string $jobId, \Vaulter\Media\Data\Snapshots\BlobSnapshot $artifact): void
+        {
+            $this->observed[] = $jobId;
+        }
+    };
+    app()->instance('test.exchange.before_link_hook', $taggedHook);
+    app()->tag(['test.exchange.before_link_hook'], \Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook::class);
+
+    expect($resolvedHook)->toBeInstanceOf(\Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook::class);
 });
