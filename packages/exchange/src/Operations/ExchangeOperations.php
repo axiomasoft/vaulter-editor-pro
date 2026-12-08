@@ -36,6 +36,7 @@ use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeImportInput;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeReceiptData;
@@ -115,6 +116,11 @@ final readonly class ExchangeOperations implements DriveExtension
         $drive = $this->activeDrive();
         $nodeSnap = $drive->nodes()->find($document);
         $abilities = $drive->nodes()->abilities($nodeSnap)->flags;
+        if ($input->kind === ExchangeJobKind::Import) {
+            $this->assertWriteAllowed($nodeSnap->id, 'exchange.import');
+        } else {
+            $this->assertExportAllowed($nodeSnap->id, $input->format->value);
+        }
         $docMeta = $this->lookup->documentForNode($nodeSnap->id);
         $docs = $this->documents->in($drive);
 
@@ -391,6 +397,7 @@ final readonly class ExchangeOperations implements DriveExtension
         if ($job->state !== ExchangeJobState::Completed || $job->outputBlobId === null) {
             throw ExchangeException::jobNotReady($job->state->value);
         }
+        $this->assertExportAllowed($nodeSnap->id, $job->format->value);
 
         if (! $this->processor->canReadExportSnapshot($job, $this->context)) {
             throw PermissionDeniedException::forAbility(Ability::Download->value);
@@ -431,6 +438,7 @@ final readonly class ExchangeOperations implements DriveExtension
         if (($abilities[Ability::Edit->value] ?? false) !== true) {
             throw PermissionDeniedException::forAbility(Ability::Edit->value);
         }
+        $this->assertWriteAllowed($nodeSnap->id, 'exchange.apply');
 
         $docMeta = $this->lookup->documentForNode($nodeSnap->id);
         $tenantId = $docMeta['tenant_id'];
@@ -917,27 +925,18 @@ final readonly class ExchangeOperations implements DriveExtension
 
     private function commitBlobBytes(string $bytes): string
     {
-        $stream = fopen('php://temp', 'w+b');
-        if (! is_resource($stream)) {
-            throw ExchangeException::runtimeFailed('stream_open_failed');
-        }
+        $blob = ExchangeBlobWriter::commitBytes(
+            $this->blobs,
+            BlobScope::forUpload(
+                'tenant',
+                $this->context->operation->tenant->id,
+                $this->context->operation->scope->id,
+            ),
+            $bytes,
+            'exchange.operations.commit_blob',
+        );
 
-        try {
-            fwrite($stream, $bytes);
-            rewind($stream);
-            $blob = $this->blobs->commit(
-                $stream,
-                BlobScope::forUpload(
-                    'tenant',
-                    $this->context->operation->tenant->id,
-                    $this->context->operation->scope->id,
-                ),
-            );
-
-            return $blob->id;
-        } finally {
-            fclose($stream);
-        }
+        return $blob->id;
     }
 
     /**
@@ -1013,10 +1012,13 @@ final readonly class ExchangeOperations implements DriveExtension
     {
         $ref = $this->context->actor->ref();
         $driveTenant = $this->context->operation->tenant->id;
-        $rawTenant = $driveTenant !== null ? $driveTenant : (string) $tenantId;
-        $commandTenant = preg_match('/\A(?:0|[1-9][0-9]*)\z/', $rawTenant) === 1 && (string) (int) $rawTenant === $rawTenant
-            ? $rawTenant
-            : null;
+        $fallbackTenant = trim((string) $tenantId);
+        // ExchangeLookup::normalizeTenantId(null) encodes SQL NULL as a typed nil sentinel; CommandActor expects null for untenanted drives.
+        $commandTenant = match (true) {
+            is_string($driveTenant) && trim($driveTenant) !== '' => trim($driveTenant),
+            ! in_array($fallbackTenant, ['', '0', '00000000-0000-0000-0000-000000000000', '00000000000000000000000000'], true) => $fallbackTenant,
+            default => null,
+        };
 
         return new CommandActor(
             principal: $ref,
@@ -1026,6 +1028,31 @@ final readonly class ExchangeOperations implements DriveExtension
             driveId: $this->context->operation->scope->id,
             resourceId: $nodeId,
         );
+    }
+
+    private function assertWriteAllowed(string $nodeId, string $operation): void
+    {
+        $policy = $this->protectionPolicy();
+        if ($policy !== null && ! $policy->allowsWrite($this->context, $nodeId, $operation)) {
+            throw PermissionDeniedException::forAction($operation);
+        }
+    }
+
+    private function assertExportAllowed(string $nodeId, string $format): void
+    {
+        $policy = $this->protectionPolicy();
+        if ($policy !== null && ! $policy->allowsExport($this->context, $nodeId, $format)) {
+            throw PermissionDeniedException::forAction('exchange.export');
+        }
+    }
+
+    private function protectionPolicy(): ?ContentProtectionPolicy
+    {
+        if (! interface_exists(ContentProtectionPolicy::class) || ! $this->container->bound(ContentProtectionPolicy::class)) {
+            return null;
+        }
+
+        return $this->container->make(ContentProtectionPolicy::class);
     }
 
     private function activeDrive(): DriveHandle

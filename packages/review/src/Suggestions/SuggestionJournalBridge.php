@@ -84,10 +84,8 @@ final readonly class SuggestionJournalBridge
     {
         $ref = $context->actor->ref();
         $driveTenant = $context->operation->tenant->id;
-        $commandTenant = null;
-        if (is_string($driveTenant) && preg_match('/\A(?:0|[1-9][0-9]*)\z/', $driveTenant) === 1 && (string) (int) $driveTenant === $driveTenant) {
-            $commandTenant = $driveTenant;
-        }
+        $trimmedTenant = is_string($driveTenant) ? trim($driveTenant) : '';
+        $commandTenant = $trimmedTenant !== '' ? $trimmedTenant : null;
 
         return new CommandActor(
             principal: $ref,

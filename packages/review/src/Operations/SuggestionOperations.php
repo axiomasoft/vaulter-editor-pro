@@ -48,6 +48,7 @@ use Vaulter\EditorPro\Review\Suggestions\SnapshotStructuralEdit;
 use Vaulter\EditorPro\Review\Suggestions\SnapshotTextEdit;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionJournalBridge;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionOverlapDetector;
+use Vaulter\EditorPro\Review\Support\ContentProtectionGuard;
 use Vaulter\EditorPro\Review\Support\OfficeSuggestionVisibility;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
 use Vaulter\Exceptions\Access\MissingActorException;
@@ -94,7 +95,7 @@ final readonly class SuggestionOperations implements DriveExtension
         private DocumentTypeRegistry $types,
         private VaulterDatabase $database,
         private OperationRunner $runner,
-        Container $container,
+        private Container $container,
     ) {
         $this->reservations = $container->bound(PendingSuggestionReservations::class) ? $container->make(PendingSuggestionReservations::class) : null;
         $this->capabilitiesResolver = new ReviewCapabilities;
@@ -294,6 +295,7 @@ final readonly class SuggestionOperations implements DriveExtension
         if (($abilities[Ability::Edit->value] ?? false) !== true) {
             throw PermissionDeniedException::forAbility(Ability::Edit->value);
         }
+        ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $nodeSnap->id, 'review.suggestions.save');
         $docMeta = $this->documents->in($drive)->metadata($nodeSnap);
 
         if ($docMeta->writeMode === 'journal') {
@@ -335,6 +337,7 @@ final readonly class SuggestionOperations implements DriveExtension
     {
         $drive = ReviewDriveHandle::fromContext($this->vaulter, $this->context);
         $nodeSnap = $drive->nodes()->find($nodeId);
+        ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $nodeSnap->id, 'review.suggestions.rejected');
         $docMeta = $this->documents->in($drive)->metadata($nodeSnap);
         if ($generation < $docMeta->generation) {
             return $this->rejectStaleGeneration($nodeSnap->id, $docMeta->documentId, $id, $generation, $expectedVersion ?? 0);
@@ -452,6 +455,7 @@ final readonly class SuggestionOperations implements DriveExtension
             if (($abilities[Ability::Edit->value] ?? false) !== true) {
                 throw PermissionDeniedException::forAbility(Ability::Edit->value);
             }
+            ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $nodeSnap->id, 'review.suggestions.reject_stale');
 
             $conn = $this->lookup->connection();
             $query = $this->suggestions->query($conn)
@@ -633,6 +637,7 @@ final readonly class SuggestionOperations implements DriveExtension
 
         $drive = ReviewDriveHandle::fromContext($this->vaulter, $this->context);
         $nodeSnap = $drive->nodes()->find($nodeId);
+        ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $nodeSnap->id, 'review.suggestions.'.$decision);
         $docMeta = $this->documents->in($drive)->metadata($nodeSnap);
 
         if ($docMeta->writeMode === 'journal') {

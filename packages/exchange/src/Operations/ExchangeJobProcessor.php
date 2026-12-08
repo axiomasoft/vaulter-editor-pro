@@ -428,19 +428,7 @@ final readonly class ExchangeJobProcessor
 
     private function commitBlobBytes(BlobScope $scope, string $bytes): BlobSnapshot
     {
-        $stream = fopen('php://temp', 'w+b');
-        if (! is_resource($stream)) {
-            throw ExchangeException::runtimeFailed('stream_open_failed');
-        }
-
-        try {
-            fwrite($stream, $bytes);
-            rewind($stream);
-
-            return $this->blobs->commit($stream, $scope);
-        } finally {
-            fclose($stream);
-        }
+        return ExchangeBlobWriter::commitBytes($this->blobs, $scope, $bytes, 'exchange.processor.commit_blob');
     }
 
     private function invokeBeforeLinkHook(string $jobId, BlobSnapshot $blob): void

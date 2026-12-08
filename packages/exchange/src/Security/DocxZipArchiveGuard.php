@@ -8,6 +8,7 @@ use Packman\Attributes\Api;
 use Vaulter\Documents\Content\TipTap\LinkSchemeValidator;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
+use Vaulter\Support\CheckedStream;
 use XMLReader;
 use ZipArchive;
 
@@ -53,9 +54,7 @@ final readonly class DocxZipArchiveGuard
         }
 
         try {
-            if (file_put_contents($tmp, $bytes) !== strlen($bytes)) {
-                throw ExchangeException::runtimeFailed('temp_write_failed');
-            }
+            CheckedStream::writeFile($tmp, $bytes);
 
             $zip = new ZipArchive;
             $opened = $zip->open($tmp, ZipArchive::RDONLY | ZipArchive::CHECKCONS);
