@@ -31,7 +31,7 @@ reporting in [SECURITY.md](SECURITY.md).
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pushes to `main`, `feat/**` and `fix/**`, on pull requests
+`.github/workflows/ci.yml` runs on pushes to `main`, on pull requests
 and on demand. Siblings (`vaulter`, `vaulter-collaboration`, Packman at the pinned tag) are
 checked out by `scripts/ci/checkout-ecosystem.sh` with `secrets.VAULTER_READ_TOKEN`. Jobs:
 
