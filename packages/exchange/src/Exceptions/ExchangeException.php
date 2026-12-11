@@ -175,6 +175,39 @@ final class ExchangeException extends VaulterException implements ProblemExcepti
         );
     }
 
+    public static function releaseNotFound(string $releaseId = ''): self
+    {
+        $suffix = $releaseId !== '' ? ' ('.$releaseId.')' : '';
+
+        return new self(
+            exchangeCode: ExchangeErrorCode::ReleaseNotFound,
+            message: 'Document release not found'.$suffix.'.',
+        );
+    }
+
+    public static function releaseRevoked(string $releaseId = '', string $reason = 'release_revoked'): self
+    {
+        $suffix = $releaseId !== '' ? ' ('.$releaseId.')' : '';
+
+        return new self(
+            exchangeCode: ExchangeErrorCode::ReleaseRevoked,
+            message: 'Document release has been revoked'.$suffix.'.',
+            details: ['reason' => self::boundedDetail($reason, 64)],
+        );
+    }
+
+    public static function sourceAccessDenied(string $sourceNodeId = '', string $reason = 'source_access_denied'): self
+    {
+        return new self(
+            exchangeCode: ExchangeErrorCode::SourceAccessDenied,
+            message: 'Embedded source access denied or unavailable ('.$reason.').',
+            details: [
+                'source_node_id' => self::boundedDetail($sourceNodeId !== '' ? $sourceNodeId : 'unknown', 64),
+                'reason' => self::boundedDetail($reason, 64),
+            ],
+        );
+    }
+
     public function exchangeCode(): ExchangeErrorCode
     {
         return $this->exchangeCode;

@@ -18,10 +18,13 @@ use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
+use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
+use Vaulter\EditorPro\Contracts\PdfExportRequest;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Data\ExchangeJobData;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
@@ -327,13 +330,32 @@ final readonly class ExchangeJobProcessor
             return $this->jobs->markFailed($job->id, $token, ExchangeException::profileBlocked()->problemCode(), $report);
         }
 
-        // Commit immutable DOCX artifact to Media BEFORE pinning & updating v_document_exchange_jobs.
+        $artifactBytes = $result->docxBytes;
+        $artifactSha256 = $result->docxSha256 ?? hash('sha256', $result->docxBytes);
+        if ($job->format === ExchangeFormat::Pdf) {
+            if (! $this->container->bound(DocumentPdfExporter::class)) {
+                throw ExchangeException::formatDisabled(ExchangeFormat::Pdf->value);
+            }
+            $pdf = $this->container->make(DocumentPdfExporter::class)->export(new PdfExportRequest(
+                sourceBytes: $artifactBytes,
+                sourceFormat: ExchangeFormat::Docx->value,
+                sourceSha256: $artifactSha256,
+                options: $rawOptions,
+            ));
+            $artifactBytes = $pdf->bytes;
+            $artifactSha256 = $pdf->sha256;
+            if ($pdf->diagnostics !== []) {
+                $report['pdf'] = $pdf->diagnostics;
+            }
+        }
+
+        // Commit immutable output artifact to Media BEFORE pinning & updating v_document_exchange_jobs.
         // Worker death here leaves an unpinned orphan cleaned by Media GC.
-        $outputBlob = $this->commitBlobBytes($blobScope, $result->docxBytes);
+        $outputBlob = $this->commitBlobBytes($blobScope, $artifactBytes);
         $this->invokeBeforeLinkHook($job->id, $outputBlob);
 
-        $report['output_sha256'] = $result->docxSha256 ?? hash('sha256', $result->docxBytes);
-        $report['output_bytes'] = strlen($result->docxBytes);
+        $report['output_sha256'] = $artifactSha256;
+        $report['output_bytes'] = strlen($artifactBytes);
 
         return $this->jobs->finalizeOutput(
             $job->id,

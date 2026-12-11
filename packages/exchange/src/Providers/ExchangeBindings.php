@@ -10,16 +10,24 @@ use Illuminate\Contracts\Foundation\Application;
 use Packman\Attributes\Internal;
 use Packman\Config\Laravel\ConfigSectionRegistration;
 use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
+use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
+use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Contracts\ExchangeActorResolver;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeJobProcessor;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
+use Vaulter\EditorPro\Exchange\Operations\ReleaseOperations;
+use Vaulter\EditorPro\Exchange\Policies\DriveEmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Exchange\Policies\NullContentProtectionPolicy;
+use Vaulter\EditorPro\Exchange\Policies\NullEmbeddedSourceResolver;
 use Vaulter\EditorPro\Exchange\Policies\PilotDocxSnapshotPolicy;
+use Vaulter\EditorPro\Exchange\Repositories\DocumentReleaseRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRevisionProtection;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeReleaseRevisionProtection;
 use Vaulter\EditorPro\Exchange\Repositories\JournalImportReservations;
 use Vaulter\EditorPro\Exchange\Runtime\ConfigAuthActorResolver;
 use Vaulter\EditorPro\Exchange\Runtime\NodeDocxExchangeRuntime;
@@ -54,9 +62,14 @@ final class ExchangeBindings implements ModuleBindings
         $app->scoped(DocxZipArchiveGuard::class);
         $app->scoped(ExchangeLookup::class);
         $app->scoped(ExchangeJobRepository::class);
+        $app->scoped(ExchangeJobRevisionProtection::class);
+        $app->scoped(DocumentReleaseRepository::class);
+        $app->scoped(ExchangeReleaseRevisionProtection::class);
         $app->scoped(DocxExchangeRuntime::class, NodeDocxExchangeRuntime::class);
         $app->scoped(ExchangeActorResolver::class, ConfigAuthActorResolver::class);
         $app->scopedIf(ContentProtectionPolicy::class, NullContentProtectionPolicy::class);
+        $app->scopedIf(EmbeddedSourceResolver::class, NullEmbeddedSourceResolver::class);
+        $app->scopedIf(EmbeddedSourceAccessPolicy::class, DriveEmbeddedSourceAccessPolicy::class);
         if (interface_exists(PendingSuggestionReservations::class)) {
             $app->scoped(PendingSuggestionReservations::class, JournalImportReservations::class);
         }
@@ -68,6 +81,7 @@ final class ExchangeBindings implements ModuleBindings
             snapshotOnlyImports: $container->make(ExchangeOptions::class)->pilotSnapshotOnly,
         ));
         $app->bind(ExchangeOperations::class);
+        $app->bind(ReleaseOperations::class);
     }
 
     public function boot(Application $app): void {}

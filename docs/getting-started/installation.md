@@ -8,7 +8,7 @@ commands below assume that channel is configured as a Composer repository and an
 
 | | Version |
 | --- | --- |
-| PHP | `>=8.4 <8.6` (exchange also needs `ext-zip`, `ext-xmlreader`, `ext-libxml`) |
+| PHP | `>=8.4 <8.7` (exchange also needs `ext-zip`, `ext-xmlreader`, `ext-libxml`) |
 | Laravel | 13 |
 | Vaulter | `axiomasoft/vaulter-core`, `-drive`, `-documents` 1.x; exchange also `-media` 1.x |
 | Node.js | `>=26.13.1` (exchange workers run the DOCX CLI; the frontend build) |
@@ -37,8 +37,8 @@ php artisan migrate
 php artisan vaulter:doctor
 ```
 
-`vaulter:doctor` (and `packman:config:validate`) report an invalid review config section, for
-example an unknown key or a selector limit below its minimum.
+`vaulter:doctor` (and `packman:config:validate`) report an invalid review or exchange config section, for
+example an unknown key, an invalid `default_profile`, a missing Node.js/DOCX CLI entrypoint, or a selector limit below its minimum.
 
 The routes are added to the Vaulter API group, `api/vaulter/v1` by default, behind the
 Vaulter authenticated middleware (`vaulter.routes.middleware.authenticated`). Write routes use
@@ -60,8 +60,8 @@ VAULTER_DOCX_CLI_PATH=/absolute/path/to/node_modules/@vaulter/editor-pro-docx/di
 VAULTER_DOCX_NODE_BIN=node
 ```
 
-The default `cli_path` points at `packages/docx/dist/cli.js` inside this repository and only
-works in a monorepo checkout. When the file is missing every attempt fails with
+The default `cli_path` resolves `packages/docx/dist/cli.js` inside this repository, or falls back to
+`node_modules/@vaulter/editor-pro-docx/dist/cli.js` in consumer applications. When the file is missing every attempt fails with
 `exchange_runtime_failed` (reason `cli_missing`): the job goes back to `queued` while the queue
 retries it and ends `failed` once the worker's `--tries` are spent.
 

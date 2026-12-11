@@ -72,8 +72,10 @@ changes ──► quality ──► php (8.4/8.5 × PostgreSQL 18.7/19.0, SQLite
    uploads a Clover coverage artifact.
 4. **CI gate** compares each result with the change plan. Every selected lane must succeed and every unselected lane must be skipped. A missing plan fails the gate. Branch protection requires `CI gate`.
 
-Triggers: pushes to `main`, `refactor/**`, `feat/**`, `fix/**`, `hotfix/**` and `chore/**`, pull
-requests, and manual `workflow_dispatch`. Concurrent runs on the same ref cancel the earlier one.
+Triggers: pushes to `main`, pull requests, and manual `workflow_dispatch`. A PR branch is tested by its
+`pull_request` run only (no second push run). A newer run of the same PR cancels the earlier one; runs on
+`main` are never cancelled. The PHP matrix covers PHP 8.4, 8.5 and 8.6 on PostgreSQL 18.7 and PostgreSQL
+19.0 on PHP 8.4 (four jobs instead of the full cross product of six).
 Every action is pinned to a commit SHA and the database images to a digest. PHP and Node setup,
 Composer/npm caching, and workflow lint live in composite actions under `.github/actions/`.
 

@@ -67,6 +67,9 @@ function exchangeExceptionFor(ExchangeErrorCode $code): ExchangeException
         ExchangeErrorCode::FormatDisabled => ExchangeException::formatDisabled('pdf'),
         ExchangeErrorCode::UnsupportedDocument => ExchangeException::unsupportedDocument(),
         ExchangeErrorCode::PilotDocxSnapshotRequired => ExchangeException::pilotDocxSnapshotRequired(),
+        ExchangeErrorCode::ReleaseNotFound => ExchangeException::releaseNotFound('rel'),
+        ExchangeErrorCode::ReleaseRevoked => ExchangeException::releaseRevoked('rel'),
+        ExchangeErrorCode::SourceAccessDenied => ExchangeException::sourceAccessDenied('src'),
     };
 }
 

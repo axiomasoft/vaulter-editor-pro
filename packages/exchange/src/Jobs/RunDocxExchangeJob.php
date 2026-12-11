@@ -53,6 +53,9 @@ final class RunDocxExchangeJob implements ShouldBeUnique, ShouldQueue
     ): void {
         // ExchangeLookup stores the registering scope as "<kind>:<id>".
         $job = new self($jobId, Str::after($projectScope, ':'), $tenantId, $projectScope, $effectiveSubject);
+        $timeout = max($options->leaseSeconds, $options->runtimeTimeoutSeconds + 15);
+        $job->timeout = $timeout;
+        $job->uniqueFor = $timeout;
         dispatch($job->onConnection($options->queueConnection)->onQueue($options->queueName));
     }
 

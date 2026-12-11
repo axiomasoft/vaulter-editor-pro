@@ -12,7 +12,7 @@ import { DocxProfileBlockedError, LossReportBuilder } from './model/lossReport'
 import type { ProfileFeatureOptions } from './model/profiles'
 import { exportIntermediateToDocx } from './ooxml/exporter'
 import { importOoxmlToIntermediate } from './ooxml/importer'
-import { toIntermediate, type ToIntermediateOptions } from './tiptap/adapter'
+import { toIntermediate, type ResolvedSourceReplacement, type ToIntermediateOptions } from './tiptap/adapter'
 import { extractSemanticSummary, type SemanticReport } from './compare'
 import { browserZipReader } from './zip/browserZip'
 import type { ZipQuotas, ZipReader } from './zip/guard'
@@ -49,6 +49,7 @@ export interface ExportDocxOptions extends ProfileFeatureOptions {
   discussions?: ToIntermediateOptions['discussions']
   footnotes?: ToIntermediateOptions['footnotes']
   endnotes?: ToIntermediateOptions['endnotes']
+  resolvedSources?: Record<string, ResolvedSourceReplacement>
   throwOnBlocked?: boolean
 }
 
@@ -111,6 +112,7 @@ function buildIntermediateForExport(
     enableDiscussions: options.enableDiscussions,
     enableRevisions: options.enableRevisions,
     requireFormattingRevisions: options.requireFormattingRevisions,
+    resolvedSources: options.resolvedSources,
   })
   diagnostics.merge(res.diagnostics)
   return res.model

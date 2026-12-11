@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import type { DocxProfileId, LossReport } from '@vaulter/editor-pro-docx/browser'
-import type { ReviewClient } from '../api/reviewClient'
+import { ReviewApiError, useReviewClient, type ReviewClient } from '../api/reviewClient'
 import { useDocxExchange } from '../composables/useDocxExchange'
-import type { ApplyExchangeReceipt, ExchangeJob } from '../types/review'
+import type { ApplyExchangeReceipt, DocumentRelease, ExchangeFormat, ExchangeJob } from '../types/review'
+
+function makeExchangeOpaqueKey(prefix: string): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `${prefix}-${globalThis.crypto.randomUUID()}`
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
 
 const props = withDefaults(
   defineProps<{
@@ -15,6 +22,9 @@ const props = withDefaults(
     defaultProfile?: DocxProfileId
     currentGeneration?: number | null
     currentPosition?: number | null
+    sourceRevisionId?: string | null
+    approvalId?: string | null
+    mode?: 'exchange' | 'release'
     autoReconnect?: boolean
   }>(),
   {
@@ -25,6 +35,9 @@ const props = withDefaults(
     defaultProfile: 'discussions',
     currentGeneration: null,
     currentPosition: null,
+    sourceRevisionId: null,
+    approvalId: null,
+    mode: 'exchange',
     autoReconnect: true,
   },
 )
@@ -34,10 +47,16 @@ const emit = defineEmits<{
   reconnected: [job: ExchangeJob | null]
   applied: [receipt: ApplyExchangeReceipt]
   downloaded: [blob: Blob]
+  released: [release: DocumentRelease]
   error: [error: unknown]
 }>()
 
 const selectedFile = ref<File | null>(null)
+const selectedFormat = ref<ExchangeFormat>('docx')
+const publishedRelease = shallowRef<DocumentRelease | null>(null)
+const releaseError = shallowRef<Error | null>(null)
+const publishingRelease = ref(false)
+const activeClient = props.client ?? useReviewClient()
 
 const {
   job,
@@ -92,11 +111,18 @@ async function handleUpload(): Promise<ExchangeJob | null> {
   }
 }
 
+const activeError = computed(() => releaseError.value ?? error.value)
+const sourceAclDenied = computed(
+  () => activeError.value instanceof ReviewApiError && activeError.value.code === 'exchange_source_access_denied',
+)
+
 async function handleExport(): Promise<ExchangeJob | null> {
   try {
     const created = await registerExport({
-      request_key: `exp-docx-${Date.now()}`,
+      request_key: makeExchangeOpaqueKey('exp-docx'),
+      format: selectedFormat.value,
       profile_id: profile.value,
+      ...(props.sourceRevisionId ? { source_revision_id: props.sourceRevisionId } : {}),
       ...(props.currentGeneration !== null ? { source_generation: props.currentGeneration } : {}),
       ...(props.currentPosition !== null ? { source_position: props.currentPosition } : {}),
     })
@@ -105,6 +131,36 @@ async function handleExport(): Promise<ExchangeJob | null> {
   } catch (caught) {
     emit('error', caught)
     return null
+  }
+}
+
+async function handlePublishRelease(): Promise<DocumentRelease | null> {
+  const releasesApi = activeClient.exchange.releases
+  if (!releasesApi) {
+    return null
+  }
+  publishingRelease.value = true
+  releaseError.value = null
+  try {
+    const release = await releasesApi.create(
+      props.nodeId,
+      {
+        revision_id: props.sourceRevisionId,
+        approval_id: props.approvalId,
+        format: selectedFormat.value,
+        profile_id: profile.value,
+      },
+      makeExchangeOpaqueKey('rel'),
+    )
+    publishedRelease.value = release
+    emit('released', release)
+    return release
+  } catch (caught) {
+    releaseError.value = caught instanceof Error ? caught : new Error(String(caught))
+    emit('error', caught)
+    return null
+  } finally {
+    publishingRelease.value = false
   }
 }
 
@@ -156,13 +212,18 @@ defineExpose({
   applying,
   applyConfirmed,
   applyReceipt,
-  error,
+  error: activeError,
+  sourceAclDenied,
+  publishedRelease,
+  publishingRelease,
+  selectedFormat,
   diagnosticsReport,
   previewDocument,
   canApply,
   canDownload,
   upload: handleUpload,
   exportDocx: handleExport,
+  publishRelease: handlePublishRelease,
   reconnect: handleReconnect,
   refresh: refreshStatus,
   apply: handleApply,
@@ -193,7 +254,7 @@ defineExpose({
 
       <label class="vaulter-docx-exchange__field">
         <span>Profile</span>
-        <select v-model="profile" data-control="profile" :disabled="loading || applying">
+        <select v-model="profile" data-control="profile" :disabled="loading || applying || publishingRelease">
           <option value="standard">Standard</option>
           <option value="discussions">Discussions</option>
           <option value="legacy-discussions">Legacy Discussions</option>
@@ -202,7 +263,16 @@ defineExpose({
         </select>
       </label>
 
+      <label v-if="mode === 'release'" class="vaulter-docx-exchange__field">
+        <span>Format</span>
+        <select v-model="selectedFormat" data-control="format" :disabled="publishingRelease">
+          <option value="docx">DOCX</option>
+          <option value="pdf">PDF</option>
+        </select>
+      </label>
+
       <button
+        v-if="mode === 'exchange'"
         type="button"
         data-action="upload-import"
         :disabled="!selectedFile || loading || applying"
@@ -212,6 +282,7 @@ defineExpose({
       </button>
 
       <button
+        v-if="mode === 'exchange'"
         type="button"
         data-action="start-export"
         :disabled="loading || applying"
@@ -221,7 +292,17 @@ defineExpose({
       </button>
 
       <button
-        v-if="jobId"
+        v-if="mode === 'release'"
+        type="button"
+        data-action="publish-release"
+        :disabled="publishingRelease"
+        @click="handlePublishRelease"
+      >
+        {{ publishingRelease ? 'Publishing…' : 'Publish Release' }}
+      </button>
+
+      <button
+        v-if="mode === 'exchange' && jobId"
         type="button"
         data-action="reconnect-job"
         :disabled="loading"
@@ -231,9 +312,19 @@ defineExpose({
       </button>
     </header>
 
-    <p v-if="error" class="vaulter-docx-exchange__error" role="alert" data-error="true">
-      {{ error.message }}
+    <p
+      v-if="activeError"
+      class="vaulter-docx-exchange__error"
+      role="alert"
+      data-error="true"
+      :data-error-code="sourceAclDenied ? 'exchange_source_access_denied' : undefined"
+    >
+      {{ activeError.message }}
     </p>
+
+    <div v-if="publishedRelease" class="vaulter-docx-exchange__release" :data-release-id="publishedRelease.id">
+      Published release {{ publishedRelease.id }} ({{ publishedRelease.format.toUpperCase() }}, sha256 {{ publishedRelease.artifact_sha256.slice(0, 12) }}…)
+    </div>
 
     <div v-if="job" class="vaulter-docx-exchange__status" :data-state="job.state">
       <strong>Job {{ job.id }}</strong>

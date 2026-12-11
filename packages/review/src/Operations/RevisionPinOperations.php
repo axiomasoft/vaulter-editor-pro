@@ -34,6 +34,7 @@ use Vaulter\EditorPro\Review\Exceptions\RevisionPinNotFoundException;
 use Vaulter\EditorPro\Review\Idempotency\ReviewNodeReplayAuthorizer;
 use Vaulter\EditorPro\Review\Idempotency\RevisionPinReceiptCodec;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
+use Vaulter\EditorPro\Review\Repositories\RevisionHoldRepository;
 use Vaulter\EditorPro\Review\Repositories\RevisionPinRepository;
 use Vaulter\EditorPro\Review\Support\ContentProtectionGuard;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
@@ -60,6 +61,7 @@ final readonly class RevisionPinOperations implements DriveExtension
         private RevisionPinRepository $pins,
         private ReviewOptions $options,
         private ?Container $container = null,
+        private ?RevisionHoldRepository $holds = null,
     ) {}
 
     /**
@@ -214,7 +216,12 @@ final readonly class RevisionPinOperations implements DriveExtension
                 }
 
                 if ($releaseRetention) {
-                    $docOps->setRetention($node->id, $revisionId, keepForever: false);
+                    $holds = $this->holds ?? ($this->container !== null && $this->container->bound(RevisionHoldRepository::class)
+                        ? $this->container->make(RevisionHoldRepository::class)
+                        : null);
+                    if ($holds === null || ! $holds->hasIndefiniteActiveRetention($revisionId, $docRow['id'])) {
+                        $docOps->setRetention($node->id, $revisionId, keepForever: false);
+                    }
                 }
 
                 return true;

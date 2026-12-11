@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\EditorPro\Review\Repositories;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Database\Connection;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
@@ -118,6 +119,25 @@ final readonly class ReviewLookup
         }
 
         return $row;
+    }
+
+    public function dbNow(): string
+    {
+        return CarbonImmutable::now('UTC')->format('Y-m-d H:i:s');
+    }
+
+    public function driveProfile(int|string $driveId): string
+    {
+        if (! $this->fitsKey($driveId)) {
+            return 'default';
+        }
+
+        $profile = $this->connection()
+            ->table($this->table('drives'))
+            ->where('id', $driveId)
+            ->value('profile');
+
+        return is_string($profile) && $profile !== '' ? $profile : 'default';
     }
 
     public function fitsKey(int|string $value): bool

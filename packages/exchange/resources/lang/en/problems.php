@@ -63,4 +63,16 @@ return [
         'title' => 'DOCX import requires snapshot mode',
         'detail' => 'DOCX import and apply are only permitted while the document is in snapshot write mode.',
     ],
+    'exchange_release_not_found' => [
+        'title' => 'Document release not found',
+        'detail' => 'The requested immutable document release was not found.',
+    ],
+    'exchange_release_revoked' => [
+        'title' => 'Document release revoked',
+        'detail' => 'This immutable document release has been revoked.',
+    ],
+    'exchange_source_access_denied' => [
+        'title' => 'Embedded source access denied',
+        'detail' => 'The current actor lacks View/Download access to one or more embedded sources, or a source is trashed.',
+    ],
 ];

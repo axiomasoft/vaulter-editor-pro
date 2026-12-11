@@ -21,6 +21,12 @@ final class ReviewOperationPolicies implements OperationPolicySource
             'review.pins.unpin' => new OperationPolicy('review.revision_pin', ConcurrencyPolicy::Natural, IdempotencyPolicy::Receipt, ['review.pins.destroy']),
             'review.pins.release_expired' => new OperationPolicy('review.revision_pin', ConcurrencyPolicy::Natural, IdempotencyPolicy::Natural),
 
+            'review.holds.acquire' => new OperationPolicy('review.revision_hold', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, ['review.holds.store']),
+            'review.holds.release' => new OperationPolicy('review.revision_hold', ConcurrencyPolicy::Natural, IdempotencyPolicy::Receipt, ['review.holds.destroy']),
+
+            'review.approvals.bind' => new OperationPolicy('review.revision_approval', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, ['review.approvals.store']),
+            'review.approvals.outcome' => new OperationPolicy('review.revision_approval', ConcurrencyPolicy::Natural, IdempotencyPolicy::Receipt, ['review.approvals.outcome']),
+
             'review.comments.add' => new OperationPolicy('review.comment_anchor', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, ['review.comments.store']),
             'review.comments.resolve' => new OperationPolicy('review.comment_anchor', ConcurrencyPolicy::IfMatch, IdempotencyPolicy::Receipt, ['review.comments.resolve']),
             'review.comments.reopen' => new OperationPolicy('review.comment_anchor', ConcurrencyPolicy::IfMatch, IdempotencyPolicy::Receipt, ['review.comments.reopen']),

@@ -27,4 +27,16 @@ return [
         'title' => 'Unsupported suggestion structure',
         'detail' => 'The requested suggestion structure or operation is not supported by review capabilities.',
     ],
+    'revision_hold_not_found' => [
+        'title' => 'Revision hold not found',
+        'detail' => 'The requested revision hold was not found.',
+    ],
+    'revision_approval_not_found' => [
+        'title' => 'Revision approval not found',
+        'detail' => 'The requested revision approval binding was not found.',
+    ],
+    'revision_approval_conflict' => [
+        'title' => 'Revision approval conflict',
+        'detail' => 'The approval binding or outcome conflicts with an earlier version or terminal decision.',
+    ],
 ];

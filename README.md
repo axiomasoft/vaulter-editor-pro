@@ -31,7 +31,7 @@ reporting in [SECURITY.md](SECURITY.md).
 
 ## CI
 
-`.github/workflows/ci.yml` runs on pushes to `main`, `feat/**` and `fix/**`, on pull requests
+`.github/workflows/ci.yml` runs on pushes to `main`, on pull requests
 and on demand. Siblings (`vaulter`, `vaulter-collaboration`, Packman at the pinned tag) are
 checked out by `scripts/ci/checkout-ecosystem.sh` with `secrets.VAULTER_READ_TOKEN`. Jobs:
 
@@ -49,4 +49,4 @@ checked out by `scripts/ci/checkout-ecosystem.sh` with `secrets.VAULTER_READ_TOK
 - **CI gate** verifies that every selected job succeeded and every other lane was skipped. It is the required branch check.
 
 Actions are pinned to commit SHAs and database images to digests. Details:
-[Testing and CI](docs/guides/testing-and-ci.md).
+[Testing and CI](docs/guides/testing-and-ci.md). See the [virtual office roadmap](OFFICE-ROADMAP.md) for review and document delivery milestones.

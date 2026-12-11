@@ -7,7 +7,13 @@ import { EditorState, Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, EditorView } from '@tiptap/pm/view'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { computeStructuralDiff, type StructuralDiffResult } from '../compare/structuralDiff'
-import type { CompareLayout, DocumentRevisionSummary, RevisionPin } from '../types/review'
+import type {
+  CompareLayout,
+  DocumentRevisionSummary,
+  RevisionApproval,
+  RevisionHold,
+  RevisionPin,
+} from '../types/review'
 
 const props = withDefaults(
   defineProps<{
@@ -20,6 +26,9 @@ const props = withDefaults(
     nodeId?: string
     revisions?: DocumentRevisionSummary[]
     pins?: RevisionPin[]
+    holds?: RevisionHold[]
+    approvals?: RevisionApproval[]
+    focusBlockId?: string | null
     initialLayout?: CompareLayout
   }>(),
   {
@@ -29,6 +38,9 @@ const props = withDefaults(
     nodeId: undefined,
     revisions: () => [],
     pins: () => [],
+    holds: () => [],
+    approvals: () => [],
+    focusBlockId: null,
     initialLayout: 'inline',
   },
 )
@@ -40,6 +52,7 @@ const emit = defineEmits<{
   unpin: [revisionId: string]
   restore: [revisionId: string]
   selectRevision: [revisionId: string]
+  exportRevision: [revisionId: string]
 }>()
 
 const ReviewBlockId = Extension.create({
@@ -251,6 +264,66 @@ const toDoc = shallowRef<ProseMirrorNode | null>(null)
 
 const pinnedIds = computed(() => new Set(props.pins.map((p) => p.revision_id)))
 
+const activeHoldsByRevision = computed(() => {
+  const map = new Map<string, RevisionHold[]>()
+  for (const h of props.holds) {
+    if (h.released_at) continue
+    const list = map.get(h.revision_id) ?? []
+    list.push(h)
+    map.set(h.revision_id, list)
+  }
+  return map
+})
+
+const approvalsByRevision = computed(() => {
+  const map = new Map<string, RevisionApproval[]>()
+  for (const a of props.approvals) {
+    const list = map.get(a.revision_id) ?? []
+    list.push(a)
+    map.set(a.revision_id, list)
+  }
+  return map
+})
+
+const currentChangeIndex = ref(0)
+
+const totalChanges = computed(() => {
+  if (!diffResult.value) return 0
+  return diffResult.value.inlineSpans.length + diffResult.value.attrChanges.length
+})
+
+function scrollToFocusedBlock(): void {
+  const blockId = props.focusBlockId
+  if (!blockId || !mountEl.value) return
+  const target = mountEl.value.querySelector(`[data-block-id="${CSS.escape(blockId)}"]`)
+  if (target instanceof HTMLElement && typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }
+}
+
+function jumpToChange(index: number): void {
+  const total = totalChanges.value
+  if (total === 0) {
+    currentChangeIndex.value = 0
+    return
+  }
+  const normalized = ((index % total) + total) % total
+  currentChangeIndex.value = normalized
+  const els = mountEl.value?.querySelectorAll('[data-diff-kind]')
+  const target = els?.[normalized]
+  if (target instanceof HTMLElement && typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }
+}
+
+function nextChange(): void {
+  jumpToChange(currentChangeIndex.value + 1)
+}
+
+function prevChange(): void {
+  jumpToChange(currentChangeIndex.value - 1)
+}
+
 function setLayout(next: CompareLayout): void {
   if (layout.value === next) return
   layout.value = next
@@ -330,6 +403,7 @@ function renderIsolatedView(): void {
   }
 
   emit('compared', computedDiff)
+  scrollToFocusedBlock()
 }
 
 onMounted(() => {
@@ -337,7 +411,7 @@ onMounted(() => {
 })
 
 watch(
-  () => [props.fromContent, props.toContent, props.mode, layout.value],
+  () => [props.fromContent, props.toContent, props.mode, layout.value, props.focusBlockId],
   () => {
     renderIsolatedView()
   },
@@ -363,6 +437,10 @@ defineExpose({
   deleteCount,
   markChangeCount,
   attrChangeCount,
+  totalChanges,
+  currentChangeIndex,
+  nextChange,
+  prevChange,
 })
 </script>
 
@@ -385,6 +463,13 @@ defineExpose({
       >
         Side-by-side
       </button>
+      <template v-if="totalChanges > 0">
+        <button type="button" data-action="prev-change" @click="prevChange">Prev change</button>
+        <button type="button" data-action="next-change" @click="nextChange">Next change</button>
+        <span class="vaulter-history-compare__change-pos" data-role="change-index">
+          {{ currentChangeIndex + 1 }} / {{ totalChanges }}
+        </span>
+      </template>
     </div>
     <div v-if="mode === 'compare' && diffResult" class="vaulter-history-compare__summary">
       <span class="vaulter-history-compare__stat" data-stat="inserts">+{{ insertCount }}</span>
@@ -402,8 +487,28 @@ defineExpose({
             :data-pinned="pinnedIds.has(rev.id) ? 'true' : 'false'"
           >
             <span>#{{ rev.number }} {{ rev.label || (rev.is_autosave ? 'Autosave' : 'Revision') }}</span>
+            <span
+              v-if="(activeHoldsByRevision.get(rev.id)?.length ?? 0) > 0"
+              class="vaulter-history-compare__badge"
+              data-role="hold-count"
+              :data-hold-count="activeHoldsByRevision.get(rev.id)?.length ?? 0"
+            >
+              {{ activeHoldsByRevision.get(rev.id)?.length }} hold(s)
+            </span>
+            <span
+              v-for="appr in (approvalsByRevision.get(rev.id) ?? [])"
+              :key="appr.id"
+              class="vaulter-history-compare__badge"
+              data-role="approval-badge"
+              :data-approval-state="appr.state"
+            >
+              {{ appr.external_system }}: {{ appr.state }}
+            </span>
             <button type="button" data-action="select-revision" @click="emit('selectRevision', rev.id)">
               Compare
+            </button>
+            <button type="button" data-action="export-revision" @click="emit('exportRevision', rev.id)">
+              Export
             </button>
             <button
               v-if="pinnedIds.has(rev.id)"

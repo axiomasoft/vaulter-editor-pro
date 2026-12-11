@@ -19,15 +19,20 @@ use Packman\Plugins\Contracts\Registry\ExtensionPlugin;
 use Packman\Plugins\Data\Plugin\PluginManifest;
 use Packman\Plugins\Laravel\PluginRegistrar;
 use Vaulter\Contracts\Routing\RouteLabelSource;
+use Vaulter\Documents\Contracts\RevisionPruneProtection;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
+use Vaulter\EditorPro\Exchange\Doctor\DocxRuntimeCheck;
 use Vaulter\EditorPro\Exchange\Errors\ExchangeProblemDefinitions;
 use Vaulter\EditorPro\Exchange\Http\Problems\ExchangeProblemCodes;
 use Vaulter\EditorPro\Exchange\Http\Support\ExchangeRouteLabels;
 use Vaulter\EditorPro\Exchange\Jobs\ReleaseExchangePinsOnPurge;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperationPolicies;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
+use Vaulter\EditorPro\Exchange\Operations\ReleaseOperations;
 use Vaulter\EditorPro\Exchange\Providers\ExchangeBindings;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRevisionProtection;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeReleaseRevisionProtection;
 use Vaulter\EditorPro\Exchange\Schema\ExchangeSchema;
 use Vaulter\EditorPro\Exchange\Schema\ExchangeSchemaSets;
 use Vaulter\Events\EventSink;
@@ -91,7 +96,7 @@ final class EditorProExchangeModule implements ExtensionPlugin, WithConfiguratio
     #[Override]
     public function tableNouns(): array
     {
-        return ['document_exchange_jobs', 'document_sections'];
+        return ['document_exchange_jobs', 'document_sections', 'document_releases', 'document_release_sources'];
     }
 
     #[Override]
@@ -116,6 +121,13 @@ final class EditorProExchangeModule implements ExtensionPlugin, WithConfiguratio
 
     /** @return list<class-string> */
     #[Override]
+    public function healthChecks(): array
+    {
+        return [DocxRuntimeCheck::class];
+    }
+
+    /** @return list<class-string> */
+    #[Override]
     public function problemProviders(): array
     {
         return [ExchangeProblemDefinitions::class];
@@ -128,7 +140,10 @@ final class EditorProExchangeModule implements ExtensionPlugin, WithConfiguratio
         return [
             ['slot' => RouteLabelSource::class, 'id' => 'exchange.routes', 'implementation' => ExchangeRouteLabels::class],
             ['slot' => DriveExtension::class, 'id' => 'exchange.jobs', 'implementation' => ExchangeOperations::class, 'key' => ExchangeOperations::class],
+            ['slot' => DriveExtension::class, 'id' => 'exchange.releases', 'implementation' => ReleaseOperations::class, 'key' => ReleaseOperations::class],
             ['slot' => EventSink::class, 'id' => 'exchange.purge-pins', 'implementation' => ReleaseExchangePinsOnPurge::class],
+            ['slot' => RevisionPruneProtection::class, 'id' => 'exchange.job-revisions', 'implementation' => ExchangeJobRevisionProtection::class, 'key' => 'exchange'],
+            ['slot' => RevisionPruneProtection::class, 'id' => 'exchange.release-revisions', 'implementation' => ExchangeReleaseRevisionProtection::class, 'key' => 'exchange.releases'],
         ];
     }
 

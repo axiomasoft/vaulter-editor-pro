@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\EditorPro\Exchange\Schema;
 
+use Illuminate\Database\Query\Expression;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Database\Schema\ColumnDefinition;
 use Illuminate\Support\Arr;
@@ -31,7 +32,7 @@ final class ExchangeSchema implements ModuleSchema
     /** @return list<string> */
     public function entities(): array
     {
-        return ['document_exchange_jobs', 'document_sections'];
+        return ['document_exchange_jobs', 'document_sections', 'document_releases', 'document_release_sources'];
     }
 
     /** @return list<KeyColumnExpectation> */
@@ -45,6 +46,11 @@ final class ExchangeSchema implements ModuleSchema
             new KeyColumnExpectation('document_exchange_jobs', 'output_blob_id', 'REF'),
             new KeyColumnExpectation('document_sections', 'tenant_id', 'HK'),
             new KeyColumnExpectation('document_sections', 'document_id', 'REF'),
+            new KeyColumnExpectation('document_releases', 'tenant_id', 'HK'),
+            new KeyColumnExpectation('document_releases', 'document_id', 'REF'),
+            new KeyColumnExpectation('document_releases', 'revision_id', 'REF'),
+            new KeyColumnExpectation('document_releases', 'artifact_blob_id', 'REF'),
+            new KeyColumnExpectation('document_release_sources', 'tenant_id', 'HK'),
         ];
     }
 
@@ -71,6 +77,8 @@ final class ExchangeSchema implements ModuleSchema
                 match ($entity) {
                     'document_exchange_jobs' => $this->defineExchangeJobs($table, $ids),
                     'document_sections' => $this->defineDocumentSections($table, $ids),
+                    'document_releases' => $this->defineDocumentReleases($table, $ids),
+                    'document_release_sources' => $this->defineDocumentReleaseSources($table),
                     default => throw new InvalidArgumentException(sprintf('Unknown exchange entity [%s].', $entity)),
                 };
             },
@@ -130,7 +138,7 @@ final class ExchangeSchema implements ModuleSchema
             );
             $table->rawColumn(
                 'format',
-                "VARCHAR(16) NOT NULL CHECK(format IN ('docx'))",
+                "VARCHAR(16) NOT NULL CHECK(format IN ('docx', 'pdf'))",
             );
             $table->rawColumn(
                 'profile_id',
@@ -309,6 +317,136 @@ final class ExchangeSchema implements ModuleSchema
             ->cascadeOnDelete();
     }
 
+    /** Widen the `format` CHECK constraint on existing `v_document_exchange_jobs` tables for PDF exports. */
+    public function widenFormatConstraintForPdf(): void
+    {
+        $driver = $this->driver();
+        $conn = $this->helpers->dbConnection();
+        $table = $this->helpers->table('document_exchange_jobs');
+
+        if ($driver === 'pgsql') {
+            $grammar = $conn->getQueryGrammar();
+            $wrappedTable = $grammar->wrapTable($table);
+            $constraints = $conn->select(
+                "SELECT c.conname FROM pg_constraint c
+                 JOIN pg_class t ON c.conrelid = t.oid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                 WHERE t.relname = ? AND c.contype = 'c'
+                   AND pg_get_constraintdef(c.oid) LIKE '%format%'
+                   AND pg_get_constraintdef(c.oid) NOT LIKE '%pdf%'",
+                [$table],
+            );
+            foreach ($constraints as $row) {
+                if ($row instanceof \stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
+                    $conn->statement("ALTER TABLE {$wrappedTable} DROP CONSTRAINT IF EXISTS {$grammar->wrap($row->conname)}");
+                }
+            }
+            if ($constraints !== []) {
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (format IN ('docx', 'pdf'))");
+            }
+        }
+    }
+
+    private function defineDocumentReleases(Blueprint $table, IdStrategy $ids): void
+    {
+        $name = $table->getTable();
+        $driver = $this->driver();
+
+        $id = $table->uuid('id')->primary();
+        if ($driver === 'pgsql') {
+            $id->default(new Expression('uuidv7()'));
+        }
+        HostKeyColumns::add(table: $table, column: 'tenant_id', nullable: false, index: false);
+
+        $ids->reference(table: $table, column: 'document_id');
+        $this->withoutLeadingDocumentIndex($table);
+
+        $ids->reference(table: $table, column: 'revision_id');
+        $this->withoutLeadingDocumentIndex($table);
+
+        $table->uuid('hold_id')->nullable();
+        $table->uuid('approval_id')->nullable();
+        $table->string('title', 255)->nullable();
+
+        if ($driver === 'sqlite') {
+            $table->rawColumn('format', "VARCHAR(16) NOT NULL CHECK(format IN ('docx', 'pdf'))");
+            $table->rawColumn('profile_id', "VARCHAR(64) NOT NULL CHECK(profile_id <> '')");
+        } else {
+            $table->string('format', 16);
+            $table->string('profile_id', 64);
+        }
+
+        $ids->reference(table: $table, column: 'artifact_blob_id');
+        $this->withoutLeadingDocumentIndex($table);
+
+        $table->char('artifact_sha256', 64);
+        $table->bigInteger('artifact_bytes');
+        $table->bigInteger('source_generation')->default(0);
+        $table->bigInteger('source_position')->default(0);
+        $table->char('source_manifest_sha256', 64);
+
+        $createdBy = $table->string('created_by_subject', 255);
+        $revokedBy = $table->string('revoked_by_subject', 255)->nullable();
+        if ($driver === 'pgsql') {
+            $createdBy->collation('C');
+            $revokedBy->collation('C');
+        }
+
+        $table->string('revoke_reason', 255)->nullable();
+        $table->timestampTz('created_at')->useCurrent();
+        $table->timestampTz('expires_at')->nullable();
+        $table->timestampTz('revoked_at')->nullable();
+
+        $table->index(['document_id', 'revision_id', 'created_at'], $name.'_doc');
+        $table->index(['revision_id'], $name.'_rev_fk_idx');
+        $table->index(['artifact_blob_id'], $name.'_blob_fk_idx');
+        $table->index(['expires_at', 'revoked_at'], $name.'_retention_idx');
+
+        $table->foreign('document_id', $name.'_document_fk')
+            ->references('id')
+            ->on($this->helpers->table('documents'))
+            ->cascadeOnDelete();
+
+        $table->foreign('revision_id', $name.'_revision_fk')
+            ->references('id')
+            ->on($this->helpers->table('document_revisions'))
+            ->cascadeOnDelete();
+
+        $table->foreign('artifact_blob_id', $name.'_blob_fk')
+            ->references('id')
+            ->on($this->helpers->table('blobs'))
+            ->restrictOnDelete();
+    }
+
+    private function defineDocumentReleaseSources(Blueprint $table): void
+    {
+        $name = $table->getTable();
+        $driver = $this->driver();
+
+        $id = $table->uuid('id')->primary();
+        if ($driver === 'pgsql') {
+            $id->default(new Expression('uuidv7()'));
+        }
+
+        $table->uuid('release_id');
+        HostKeyColumns::add(table: $table, column: 'tenant_id', nullable: false, index: false);
+        $table->string('source_kind', 48);
+        $table->string('source_node_id', 64);
+        $table->string('source_revision_id', 64)->nullable();
+        $table->jsonb('source_selector_json');
+        $table->string('display_text', 1000);
+        $table->jsonb('resolved_payload_json');
+        $table->char('value_sha256', 64);
+        $table->timestampTz('created_at')->useCurrent();
+
+        $table->index(['release_id', 'source_kind'], $name.'_rel_kind_idx');
+
+        $table->foreign('release_id', $name.'_release_fk')
+            ->references('id')
+            ->on($this->helpers->table('document_releases'))
+            ->cascadeOnDelete();
+    }
+
     private function withoutLeadingDocumentIndex(Blueprint $table): void
     {
         $column = Arr::last($table->getColumns());
@@ -342,6 +480,24 @@ final class ExchangeSchema implements ModuleSchema
 
         $conn->statement("ALTER TABLE {$wrappedTable} ALTER COLUMN id SET DEFAULT uuidv7()");
 
+        if ($entity === 'document_releases') {
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (format IN ('docx', 'pdf'))");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (profile_id <> '')");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (artifact_bytes >= 0)");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(artifact_sha256) = 64)");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(source_manifest_sha256) = 64)");
+
+            return;
+        }
+
+        if ($entity === 'document_release_sources') {
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_kind <> '')");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_node_id <> '')");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(value_sha256) = 64)");
+
+            return;
+        }
+
         if ($entity === 'document_sections') {
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (generation BETWEEN 0 AND ".self::MAX_JS_INT.')');
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_position BETWEEN 0 AND ".self::MAX_JS_INT.')');
@@ -356,7 +512,7 @@ final class ExchangeSchema implements ModuleSchema
         $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(request_key) BETWEEN 1 AND 255)");
         $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(request_fingerprint) = 32)");
         $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (kind IN ('import', 'export'))");
-        $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (format IN ('docx'))");
+        $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (format IN ('docx', 'pdf'))");
         $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (profile_id <> '')");
         $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_generation IS NULL OR source_generation BETWEEN 0 AND ".self::MAX_JS_INT.')');
         $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_position IS NULL OR source_position BETWEEN 0 AND ".self::MAX_JS_INT.')');

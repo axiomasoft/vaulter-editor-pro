@@ -128,6 +128,7 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
         $projection = is_string($options['projection'] ?? null) ? $options['projection'] : null;
         $title = is_string($options['title'] ?? null) ? $options['title'] : null;
         $creator = is_string($options['creator'] ?? null) ? $options['creator'] : null;
+        $resolvedSources = is_array($options['resolved_sources'] ?? null) ? $options['resolved_sources'] : null;
 
         $outputPath = $this->createTempFile('vedx-out-');
 
@@ -144,6 +145,7 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
                 ...($sections !== [] ? ['sections' => $sections] : []),
                 ...($discussions !== [] ? ['discussions' => $discussions] : []),
                 ...($revisions !== [] ? ['revisions' => $revisions] : []),
+                ...($resolvedSources !== null ? ['resolved_sources' => $resolvedSources] : []),
                 ...($title !== null ? ['title' => $title] : []),
                 ...($creator !== null ? ['creator' => $creator] : []),
                 ...($options !== [] ? ['options' => $options] : []),

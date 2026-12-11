@@ -19,6 +19,8 @@ final class ExchangeOperationPolicies implements OperationPolicySource
         return [
             'exchange.jobs.register' => new OperationPolicy('exchange.job', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, ['exchange.jobs.store']),
             'exchange.jobs.apply' => new OperationPolicy('exchange.job', ConcurrencyPolicy::Natural, IdempotencyPolicy::Receipt, ['exchange.jobs.apply']),
+            'exchange.releases.create' => new OperationPolicy('exchange.release', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, ['exchange.releases.store']),
+            'exchange.releases.revoke' => new OperationPolicy('exchange.release', ConcurrencyPolicy::Natural, IdempotencyPolicy::Receipt, ['exchange.releases.revoke']),
         ];
     }
 }

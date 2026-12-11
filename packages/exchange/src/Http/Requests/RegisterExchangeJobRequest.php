@@ -28,7 +28,7 @@ final class RegisterExchangeJobRequest extends FormRequest
         return [
             'request_key' => ['nullable', 'string', 'min:1', 'max:255'],
             'kind' => ['required', 'string', 'in:import,export'],
-            'format' => ['nullable', 'string', 'in:docx'],
+            'format' => ['nullable', 'string', 'in:docx,pdf'],
             'profile_id' => ['nullable', 'string', 'max:64'],
             'profile' => ['nullable', 'string', 'max:64'],
             'source_blob_id' => ['nullable', 'string', 'max:191'],

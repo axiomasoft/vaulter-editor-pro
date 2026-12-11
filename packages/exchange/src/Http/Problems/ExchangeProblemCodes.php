@@ -30,6 +30,7 @@ final class ExchangeProblemCodes implements ProblemCodeSource
         ExchangeErrorCode::SourceUnavailable,
         ExchangeErrorCode::FormatDisabled,
         ExchangeErrorCode::UnsupportedDocument,
+        ExchangeErrorCode::ReleaseRevoked,
     ];
 
     public function translationNamespace(): string

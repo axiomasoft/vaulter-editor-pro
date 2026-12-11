@@ -56,6 +56,14 @@ import {
 
 export type DiscussionInput = DocxDiscussionInput | IntermediateDiscussion | AnchoredCommentLike
 
+export interface ResolvedSourceReplacement {
+  displayText: string
+  sourceNodeId?: string | null
+  sourceRevisionId?: string | null
+  valueSha256?: string | null
+  title?: string | null
+}
+
 export interface ToIntermediateOptions extends ProfileFeatureOptions {
   profile?: DocxProfileId
   projection?: DocxProjectionMode
@@ -65,6 +73,7 @@ export interface ToIntermediateOptions extends ProfileFeatureOptions {
   footnotes?: DocxNoteInput[]
   endnotes?: DocxNoteInput[]
   replacementGroups?: ReplacementGroupMetadata[]
+  resolvedSources?: Record<string, ResolvedSourceReplacement>
   title?: string | null
   creator?: string | null
   evenAndOddHeaders?: boolean
@@ -452,15 +461,110 @@ function parseInlines(
     const child = content[i]
     const childLoc = `${location}.inline[${i}]`
     if (child.type === 'text') {
-      const parsed = parseMarks(child.marks, childLoc, diagnostics, projection)
+      let textValue = child.text ?? ''
+      let rawMarks = child.marks
+      const resolvedSources = tracker.resolvedSources
+      if (resolvedSources && rawMarks) {
+        const matchedKeys: string[] = []
+        const keptMarks: TipTapMark[] = []
+        for (const mark of rawMarks) {
+          if (mark.type === 'link') {
+            const href = typeof mark.attrs?.href === 'string' ? mark.attrs.href.trim() : ''
+            const sourceKey = typeof mark.attrs?.sourceKey === 'string' ? mark.attrs.sourceKey.trim() : ''
+            const hitKey = href !== '' && Object.hasOwn(resolvedSources, href)
+              ? href
+              : sourceKey !== '' && Object.hasOwn(resolvedSources, sourceKey)
+                ? sourceKey
+                : null
+            if (hitKey !== null) {
+              matchedKeys.push(hitKey)
+              const replacement = resolvedSources[hitKey]
+              textValue = replacement.displayText
+              diagnostics.info(
+                'WORKBOOK_REF_FROZEN_SNAPSHOT',
+                'workbook_ref',
+                childLoc,
+                'projected',
+                `Replaced embedded source "${hitKey}" with frozen snapshot value.`,
+                {
+                  key: hitKey,
+                  display_text: replacement.displayText,
+                  ...(replacement.sourceNodeId ? { source_node_id: replacement.sourceNodeId } : {}),
+                  ...(replacement.sourceRevisionId ? { source_revision_id: replacement.sourceRevisionId } : {}),
+                  ...(replacement.valueSha256 ? { value_sha256: replacement.valueSha256 } : {}),
+                },
+              )
+              continue
+            }
+          }
+          keptMarks.push(mark)
+        }
+        if (matchedKeys.length > 0) {
+          rawMarks = keptMarks
+        }
+      }
+      const parsed = parseMarks(rawMarks, childLoc, diagnostics, projection)
       result.push({
         type: 'text',
-        text: child.text ?? '',
+        text: textValue,
         marks: parsed.marks,
         ...(parsed.commentIds.length > 0 ? { commentIds: parsed.commentIds } : {}),
         ...(parsed.revision ? { revision: parsed.revision } : {}),
         ...(parsed.formattingChange ? { formattingChange: parsed.formattingChange } : {}),
       })
+    } else if (child.type === 'workbookReference' || child.type === 'workbookRef') {
+      const attrs = child.attrs ?? {}
+      const candidates = [
+        typeof attrs.sourceKey === 'string' ? attrs.sourceKey.trim() : '',
+        typeof attrs.href === 'string' ? attrs.href.trim() : '',
+        typeof attrs.ref === 'string' ? attrs.ref.trim() : '',
+        typeof attrs.target === 'string' ? attrs.target.trim() : '',
+        typeof attrs.nodeId === 'string' ? attrs.nodeId.trim() : '',
+      ].filter((v) => v !== '')
+      const resolvedSources = tracker.resolvedSources
+      const hitKey = resolvedSources ? candidates.find((k) => Object.hasOwn(resolvedSources, k)) ?? null : null
+      const parsed = parseMarks(child.marks, childLoc, diagnostics, projection)
+      if (hitKey !== null && resolvedSources) {
+        const replacement = resolvedSources[hitKey]
+        diagnostics.info(
+          'WORKBOOK_REF_FROZEN_SNAPSHOT',
+          'workbook_ref',
+          childLoc,
+          'projected',
+          `Replaced embedded source "${hitKey}" with frozen snapshot value.`,
+          {
+            key: hitKey,
+            display_text: replacement.displayText,
+            ...(replacement.sourceNodeId ? { source_node_id: replacement.sourceNodeId } : {}),
+            ...(replacement.sourceRevisionId ? { source_revision_id: replacement.sourceRevisionId } : {}),
+            ...(replacement.valueSha256 ? { value_sha256: replacement.valueSha256 } : {}),
+          },
+        )
+        result.push({
+          type: 'text',
+          text: replacement.displayText,
+          marks: parsed.marks,
+          ...(parsed.commentIds.length > 0 ? { commentIds: parsed.commentIds } : {}),
+          ...(parsed.revision ? { revision: parsed.revision } : {}),
+          ...(parsed.formattingChange ? { formattingChange: parsed.formattingChange } : {}),
+        })
+      } else {
+        const fallbackLabel = typeof attrs.label === 'string' && attrs.label.trim() !== ''
+          ? attrs.label
+          : '[Workbook Reference]'
+        diagnostics.warn(
+          'WORKBOOK_REF_UNRESOLVED',
+          'workbook_ref',
+          childLoc,
+          'degraded',
+          `Workbook reference "${candidates[0] ?? 'unknown'}" has no frozen snapshot replacement.`,
+        )
+        result.push({
+          type: 'text',
+          text: fallbackLabel,
+          marks: parsed.marks,
+        })
+      }
     } else if (child.type === 'hardBreak') {
       const parsed = parseMarks(child.marks, childLoc, diagnostics, projection)
       result.push({
@@ -598,6 +702,7 @@ interface ConversionState {
   usedEndnoteIds: Set<number>
   endnotes: IntermediateNote[]
   inputEndnotes: Map<string, IntermediateBlock[]>
+  resolvedSources?: Record<string, ResolvedSourceReplacement>
 }
 
 function convertListNode(
@@ -1405,6 +1510,7 @@ export function toIntermediate(
     usedEndnoteIds: new Set<number>(),
     endnotes: [],
     inputEndnotes: new Map((options.endnotes ?? []).map((note) => [String(note.id), note.blocks as IntermediateBlock[]])),
+    resolvedSources: options.resolvedSources,
   }
 
   const rawContent = document.content ?? []
