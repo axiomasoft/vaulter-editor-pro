@@ -35,6 +35,9 @@ final class ReviewSchema implements ModuleSchema
     {
         return [
             'document_revision_pins',
+            'document_revision_holds',
+            'document_revision_approvals',
+            'document_revision_approval_sources',
             'document_comment_anchors',
             'document_suggestions',
             'document_comment_states',
@@ -49,6 +52,15 @@ final class ReviewSchema implements ModuleSchema
             new KeyColumnExpectation('document_revision_pins', 'revision_id', 'REF'),
             new KeyColumnExpectation('document_revision_pins', 'document_id', 'REF'),
             new KeyColumnExpectation('document_revision_pins', 'tenant_id', 'HK'),
+            new KeyColumnExpectation('document_revision_holds', 'revision_id', 'REF'),
+            new KeyColumnExpectation('document_revision_holds', 'document_id', 'REF'),
+            new KeyColumnExpectation('document_revision_holds', 'tenant_id', 'HK'),
+            new KeyColumnExpectation('document_revision_approvals', 'revision_id', 'REF'),
+            new KeyColumnExpectation('document_revision_approvals', 'document_id', 'REF'),
+            new KeyColumnExpectation('document_revision_approvals', 'hold_id', 'REF'),
+            new KeyColumnExpectation('document_revision_approvals', 'tenant_id', 'HK'),
+            new KeyColumnExpectation('document_revision_approval_sources', 'approval_id', 'REF'),
+            new KeyColumnExpectation('document_revision_approval_sources', 'tenant_id', 'HK'),
             new KeyColumnExpectation('document_comment_anchors', 'tenant_id', 'HK'),
             new KeyColumnExpectation('document_comment_anchors', 'comment_id', 'REF'),
             new KeyColumnExpectation('document_comment_anchors', 'document_id', 'REF'),
@@ -78,6 +90,9 @@ final class ReviewSchema implements ModuleSchema
             function (Blueprint $table) use ($ids, $entity): void {
                 match ($entity) {
                     'document_revision_pins' => $this->defineRevisionPins($table, $ids),
+                    'document_revision_holds' => $this->defineRevisionHolds($table, $ids),
+                    'document_revision_approvals' => $this->defineRevisionApprovals($table, $ids),
+                    'document_revision_approval_sources' => $this->defineRevisionApprovalSources($table),
                     'document_comment_anchors' => $this->defineCommentAnchors($table, $ids),
                     'document_suggestions' => $this->defineSuggestions($table, $ids),
                     'review_proposal_mirrors' => $this->defineProposalMirrors($table, $ids),
@@ -373,7 +388,8 @@ final class ReviewSchema implements ModuleSchema
 
             return;
         }
-        if ($this->driver() !== 'pgsql') {
+        $driver = $this->driver();
+        if (! in_array($driver, ['pgsql', 'mysql'], true)) {
             return;
         }
 
@@ -382,7 +398,7 @@ final class ReviewSchema implements ModuleSchema
         $name = $this->helpers->table($entity);
         $wrappedTable = $grammar->wrapTable($name);
 
-        if ($conn->transactionLevel() > 0) {
+        if ($driver === 'pgsql' && $conn->transactionLevel() > 0) {
             $conn->statement("SET LOCAL lock_timeout = '2s'");
             $conn->statement("SET LOCAL statement_timeout = '15s'");
         }
@@ -391,28 +407,209 @@ final class ReviewSchema implements ModuleSchema
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (pin_reason IN ('manual_version', 'review_base', 'comment_history', 'exchange_source'))");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_generation BETWEEN 0 AND ".self::MAX_JS_INT.')');
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_position BETWEEN 0 AND ".self::MAX_JS_INT.')');
-            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(pinned_by_subject) BETWEEN 1 AND 255)");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (expires_at IS NULL OR expires_at > pinned_at)");
-
-            $index = $grammar->wrap($name.'_doc');
-            $conn->statement("CREATE INDEX {$index} ON {$wrappedTable} (document_id, pinned_at DESC)");
+            if ($driver === 'pgsql') {
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(pinned_by_subject) BETWEEN 1 AND 255)");
+                $index = $grammar->wrap($name.'_doc');
+                $conn->statement("CREATE INDEX {$index} ON {$wrappedTable} (document_id, pinned_at DESC)");
+            } else {
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (pinned_by_subject <> '')");
+            }
 
             return;
         }
 
         if ($entity === 'document_comment_anchors') {
-            if ($this->idsOptions->strategy === 'uuid7') {
+            if ($driver === 'pgsql' && $this->idsOptions->strategy === 'uuid7') {
                 $conn->statement("ALTER TABLE {$wrappedTable} ALTER COLUMN id SET DEFAULT uuidv7()");
             }
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (generation BETWEEN 0 AND ".self::MAX_JS_INT.')');
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_position BETWEEN 0 AND ".self::MAX_JS_INT.')');
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (schema_version > 0)");
-            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(block_id) BETWEEN 1 AND 255)");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (selector_kind IN ('snapshot_utf16', 'yjs_relative'))");
-            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (jsonb_typeof(selector_payload) = 'object')");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (anchor_state IN ('attached', 'detached', 'historical'))");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (version > 0)");
+            if ($driver === 'pgsql') {
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(block_id) BETWEEN 1 AND 255)");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (jsonb_typeof(selector_payload) = 'object')");
+            } else {
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (block_id <> '')");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (json_type(selector_payload) = 'OBJECT')");
+            }
+
+            return;
         }
+
+        if ($entity === 'document_revision_holds') {
+            if ($driver === 'pgsql' && $this->idsOptions->strategy === 'uuid7') {
+                $conn->statement("ALTER TABLE {$wrappedTable} ALTER COLUMN id SET DEFAULT uuidv7()");
+            }
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (hold_reason IN ('manual_version', 'review_base', 'comment_history', 'exchange_source', 'approval_assignment', 'released_report'))");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_generation BETWEEN 0 AND ".self::MAX_JS_INT.')');
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_position BETWEEN 0 AND ".self::MAX_JS_INT.')');
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (expires_at IS NULL OR expires_at > held_at)");
+            if ($driver === 'pgsql') {
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(owner_type) BETWEEN 1 AND 64)");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(owner_ref) BETWEEN 1 AND 191)");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(held_by_subject) BETWEEN 1 AND 255)");
+                $uniq = $grammar->wrap($name.'_active_owner_uniq');
+                $conn->statement("CREATE UNIQUE INDEX {$uniq} ON {$wrappedTable} (revision_id, owner_type, owner_ref) WHERE released_at IS NULL");
+            }
+
+            return;
+        }
+
+        if ($entity === 'document_revision_approvals') {
+            if ($driver === 'pgsql' && $this->idsOptions->strategy === 'uuid7') {
+                $conn->statement("ALTER TABLE {$wrappedTable} ALTER COLUMN id SET DEFAULT uuidv7()");
+            }
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (state IN ('pending', 'approved', 'rejected', 'cancelled'))");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_version >= 1)");
+            if ($driver === 'pgsql') {
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(external_system) BETWEEN 1 AND 64)");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(external_assignment_id) BETWEEN 1 AND 191)");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(requested_by_subject) BETWEEN 1 AND 255)");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(assignee_subject) BETWEEN 1 AND 255)");
+            }
+        }
+    }
+
+    private function defineRevisionHolds(Blueprint $table, IdStrategy $ids): void
+    {
+        $name = $table->getTable();
+        $driver = $this->driver();
+
+        $id = $table->uuid('id')->primary();
+        if ($driver === 'pgsql') {
+            $id->default(new Expression('uuidv7()'));
+        }
+        HostKeyColumns::add(table: $table, column: 'tenant_id', nullable: false, index: false);
+
+        $ids->reference(table: $table, column: 'document_id');
+        $this->withoutLeadingDocumentIndex($table);
+
+        $ids->reference(table: $table, column: 'revision_id');
+        $this->withoutLeadingDocumentIndex($table);
+
+        $table->string('hold_reason', 32);
+        $ownerType = $table->string('owner_type', 64);
+        $ownerRef = $table->string('owner_ref', 191);
+        $table->bigInteger('source_generation');
+        $table->bigInteger('source_position');
+        $table->char('content_sha256', 64)->nullable();
+        $heldBy = $table->string('held_by_subject', 255);
+        $table->timestampTz('held_at')->useCurrent();
+        $table->timestampTz('expires_at')->nullable();
+        $table->timestampTz('released_at')->nullable();
+        $releasedBy = $table->string('released_by_subject', 255)->nullable();
+
+        if ($driver === 'pgsql') {
+            foreach ([$ownerType, $ownerRef, $heldBy, $releasedBy] as $col) {
+                $col->collation('C');
+            }
+        }
+
+        $table->index(['document_id', 'revision_id', 'released_at', 'expires_at'], $name.'_doc');
+        $table->index(['revision_id', 'owner_type', 'owner_ref'], $name.'_rev_owner');
+
+        $table->foreign('revision_id', $name.'_revision_fk')
+            ->references('id')
+            ->on($this->helpers->table('document_revisions'))
+            ->cascadeOnDelete();
+
+        $table->foreign('document_id', $name.'_document_fk')
+            ->references('id')
+            ->on($this->helpers->table('documents'))
+            ->cascadeOnDelete();
+    }
+
+    private function defineRevisionApprovals(Blueprint $table, IdStrategy $ids): void
+    {
+        $name = $table->getTable();
+        $driver = $this->driver();
+
+        $id = $table->uuid('id')->primary();
+        if ($driver === 'pgsql') {
+            $id->default(new Expression('uuidv7()'));
+        }
+        HostKeyColumns::add(table: $table, column: 'tenant_id', nullable: false, index: false);
+
+        $ids->reference(table: $table, column: 'document_id');
+        $this->withoutLeadingDocumentIndex($table);
+
+        $ids->reference(table: $table, column: 'revision_id');
+        $this->withoutLeadingDocumentIndex($table);
+
+        $table->uuid('hold_id')->nullable();
+        $extSystem = $table->string('external_system', 64);
+        $extAssignment = $table->string('external_assignment_id', 191);
+        $anchorBlock = $table->string('anchor_block_id', 255)->nullable();
+        $table->string('anchor_comment_id', 64)->nullable();
+        $table->string('state', 24);
+        $table->bigInteger('source_version');
+        $table->char('event_hash', 64);
+        $reqBy = $table->string('requested_by_subject', 255);
+        $assignee = $table->string('assignee_subject', 255);
+        $table->timestampTz('due_at')->nullable();
+        $decidedBy = $table->string('decided_by_subject', 255)->nullable();
+        $table->timestampTz('decided_at')->nullable();
+        $table->text('decision_note')->nullable();
+        $table->char('snapshot_digest', 64);
+        $table->timestampTz('created_at')->useCurrent();
+        $table->timestampTz('updated_at')->useCurrent();
+
+        if ($driver === 'pgsql') {
+            foreach ([$extSystem, $extAssignment, $anchorBlock, $reqBy, $assignee, $decidedBy] as $col) {
+                $col->collation('C');
+            }
+        }
+
+        $table->unique(['tenant_id', 'external_system', 'external_assignment_id'], $name.'_ext_uniq');
+        $table->index(['document_id', 'revision_id', 'state', 'created_at'], $name.'_doc');
+        $table->index(['revision_id'], $name.'_rev_fk_idx');
+        $table->index(['hold_id'], $name.'_hold_fk_idx');
+
+        $table->foreign('document_id', $name.'_document_fk')
+            ->references('id')
+            ->on($this->helpers->table('documents'))
+            ->cascadeOnDelete();
+
+        $table->foreign('revision_id', $name.'_revision_fk')
+            ->references('id')
+            ->on($this->helpers->table('document_revisions'))
+            ->cascadeOnDelete();
+
+        $table->foreign('hold_id', $name.'_hold_fk')
+            ->references('id')
+            ->on($this->helpers->table('document_revision_holds'))
+            ->nullOnDelete();
+    }
+
+    private function defineRevisionApprovalSources(Blueprint $table): void
+    {
+        $name = $table->getTable();
+        $driver = $this->driver();
+
+        $id = $table->uuid('id')->primary();
+        if ($driver === 'pgsql') {
+            $id->default(new Expression('uuidv7()'));
+        }
+        $table->uuid('approval_id');
+        HostKeyColumns::add(table: $table, column: 'tenant_id', nullable: false, index: false);
+        $table->string('source_kind', 48);
+        $table->string('source_node_id', 64);
+        $table->string('source_revision_id', 64)->nullable();
+        $table->jsonb('source_selector_json');
+        $table->jsonb('resolved_value_json');
+        $table->char('value_sha256', 64);
+        $table->timestampTz('created_at')->useCurrent();
+
+        $table->index(['approval_id', 'source_kind'], $name.'_approval_kind_idx');
+
+        $table->foreign('approval_id', $name.'_approval_fk')
+            ->references('id')
+            ->on($this->helpers->table('document_revision_approvals'))
+            ->cascadeOnDelete();
     }
 
     private function defineCommentStates(Blueprint $table, IdStrategy $ids): void

@@ -9,6 +9,9 @@ use Vaulter\EditorPro\Review\Errors\ReviewErrorCode;
 use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
 use Vaulter\EditorPro\Review\Exceptions\InvalidCommentStateException;
 use Vaulter\EditorPro\Review\Exceptions\ReviewAnchorNotFoundException;
+use Vaulter\EditorPro\Review\Exceptions\RevisionApprovalConflictException;
+use Vaulter\EditorPro\Review\Exceptions\RevisionApprovalNotFoundException;
+use Vaulter\EditorPro\Review\Exceptions\RevisionHoldNotFoundException;
 use Vaulter\EditorPro\Review\Exceptions\RevisionPinNotFoundException;
 use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
 use Vaulter\EditorPro\Review\Exceptions\UnsupportedSuggestionException;
@@ -40,6 +43,9 @@ final class ReviewProblemCodes implements ProblemCodeSource
                 ReviewErrorCode::InvalidCommentState => [InvalidCommentStateException::class, ReceiptPolicy::Cacheable],
                 ReviewErrorCode::SuggestionConflict => [SuggestionConflictException::class, ReceiptPolicy::Cacheable],
                 ReviewErrorCode::UnsupportedSuggestion => [UnsupportedSuggestionException::class, ReceiptPolicy::Cacheable],
+                ReviewErrorCode::HoldNotFound => [RevisionHoldNotFoundException::class, ReceiptPolicy::Never],
+                ReviewErrorCode::ApprovalNotFound => [RevisionApprovalNotFoundException::class, ReceiptPolicy::Never],
+                ReviewErrorCode::ApprovalConflict => [RevisionApprovalConflictException::class, ReceiptPolicy::Cacheable],
             };
             $codes[$code->problemSlug()] = new ProblemSpec($code->httpStatus(), $exception, receipt: $receipt);
         }

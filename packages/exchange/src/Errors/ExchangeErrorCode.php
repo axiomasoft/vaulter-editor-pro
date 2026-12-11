@@ -33,6 +33,9 @@ enum ExchangeErrorCode: string implements ErrorCode
     case FormatDisabled = 'exchange.exchange_format_disabled';
     case UnsupportedDocument = 'exchange.exchange_unsupported_document';
     case PilotDocxSnapshotRequired = 'exchange.pilot_docx_snapshot_required';
+    case ReleaseNotFound = 'exchange.exchange_release_not_found';
+    case ReleaseRevoked = 'exchange.exchange_release_revoked';
+    case SourceAccessDenied = 'exchange.exchange_source_access_denied';
 
     #[Override]
     public function value(): string
@@ -48,11 +51,12 @@ enum ExchangeErrorCode: string implements ErrorCode
     public function httpStatus(): int
     {
         return match ($this) {
-            self::JobNotFound => 404,
+            self::JobNotFound, self::ReleaseNotFound => 404,
+            self::SourceAccessDenied => 403,
             self::ZipLimitExceeded => 413,
             self::RuntimeFailed => 503,
             self::IdempotencyConflict, self::JobNotReady, self::StalePreview, self::AlreadyApplied, self::LeaseLost,
-            self::PilotDocxSnapshotRequired => 409,
+            self::PilotDocxSnapshotRequired, self::ReleaseRevoked => 409,
             self::InvalidCommand, self::UnsafeArchive, self::ProfileBlocked, self::SourceUnavailable,
             self::FormatDisabled, self::UnsupportedDocument => 422,
         };
@@ -61,10 +65,11 @@ enum ExchangeErrorCode: string implements ErrorCode
     public function category(): ErrorCategory
     {
         return match ($this) {
-            self::JobNotFound => ErrorCategory::NotFound,
+            self::JobNotFound, self::ReleaseNotFound => ErrorCategory::NotFound,
+            self::SourceAccessDenied => ErrorCategory::Authorization,
             self::RuntimeFailed => ErrorCategory::Unavailable,
             self::IdempotencyConflict, self::JobNotReady, self::StalePreview, self::AlreadyApplied, self::LeaseLost,
-            self::PilotDocxSnapshotRequired => ErrorCategory::Conflict,
+            self::PilotDocxSnapshotRequired, self::ReleaseRevoked => ErrorCategory::Conflict,
             self::InvalidCommand, self::UnsafeArchive, self::ZipLimitExceeded, self::ProfileBlocked, self::SourceUnavailable,
             self::FormatDisabled, self::UnsupportedDocument => ErrorCategory::Validation,
         };

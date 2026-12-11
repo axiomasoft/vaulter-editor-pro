@@ -33,14 +33,15 @@ use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Anchors\SelectorValidator;
 use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorReconciler;
+use Vaulter\EditorPro\Review\Data\AcquireHoldInput;
 use Vaulter\EditorPro\Review\Data\AddAnchoredCommentInput;
 use Vaulter\EditorPro\Review\Data\AnchoredCommentData;
 use Vaulter\EditorPro\Review\Data\CommentAnchorData;
 use Vaulter\EditorPro\Review\Data\CommentAnchorInput;
-use Vaulter\EditorPro\Review\Data\PinRevisionInput;
 use Vaulter\EditorPro\Review\Enums\AnchorState;
 use Vaulter\EditorPro\Review\Enums\CommentFilterStatus;
-use Vaulter\EditorPro\Review\Enums\PinReason;
+use Vaulter\EditorPro\Review\Enums\HoldReason;
+use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\Exceptions\InvalidCommentStateException;
 use Vaulter\EditorPro\Review\Idempotency\AnchoredCommentReceiptCodec;
 use Vaulter\EditorPro\Review\Idempotency\ReviewCommentReplayAuthorizer;
@@ -49,6 +50,7 @@ use Vaulter\EditorPro\Review\Repositories\CommentAnchorRepository;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 use Vaulter\EditorPro\Review\Support\ContentProtectionGuard;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
+use Vaulter\EditorPro\Review\Support\ReviewEventEmitter;
 use Vaulter\EditorPro\Review\Support\ReviewTags;
 use Vaulter\Exceptions\Access\MissingActorException;
 use Vaulter\Exceptions\Concurrency\StaleWriteException;
@@ -457,11 +459,24 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                 );
 
                 if ($anchorInput->pinRevisionId !== null && $anchorInput->pinRevisionId !== '') {
-                    $drive->extension(RevisionPinOperations::class)->pin(
+                    $drive->extension(RevisionHoldOperations::class)->acquire(
                         $nodeSnapshot->id,
                         $anchorInput->pinRevisionId,
-                        new PinRevisionInput(PinReason::CommentHistory),
+                        new AcquireHoldInput(
+                            reason: HoldReason::CommentHistory,
+                            ownerType: 'review.comment',
+                            ownerRef: $comment->id,
+                        ),
                     );
+                }
+
+                if ($this->container !== null && $this->container->bound(ReviewEventEmitter::class)) {
+                    $this->container->make(ReviewEventEmitter::class)->emit($this->context, ReviewEventType::CommentAnchored, $nodeSnapshot->id, [
+                        'comment_id' => $comment->id,
+                        'block_id' => $anchorInput->blockId,
+                        'generation' => $anchorInput->generation,
+                        'selector_kind' => $anchorInput->selectorKind->value,
+                    ]);
                 }
 
                 return new AnchoredCommentData(
@@ -704,10 +719,14 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                 }
 
                 if ($input->pinRevisionId !== null && $input->pinRevisionId !== '') {
-                    $drive->extension(RevisionPinOperations::class)->pin(
+                    $drive->extension(RevisionHoldOperations::class)->acquire(
                         $nodeSnapshot->id,
                         $input->pinRevisionId,
-                        new PinRevisionInput(PinReason::CommentHistory),
+                        new AcquireHoldInput(
+                            reason: HoldReason::CommentHistory,
+                            ownerType: 'review.comment',
+                            ownerRef: $commentId,
+                        ),
                     );
                 }
 

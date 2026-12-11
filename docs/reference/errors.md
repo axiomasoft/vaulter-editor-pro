@@ -40,6 +40,9 @@ drift; regenerate them with `composer docs:errors`.
 | [`invalid_anchor_selector`](#invalid_anchor_selector) | 422 | `never` | `cacheable` | `Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException` |
 | [`invalid_comment_state`](#invalid_comment_state) | 409 | `never` | `cacheable` | `Vaulter\EditorPro\Review\Exceptions\InvalidCommentStateException` |
 | [`review_anchor_not_found`](#review_anchor_not_found) | 404 | `never` | `never` | `Vaulter\EditorPro\Review\Exceptions\ReviewAnchorNotFoundException` |
+| [`revision_approval_conflict`](#revision_approval_conflict) | 409 | `never` | `cacheable` | `Vaulter\EditorPro\Review\Exceptions\RevisionApprovalConflictException` |
+| [`revision_approval_not_found`](#revision_approval_not_found) | 404 | `never` | `never` | `Vaulter\EditorPro\Review\Exceptions\RevisionApprovalNotFoundException` |
+| [`revision_hold_not_found`](#revision_hold_not_found) | 404 | `never` | `never` | `Vaulter\EditorPro\Review\Exceptions\RevisionHoldNotFoundException` |
 | [`revision_pin_not_found`](#revision_pin_not_found) | 404 | `never` | `never` | `Vaulter\EditorPro\Review\Exceptions\RevisionPinNotFoundException` |
 | [`suggestion_conflict`](#suggestion_conflict) | 409 | `never` | `cacheable` | `Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException` |
 | [`unsupported_suggestion`](#unsupported_suggestion) | 422 | `never` | `cacheable` | `Vaulter\EditorPro\Review\Exceptions\UnsupportedSuggestionException` |
@@ -55,6 +58,18 @@ drift; regenerate them with `composer docs:errors`.
 #### `review_anchor_not_found`
 
 **Review anchor not found** — The requested comment range anchor was not found.
+
+#### `revision_approval_conflict`
+
+**Revision approval conflict** — The approval binding or outcome conflicts with an earlier version or terminal decision.
+
+#### `revision_approval_not_found`
+
+**Revision approval not found** — The requested revision approval binding was not found.
+
+#### `revision_hold_not_found`
+
+**Revision hold not found** — The requested revision hold was not found.
 
 #### `revision_pin_not_found`
 
@@ -82,7 +97,10 @@ drift; regenerate them with `composer docs:errors`.
 | [`exchange_job_not_ready`](#exchange_job_not_ready) | 409 | `with_backoff` | `never` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
 | [`exchange_lease_lost`](#exchange_lease_lost) | 409 | `with_backoff` | `never` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
 | [`exchange_profile_blocked`](#exchange_profile_blocked) | 422 | `never` | `cacheable` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
+| [`exchange_release_not_found`](#exchange_release_not_found) | 404 | `never` | `never` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
+| [`exchange_release_revoked`](#exchange_release_revoked) | 409 | `never` | `cacheable` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
 | [`exchange_runtime_failed`](#exchange_runtime_failed) | 503 | `with_backoff` | `never` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
+| [`exchange_source_access_denied`](#exchange_source_access_denied) | 403 | `never` | `never` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
 | [`exchange_source_unavailable`](#exchange_source_unavailable) | 422 | `never` | `cacheable` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
 | [`exchange_stale_preview`](#exchange_stale_preview) | 409 | `never` | `never` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
 | [`exchange_unsafe_archive`](#exchange_unsafe_archive) | 422 | `never` | `cacheable` | `Vaulter\EditorPro\Exchange\Exceptions\ExchangeException` |
@@ -122,9 +140,21 @@ drift; regenerate them with `composer docs:errors`.
 
 **DOCX compatibility profile blocked** — The selected DOCX compatibility profile blocked this exchange operation.
 
+#### `exchange_release_not_found`
+
+**Document release not found** — The requested immutable document release was not found.
+
+#### `exchange_release_revoked`
+
+**Document release revoked** — This immutable document release has been revoked.
+
 #### `exchange_runtime_failed`
 
 **DOCX runtime failed** — The DOCX conversion runtime failed to process the request.
+
+#### `exchange_source_access_denied`
+
+**Embedded source access denied** — The current actor lacks View/Download access to one or more embedded sources, or a source is trashed.
 
 #### `exchange_source_unavailable`
 

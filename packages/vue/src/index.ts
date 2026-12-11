@@ -63,6 +63,7 @@ export { RANGE_ANCHOR_PLUGIN_KEY, RangeAnchorHighlight } from './extensions/Rang
 export type { ActiveRangeDecoration, RangeAnchorHighlightOptions } from './extensions/RangeAnchorMark'
 export { REVIEW_TRACKED_PLUGIN_KEY, VaulterTrackedChanges } from './extensions/VaulterTrackedChanges'
 export type { TrackedChangesOptions, TrackedChangesPluginState } from './extensions/VaulterTrackedChanges'
+export { VaulterPageBreak } from './extensions/VaulterPageBreak'
 export {
   applySuggestionDecision,
   isStructuralSuggestion,
@@ -108,10 +109,13 @@ export type {
 export { attachDocxWorkerListener } from './docx/localExportWorker'
 export { useDocxExchange } from './composables/useDocxExchange'
 export type { UseDocxExchangeOptions, UseDocxExchangeReturn } from './composables/useDocxExchange'
+export { useDocumentReleases } from './composables/useDocumentReleases'
+export type { UseDocumentReleasesOptions, UseDocumentReleasesReturn } from './composables/useDocumentReleases'
 
 // Components
 export { default as VaulterHistoryCompare } from './components/VaulterHistoryCompare.vue'
 export { default as VaulterRangeComments } from './components/VaulterRangeComments.vue'
 export { default as VaulterLocalDocxExport } from './components/VaulterLocalDocxExport.vue'
 export { default as VaulterDocxExchange } from './components/VaulterDocxExchange.vue'
+export { default as VaulterReleaseList } from './components/VaulterReleaseList.vue'
 export { default as VaulterTrackedChangesPanel } from './components/VaulterTrackedChangesPanel.vue'

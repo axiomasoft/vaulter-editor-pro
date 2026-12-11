@@ -18,6 +18,11 @@ final class ExchangeRouteLabels implements RouteLabelSource
             'vaulter.v1.exchange.jobs.show' => 'doc_read',
             'vaulter.v1.exchange.jobs.file' => 'doc_read',
             'vaulter.v1.exchange.jobs.apply' => 'doc_write',
+            'vaulter.v1.exchange.releases.index' => 'doc_read',
+            'vaulter.v1.exchange.releases.store' => 'doc_write',
+            'vaulter.v1.exchange.releases.show' => 'doc_read',
+            'vaulter.v1.exchange.releases.file' => 'doc_read',
+            'vaulter.v1.exchange.releases.revoke' => 'doc_write',
         ];
     }
 
@@ -28,6 +33,11 @@ final class ExchangeRouteLabels implements RouteLabelSource
             ['methods' => ['GET'], 'pattern' => 'v1/documents/{id}/exchange-jobs/{id}', 'operation' => 'doc_read'],
             ['methods' => ['GET'], 'pattern' => 'v1/documents/{id}/exchange-jobs/{id}/file', 'operation' => 'doc_read'],
             ['methods' => ['POST'], 'pattern' => 'v1/documents/{id}/exchange-jobs/{id}/apply', 'operation' => 'doc_write'],
+            ['methods' => ['GET'], 'pattern' => 'v1/documents/{id}/releases', 'operation' => 'doc_read'],
+            ['methods' => ['POST'], 'pattern' => 'v1/documents/{id}/releases', 'operation' => 'doc_write'],
+            ['methods' => ['GET'], 'pattern' => 'v1/documents/{id}/releases/{id}', 'operation' => 'doc_read'],
+            ['methods' => ['GET'], 'pattern' => 'v1/documents/{id}/releases/{id}/file', 'operation' => 'doc_read'],
+            ['methods' => ['POST'], 'pattern' => 'v1/documents/{id}/releases/{id}/revoke', 'operation' => 'doc_write'],
         ];
     }
 

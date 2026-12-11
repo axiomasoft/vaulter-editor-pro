@@ -170,12 +170,14 @@ export type ExchangeJobState =
   | 'applied'
   | 'failed'
 
+export type ExchangeFormat = 'docx' | 'pdf'
+
 export interface ExchangeJob {
   id: string
   document_id: string
   request_key: string
   kind: ExchangeJobKind
-  format: 'docx'
+  format: ExchangeFormat
   profile_id: string
   state: ExchangeJobState
   source_blob_id: string | null
@@ -200,7 +202,7 @@ export interface ExchangeJob {
 export interface RegisterExchangeJobPayload {
   request_key: string
   kind: ExchangeJobKind
-  format?: 'docx'
+  format?: ExchangeFormat
   profile_id?: string
   source_blob_id?: string
   source_revision_id?: string
@@ -413,4 +415,150 @@ export interface CollaborationOverlayEventLike {
 export interface OverlayEventsSource {
   overlayEvents: (handler: (event: CollaborationOverlayEventLike) => void) => () => void
   invalidateOverlay?: (kind: 'review' | 'comments') => void
+}
+
+export type HoldReason =
+  | 'manual_version'
+  | 'review.base'
+  | 'review.comment'
+  | 'exchange.source'
+  | 'approval_assignment'
+  | 'released_report'
+
+export interface RevisionHold {
+  id: string
+  document_id: string
+  revision_id: string
+  hold_reason: HoldReason
+  owner_type: string
+  owner_ref: string
+  source_generation: number
+  source_position: number
+  content_sha256: string | null
+  held_by_subject: string
+  held_at: string
+  expires_at: string | null
+  released_at: string | null
+  released_by_subject: string | null
+}
+
+export interface AcquireHoldPayload {
+  hold_reason: HoldReason
+  owner_type: string
+  owner_ref: string
+  expires_at?: string | null
+  content_sha256?: string | null
+}
+
+export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'expired'
+
+export interface ApprovalSource {
+  id: string
+  source_kind: string
+  source_node_id: string
+  source_revision_id: string | null
+  source_selector: Record<string, unknown>
+  resolved_value: Record<string, unknown>
+  value_sha256: string
+  created_at: string
+}
+
+export interface RevisionApproval {
+  id: string
+  document_id: string
+  revision_id: string
+  hold_id: string | null
+  external_system: string
+  external_assignment_id: string
+  anchor_block_id: string | null
+  anchor_comment_id: string | null
+  state: ApprovalState
+  source_version: number
+  event_hash: string
+  requested_by_subject: string
+  assignee_subject: string
+  due_at: string | null
+  decided_by_subject: string | null
+  decided_at: string | null
+  decision_note: string | null
+  snapshot_digest: string
+  created_at: string
+  updated_at: string
+  sources: ApprovalSource[]
+}
+
+export interface BindApprovalPayload {
+  external_system: string
+  external_assignment_id: string
+  assignee_subject: string
+  anchor_block_id?: string | null
+  anchor_comment_id?: string | null
+  due_at?: string | null
+  source_version?: number
+  sources?: Array<{
+    source_kind: string
+    source_node_id: string
+    source_revision_id?: string | null
+    source_selector: Record<string, unknown>
+    resolved_value: Record<string, unknown>
+    value_sha256: string
+  }>
+}
+
+export interface RecordApprovalOutcomePayload {
+  state: ApprovalState
+  source_version: number
+  event_hash: string
+  assignee_subject?: string | null
+  decision_note?: string | null
+}
+
+export interface DocumentReleaseSource {
+  id: string
+  source_kind: string
+  source_node_id: string
+  source_revision_id: string | null
+  source_selector: Record<string, unknown>
+  display_text: string
+  resolved_payload: Record<string, unknown>
+  value_sha256: string
+  created_at: string
+}
+
+export interface DocumentRelease {
+  id: string
+  document_id: string
+  revision_id: string
+  hold_id: string | null
+  approval_id: string | null
+  title: string | null
+  format: ExchangeFormat
+  profile_id: string
+  artifact_blob_id: string
+  artifact_sha256: string
+  artifact_bytes: number
+  source_generation: number
+  source_position: number
+  source_manifest_sha256: string
+  created_by_subject: string
+  created_at: string
+  expires_at: string | null
+  revoked_at: string | null
+  revoked_by_subject: string | null
+  revoke_reason: string | null
+  sources: DocumentReleaseSource[]
+}
+
+export interface CreateReleasePayload {
+  revision_id?: string | null
+  format?: ExchangeFormat
+  profile_id?: string | null
+  title?: string | null
+  approval_id?: string | null
+  expires_at?: string | null
+  options?: Record<string, unknown>
+}
+
+export interface RevokeReleasePayload {
+  reason?: string | null
 }

@@ -54,6 +54,9 @@ final class ExchangeProblemDefinitions implements ProblemDefinitionProvider
             ExchangeErrorCode::FormatDisabled => ['Exchange format disabled', ['format']],
             ExchangeErrorCode::UnsupportedDocument => ['Document does not support DOCX exchange', ['reason']],
             ExchangeErrorCode::PilotDocxSnapshotRequired => ['DOCX import requires snapshot write mode', ['write_mode']],
+            ExchangeErrorCode::ReleaseNotFound => ['Document release not found', []],
+            ExchangeErrorCode::ReleaseRevoked => ['Document release has been revoked', ['reason']],
+            ExchangeErrorCode::SourceAccessDenied => ['Access to embedded release source denied', ['source_node_id', 'reason']],
         };
     }
 }

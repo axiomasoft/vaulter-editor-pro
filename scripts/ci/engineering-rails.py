@@ -149,11 +149,22 @@ def walk_deps(node: object, hits: list[str], path: Path) -> None:
                 add(hits, path, f"prohibited license {license_text}")
         for key, value in node.items():
             if key in DEP_KEYS and isinstance(value, dict):
-                for dep in value:
+                is_editor_pro_manifest = (
+                    isinstance(name, str) and name.startswith("axiomasoft/vaulter-editor-pro-")
+                ) or path.name == "composer.json"
+                for dep, constraint in value.items():
                     if isinstance(dep, str):
                         bad = forbidden_name(dep)
                         if bad is not None:
                             add(hits, path, f"forbidden dependency {bad}")
+                        if (
+                            path.name == "composer.json"
+                            and isinstance(constraint, str)
+                            and constraint.strip() == "self.version"
+                            and dep.startswith("axiomasoft/vaulter-")
+                            and not dep.startswith("axiomasoft/vaulter-editor-pro-")
+                        ):
+                            add(hits, path, f"cross-repo dependency {dep} must not use self.version")
             else:
                 walk_deps(value, hits, path)
     elif isinstance(node, list):
@@ -352,6 +363,34 @@ def self_test() -> int:
         bad_node = base / "node"
         write_base(bad_node, node=">=26")
         require_fail("engines.node", bad_node)
+
+        bad_self_version = base / "self-version"
+        write_base(bad_self_version)
+        (bad_self_version / "sub").mkdir()
+        (bad_self_version / "sub" / "composer.json").write_text(
+            json.dumps(
+                {
+                    "name": "axiomasoft/vaulter-editor-pro-review",
+                    "require": {"php": ">=8.4 <8.7", "axiomasoft/vaulter-core": "self.version"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        require_fail("cross-repo self.version", bad_self_version)
+
+        ok_cross_version = base / "ok-cross-version"
+        write_base(ok_cross_version)
+        (ok_cross_version / "sub").mkdir()
+        (ok_cross_version / "sub" / "composer.json").write_text(
+            json.dumps(
+                {
+                    "name": "axiomasoft/vaulter-editor-pro-review",
+                    "require": {"php": ">=8.4 <8.7", "axiomasoft/vaulter-core": "^1.0"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        require_ok("cross-repo ^1.0", ok_cross_version)
 
     print("stop-crane self-test: pass")
     return 0

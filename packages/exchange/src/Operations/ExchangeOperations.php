@@ -37,6 +37,7 @@ use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
+use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeImportInput;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeReceiptData;
@@ -44,6 +45,7 @@ use Vaulter\EditorPro\Exchange\Data\ExchangeDownloadData;
 use Vaulter\EditorPro\Exchange\Data\ExchangeJobData;
 use Vaulter\EditorPro\Exchange\Data\ExchangePreviewData;
 use Vaulter\EditorPro\Exchange\Data\RegisterExchangeJobInput;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
@@ -103,6 +105,10 @@ final readonly class ExchangeOperations implements DriveExtension
         }
 
         if (! in_array($input->format->value, $this->options->formats, true)) {
+            throw ExchangeException::formatDisabled($input->format->value);
+        }
+        if ($input->format === ExchangeFormat::Pdf
+            && ($input->kind !== ExchangeJobKind::Export || ! $this->container->bound(DocumentPdfExporter::class))) {
             throw ExchangeException::formatDisabled($input->format->value);
         }
 
@@ -413,10 +419,12 @@ final readonly class ExchangeOperations implements DriveExtension
         $safeBase = is_string($cleaned) && $cleaned !== '' ? $cleaned : 'document';
         $sha = is_string($job->diagnosticsReport['output_sha256'] ?? null) ? $job->diagnosticsReport['output_sha256'] : null;
 
+        $mimeType = $job->format === ExchangeFormat::Pdf ? 'application/pdf' : self::DOCX_MIME;
+
         return new ExchangeDownloadData(
             stream: $stream,
             filename: $safeBase.'.'.$job->format->value,
-            mimeType: self::DOCX_MIME,
+            mimeType: $mimeType,
             sha256: $sha,
         );
     }

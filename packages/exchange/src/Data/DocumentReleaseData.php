@@ -1,0 +1,43 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Vaulter\EditorPro\Exchange\Data;
+
+use DateTimeImmutable;
+use Packman\Attributes\Api;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
+
+/**
+ * Immutable snapshot of a published/released document artifact and its frozen sources.
+ */
+#[Api(since: '1.0')]
+final readonly class DocumentReleaseData
+{
+    /**
+     * @param  list<DocumentReleaseSourceData>  $sources
+     */
+    public function __construct(
+        public string $id,
+        public string $documentId,
+        public string $revisionId,
+        public ?string $holdId,
+        public ?string $approvalId,
+        public ?string $title,
+        public ExchangeFormat $format,
+        public string $profileId,
+        public string $artifactBlobId,
+        public string $artifactSha256,
+        public int $artifactBytes,
+        public int $sourceGeneration,
+        public int $sourcePosition,
+        public string $sourceManifestSha256,
+        public string $createdBySubject,
+        public DateTimeImmutable $createdAt,
+        public ?DateTimeImmutable $expiresAt = null,
+        public ?DateTimeImmutable $revokedAt = null,
+        public ?string $revokedBySubject = null,
+        public ?string $revokeReason = null,
+        public array $sources = [],
+    ) {}
+}

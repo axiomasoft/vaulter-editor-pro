@@ -14,6 +14,12 @@ middleware: an `Idempotency-Key` header makes a retry replay the first answer. E
 | GET | `review/documents/{node}/pins` | `review.pins.index` | | List revision pins |
 | POST | `review/documents/{node}/revisions/{revision}/pin` | `review.pins.store` | yes | Pin a revision (`pin_reason`, `expires_at`) |
 | DELETE | `review/documents/{node}/revisions/{revision}/pin` | `review.pins.destroy` | yes | Unpin |
+| GET | `review/documents/{node}/holds` | `review.holds.index` | | List multi-reason retention holds (`include_released`, `include_expired`) |
+| POST | `review/documents/{node}/revisions/{revision}/holds` | `review.holds.store` | yes | Acquire a named retention hold (`hold_reason`, `owner_type`, `owner_ref`, `expires_at`) |
+| DELETE | `review/documents/{node}/holds/{hold}` | `review.holds.destroy` | yes | Release a retention hold (`release_retention`) |
+| GET | `review/documents/{node}/approvals` | `review.approvals.index` | | List revision approval bindings with companion source digests |
+| POST | `review/documents/{node}/revisions/{revision}/approvals` | `review.approvals.store` | yes | Bind an external approval assignment and freeze companion sources |
+| POST | `review/documents/{node}/approvals/{approval}/outcome` | `review.approvals.outcome` | yes | Record a monotonic approval state transition or reassignment |
 | GET | `review/documents/{node}/revisions/{revision}/preview` | `review.revisions.preview` | | Read-only content of a revision |
 | GET | `review/documents/{node}/compare?from=&to=` | `review.revisions.compare` | | Compare two revisions; `to` omitted or `working` means the working document |
 | GET | `review/nodes/{node}/comments?status=` | `review.comments.index` | | List comments; `status` is `all` (default), `active`, `resolved`, `detached` or `archived` |
@@ -58,8 +64,13 @@ with code `unsupported_suggestion` and `meta.reason` set to `open_suggestion_lim
 | GET | `documents/{node}/exchange-jobs/{job}?include_preview=` | `exchange.jobs.show` | | Job state, diagnostics and (import) preview; `include_preview` defaults to true |
 | GET | `documents/{node}/exchange-jobs/{job}/file` | `exchange.jobs.file` | | Download the exported DOCX (`ETag` is its SHA-256) |
 | POST | `documents/{node}/exchange-jobs/{job}/apply` | `exchange.jobs.apply` | yes | Apply an import preview; `200`, or `202` while the write is pending |
+| GET | `documents/{node}/releases` | `exchange.releases.index` | | List immutable document releases (`include_revoked`, `include_expired`) |
+| POST | `documents/{node}/releases` | `exchange.releases.store` | yes | Create an immutable release artifact with frozen embedded source snapshots |
+| GET | `documents/{node}/releases/{release}` | `exchange.releases.show` | | Show release metadata and frozen source snapshots |
+| GET | `documents/{node}/releases/{release}/file` | `exchange.releases.file` | | Multi-user release download (`ETag` SHA-256) with live source ACL verification |
+| POST | `documents/{node}/releases/{release}/revoke` | `exchange.releases.revoke` | yes | Revoke an immutable release (`reason`) |
 
-Register body: `kind` (`import` or `export`, required), `format` (`docx`), `profile_id`,
+Register body: `kind` (`import` or `export`, required), `format` (`docx` or `pdf`), `profile_id`,
 `request_key`, and for an import the source as a multipart `file`, `docx_b64` or
 `source_blob_id`. `request_key` identifies the job; when it is omitted the `Idempotency-Key`
 header is used, and a request without either is refused. Reusing a key with different

@@ -1,0 +1,302 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Vaulter\Configuration\DatabaseOptions;
+use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
+use Vaulter\Documents\DocumentsManager;
+use Vaulter\Drive\Access\Roles\RoleRegistry;
+use Vaulter\Drive\Enums\Access\GrantScope;
+use Vaulter\Drive\Operations\DriveContext;
+use Vaulter\Drive\Testing\Access\AccessTestHelpers;
+use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
+use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
+use Vaulter\EditorPro\Contracts\PdfExportRequest;
+use Vaulter\EditorPro\Contracts\PdfExportResult;
+use Vaulter\EditorPro\Contracts\ResolvedEmbeddedSource;
+use Vaulter\EditorPro\Exchange\Data\RegisterExchangeJobInput;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
+use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
+use Vaulter\EditorPro\Exchange\ExchangeManager;
+use Vaulter\EditorPro\Exchange\Tests\TestCase;
+use Vaulter\Media\Contracts\Cas\BlobStore;
+
+uses(TestCase::class, DatabaseMigrations::class);
+
+/** @return array<string, mixed> */
+function releaseDocWithWorkbookRef(): array
+{
+    return [
+        'type' => 'doc',
+        'content' => [
+            [
+                'type' => 'paragraph',
+                'attrs' => ['blockId' => 'blk_rel_1'],
+                'content' => [
+                    ['type' => 'text', 'text' => 'Q4 Revenue: '],
+                    [
+                        'type' => 'text',
+                        'text' => 'Loading...',
+                        'marks' => [
+                            ['type' => 'link', 'attrs' => ['href' => 'https://office.vaulter.test/sheets/src_wb?cell=Summary!B4']],
+                        ],
+                    ],
+                ],
+            ],
+        ],
+    ];
+}
+
+it('creates verifiable DOCX releases with frozen workbook sources, multi-user ACLs, independent pins, prune protection, and revoke', function (): void {
+    config()->set('vaulter-documents.revisions.limit', 1);
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    config()->set('vaulter-editor-pro-exchange.job_retention_seconds', 60);
+
+    $owner = AccessTestHelpers::user(1);
+    $reader = AccessTestHelpers::user(2);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+
+    $ownerDrive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $docs = app(DocumentsManager::class)->in($ownerDrive);
+    $exchange = app(ExchangeManager::class);
+
+    $reportNode = $docs->create('annual-report', 'vaulter/rich-text', releaseDocWithWorkbookRef());
+    $rev1 = $docs->snapshot($reportNode, 'Release Candidate 1', keepForever: false);
+    $sheetNode = $ownerDrive->folders()->create('workbook-source-sheet');
+
+    AccessTestHelpers::grant($reportNode, RoleRegistry::READER, scope: GrantScope::Item, subjectId: 2);
+    $sheetGrant = AccessTestHelpers::grant($sheetNode, RoleRegistry::READER, scope: GrantScope::Item, subjectId: 2);
+
+    $valueSha = hash('sha256', '$99,500');
+    app()->instance(EmbeddedSourceResolver::class, new class($sheetNode->id, $valueSha) implements EmbeddedSourceResolver
+    {
+        public function __construct(
+            private readonly string $sheetNodeId,
+            private readonly string $valueSha,
+        ) {}
+
+        public function resolveForDocument(DriveContext $context, array $document, int|string $nodeId): array
+        {
+            return [
+                new ResolvedEmbeddedSource(
+                    sourceKey: 'https://office.vaulter.test/sheets/src_wb?cell=Summary!B4',
+                    sourceKind: 'sheets.workbook_ref',
+                    sourceNodeId: $this->sheetNodeId,
+                    sourceRevisionId: 'wb-rev-1',
+                    sourceSelector: ['sheet' => 'Summary', 'cell' => 'B4'],
+                    displayText: '$99,500',
+                    resolvedPayload: ['formatted' => '$99,500', 'raw' => 99500],
+                    valueSha256: $this->valueSha,
+                ),
+            ];
+        }
+    });
+
+    // Owner creates release via HTTP behind Idempotency-Key.
+    $this->actingAs($owner);
+    $payload = [
+        'revision_id' => $rev1->id,
+        'format' => 'docx',
+        'title' => 'Board Report Q4',
+    ];
+    $createdRes = $this->withHeaders(['Idempotency-Key' => 'rel-create-1'])
+        ->postJson("api/vaulter/v1/documents/{$reportNode->id}/releases", $payload)
+        ->assertCreated()
+        ->assertJsonPath('data.revision_id', $rev1->id)
+        ->assertJsonPath('data.sources.0.source_node_id', $sheetNode->id)
+        ->assertJsonPath('data.sources.0.display_text', '$99,500');
+
+    $releaseId = (string) $createdRes->json('data.id');
+    $artifactBlobId = (string) $createdRes->json('data.artifact_blob_id');
+    $artifactSha = (string) $createdRes->json('data.artifact_sha256');
+    expect($releaseId)->not->toBe('')
+        ->and($artifactSha)->toHaveLength(64);
+
+    // Idempotent replay returns identical release without recreating artifact.
+    $this->withHeaders(['Idempotency-Key' => 'rel-create-1'])
+        ->postJson("api/vaulter/v1/documents/{$reportNode->id}/releases", $payload)
+        ->assertCreated()
+        ->assertJsonPath('data.id', $releaseId);
+
+    // Multi-user download: a different user with Download access on BOTH report and source downloads exact frozen bytes.
+    $this->actingAs($reader);
+    $dl = $this->get("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}/file");
+    $dl->assertOk();
+    expect($dl->headers->get('ETag'))->toBe('"'.$artifactSha.'"');
+    $bytes = $dl->streamedContent();
+    expect(hash('sha256', $bytes))->toBe($artifactSha);
+
+    // Verify real @vaulter/editor-pro-docx runtime froze the workbook ref inside word/document.xml!
+    $tmpDocx = tempnam(sys_get_temp_dir(), 'vedx-rel-');
+    file_put_contents((string) $tmpDocx, $bytes);
+    $zip = new ZipArchive;
+    expect($zip->open((string) $tmpDocx))->toBeTrue();
+    $docXml = (string) $zip->getFromName('word/document.xml');
+    $zip->close();
+    @unlink((string) $tmpDocx);
+    expect($docXml)->toContain('$99,500')
+        ->and($docXml)->not->toContain('Loading...');
+
+    // Revoke reader access on the embedded source sheet -> download denied with 403.
+    $ownerDrive->access()->revoke($sheetNode->id, $sheetGrant->id);
+    $this->actingAs($reader);
+    $this->getJson("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}/file")
+        ->assertStatus(403)
+        ->assertJsonPath('code', 'exchange_source_access_denied');
+
+    // Re-grant reader -> resumes 200.
+    AccessTestHelpers::grant($sheetNode, RoleRegistry::READER, scope: GrantScope::Item, subjectId: 2);
+    $this->actingAs($reader);
+    $this->get("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}/file")->assertOk();
+
+    // Trashing the embedded source suspends downloads (403); restoring resumes them cleanly!
+    $ownerDrive->nodes()->trash($sheetNode->id);
+    $this->actingAs($owner);
+    $this->getJson("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}/file")
+        ->assertStatus(403)
+        ->assertJsonPath('code', 'exchange_source_access_denied');
+    $ownerDrive->trash()->restore($sheetNode->id);
+    $this->get("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}/file")->assertOk();
+
+    // Register & complete a normal exchange job, advance clock and purge jobs: release artifact pin & row MUST survive!
+    $job = $exchange->forDrive($ownerDrive)->register($reportNode, new RegisterExchangeJobInput(
+        requestKey: 'job-before-purge',
+        kind: ExchangeJobKind::Export,
+        format: ExchangeFormat::Docx,
+    ))['job'];
+    $exchange->forDrive($ownerDrive)->process($job->id);
+
+    Carbon::setTestNow(Carbon::now()->addMinutes(5));
+    try {
+        expect($exchange->purgeExpiredJobs(60))->toBeGreaterThanOrEqual(1);
+    } finally {
+        Carbon::setTestNow();
+    }
+
+    // Release blob still pinned under editor_pro.release_artifact and readable.
+    $refs = DB::table(app(DatabaseOptions::class)->table('blob_references'))
+        ->where('owner_type', 'editor_pro.release_artifact')
+        ->where('reference_key', $releaseId)
+        ->count();
+    expect($refs)->toBe(1)
+        ->and(app(BlobStore::class)->read($artifactBlobId))->toBeResource();
+
+    // ExchangeReleaseRevisionProtection protects rev1 across document pruning past limit=1.
+    for ($i = 1; $i <= 3; $i++) {
+        $head = $docs->content($reportNode);
+        $docs->update($reportNode, [
+            'type' => 'doc',
+            'content' => [['type' => 'paragraph', 'attrs' => ['blockId' => 'blk_rel_1'], 'content' => [['type' => 'text', 'text' => 'Update '.$i]]]],
+        ], expectedStateVersion: $head->stateVersion);
+        $docs->snapshot($reportNode, 'Auto '.$i, keepForever: false);
+    }
+    $revIds = array_map(static fn (DocumentRevisionSnapshot $r): string => $r->id, $docs->revisions($reportNode)->items);
+    expect($revIds)->toContain($rev1->id);
+
+    // Revoking release blocks file download with 409 exchange_release_revoked.
+    $this->actingAs($owner);
+    $this->withHeaders(['Idempotency-Key' => 'rel-revoke-1'])
+        ->postJson("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}/revoke", ['reason' => 'Superseded'])
+        ->assertOk()
+        ->assertJsonPath('data.revoke_reason', 'Superseded');
+
+    $this->getJson("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}/file")
+        ->assertConflict()
+        ->assertJsonPath('code', 'exchange_release_revoked');
+});
+
+it('supports ExchangeFormat::Pdf via DocumentPdfExporter SPI and fails cleanly when unbound', function (): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    config()->set('vaulter-editor-pro-exchange.formats', ['docx', 'pdf']);
+
+    $owner = AccessTestHelpers::user(1);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+
+    $ownerDrive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $docs = app(DocumentsManager::class)->in($ownerDrive);
+    $exchange = app(ExchangeManager::class);
+    $doc = $docs->create('pdf-report', 'vaulter/rich-text', [
+        'type' => 'doc',
+        'content' => [['type' => 'paragraph', 'attrs' => ['blockId' => 'blk_pdf'], 'content' => [['type' => 'text', 'text' => 'PDF body']]]],
+    ]);
+    $rev = $docs->snapshot($doc, 'PDF v1', keepForever: false);
+
+    // Without DocumentPdfExporter bound, both PDF job registration and PDF release creation fail cleanly.
+    $this->actingAs($owner);
+    $this->withHeaders(['Idempotency-Key' => 'pdf-disabled-1'])
+        ->postJson("api/vaulter/v1/documents/{$doc->id}/releases", [
+            'revision_id' => $rev->id,
+            'format' => 'pdf',
+        ])
+        ->assertUnprocessable()
+        ->assertJsonPath('code', 'exchange_format_disabled');
+
+    expect(fn () => $exchange->forDrive($ownerDrive)->register($doc, new RegisterExchangeJobInput(
+        requestKey: 'pdf-job-disabled',
+        kind: ExchangeJobKind::Export,
+        format: ExchangeFormat::Pdf,
+    )))->toThrow(ExchangeException::class);
+
+    // Bind fake DocumentPdfExporter SPI.
+    $pdfBytes = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
+    $pdfSha = hash('sha256', $pdfBytes);
+    app()->instance(DocumentPdfExporter::class, new class($pdfBytes, $pdfSha) implements DocumentPdfExporter
+    {
+        public function __construct(
+            private readonly string $pdfBytes,
+            private readonly string $pdfSha,
+        ) {}
+
+        public function export(PdfExportRequest $request): PdfExportResult
+        {
+            expect($request->sourceFormat)->toBe('docx')
+                ->and($request->sourceBytes)->not->toBe('');
+
+            return new PdfExportResult($this->pdfBytes, $this->pdfSha, pageCount: 1, diagnostics: ['engine' => 'test-pdf']);
+        }
+    });
+
+    // PDF exchange job succeeds and downloads with application/pdf.
+    $job = $exchange->forDrive($ownerDrive)->register($doc, new RegisterExchangeJobInput(
+        requestKey: 'pdf-job-ok',
+        kind: ExchangeJobKind::Export,
+        format: ExchangeFormat::Pdf,
+    ))['job'];
+    $doneJob = $exchange->forDrive($ownerDrive)->process($job->id);
+    expect($doneJob?->diagnosticsReport['pdf']['engine'] ?? null)->toBe('test-pdf');
+
+    $dlJob = $this->get("api/vaulter/v1/documents/{$doc->id}/exchange-jobs/{$job->id}/file")->assertOk();
+    expect($dlJob->headers->get('Content-Type'))->toBe('application/pdf')
+        ->and($dlJob->streamedContent())->toBe($pdfBytes);
+
+    // PDF release creation + expiry purge also work end-to-end.
+    $expiresAt = new DateTimeImmutable('+10 minutes');
+    $relRes = $this->withHeaders(['Idempotency-Key' => 'pdf-rel-ok'])
+        ->postJson("api/vaulter/v1/documents/{$doc->id}/releases", [
+            'revision_id' => $rev->id,
+            'format' => 'pdf',
+            'expires_at' => $expiresAt->format(DateTimeImmutable::ATOM),
+        ])
+        ->assertCreated()
+        ->assertJsonPath('data.format', 'pdf')
+        ->assertJsonPath('data.artifact_sha256', $pdfSha);
+
+    $dlRel = $this->get("api/vaulter/v1/documents/{$doc->id}/releases/{$relRes->json('data.id')}/file")->assertOk();
+    expect($dlRel->headers->get('Content-Type'))->toBe('application/pdf')
+        ->and($dlRel->headers->get('ETag'))->toBe('"'.$pdfSha.'"')
+        ->and($dlRel->streamedContent())->toBe($pdfBytes);
+
+    Carbon::setTestNow(Carbon::instance($expiresAt)->addMinutes(2));
+    try {
+        expect($exchange->purgeExpiredReleases())->toBe(1);
+    } finally {
+        Carbon::setTestNow();
+    }
+});

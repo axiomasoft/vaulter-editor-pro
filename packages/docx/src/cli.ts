@@ -17,6 +17,7 @@ import {
   extractCleanImportPayload,
   fromIntermediate,
   type ExportSuggestionInput,
+  type ResolvedSourceReplacement,
 } from './tiptap/adapter'
 import { DocxSecurityError, type ZipQuotas } from './zip/guard'
 
@@ -40,6 +41,7 @@ export interface DocxCliRequest {
   title?: string | null
   creator?: string | null
   source_marker?: SourceMarker | null
+  resolved_sources?: Record<string, ResolvedSourceReplacement>
   quotas?: ZipQuotas
   options?: {
     enableDiscussions?: boolean
@@ -48,6 +50,8 @@ export interface DocxCliRequest {
     preserveSectionNodes?: boolean
     stripSectionAndReviewMetadata?: boolean
     bodyOnly?: boolean
+    resolvedSources?: Record<string, ResolvedSourceReplacement>
+    resolved_sources?: Record<string, ResolvedSourceReplacement>
   }
 }
 
@@ -220,6 +224,11 @@ export async function handleExchangeCliRequest(rawJson: string): Promise<string>
         ? decorateDocumentForExport(parsed.document, parsed.revisions, parsed.projection ?? 'original')
         : parsed.document
 
+      const resolvedSources = parsed.resolved_sources
+        ?? opts.resolvedSources
+        ?? opts.resolved_sources
+        ?? undefined
+
       const result = await exportDocx(
         {
           document: effectiveDoc,
@@ -236,6 +245,7 @@ export async function handleExchangeCliRequest(rawJson: string): Promise<string>
           enableDiscussions: opts.enableDiscussions ?? true,
           enableRevisions: opts.enableRevisions,
           requireFormattingRevisions: opts.requireFormattingRevisions,
+          resolvedSources,
         },
       )
 

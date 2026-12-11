@@ -6,6 +6,7 @@ namespace Vaulter\EditorPro\Exchange\Configuration;
 
 use Packman\Attributes\Api;
 use Packman\Config\Contracts\OptionsFactory;
+use Packman\Config\Laravel\ConfigurationValidator;
 
 /**
  * Validated runtime configuration options for `vaulter-editor-pro-exchange`.
@@ -53,6 +54,26 @@ final readonly class ExchangeOptions implements OptionsFactory
     /** @param array<array-key, mixed> $config */
     public static function fromArray(array $config, string $path = 'vaulter-editor-pro-exchange'): self
     {
+        $validator = new ConfigurationValidator;
+        $validator->rejectUnknownKeys($config, [
+            'formats',
+            'default_profile',
+            'profiles',
+            'max_import_bytes',
+            'max_export_bytes',
+            'zip',
+            'lease_seconds',
+            'job_retention_seconds',
+            'auto_dispatch',
+            'queue_connection',
+            'queue_name',
+            'node_binary',
+            'cli_path',
+            'runtime_timeout_seconds',
+            'persistent_worker',
+            'pilot_snapshot_only',
+        ], $path);
+
         $rawFormats = is_array($config['formats'] ?? null) ? $config['formats'] : ['docx'];
         $formats = [];
         foreach ($rawFormats as $item) {
@@ -83,9 +104,32 @@ final readonly class ExchangeOptions implements OptionsFactory
         $defaultProfile = is_string($config['default_profile'] ?? null) && $config['default_profile'] !== ''
             ? trim($config['default_profile'])
             : 'discussions';
-        $zip = is_array($config['zip'] ?? null) ? $config['zip'] : [];
+        if (! in_array($defaultProfile, $profiles, true)) {
+            $validator->add($path.'.default_profile', sprintf('must be one of the configured profiles (%s).', implode(', ', $profiles)));
+        }
+
+        $zipRaw = $config['zip'] ?? [];
+        if (! is_array($zipRaw)) {
+            $validator->add($path.'.zip', 'must be an array.');
+            $zip = [];
+        } else {
+            $validator->rejectUnknownKeys($zipRaw, [
+                'max_entries',
+                'max_entry_bytes',
+                'max_total_bytes',
+                'max_ratio',
+                'max_rels_bytes',
+            ], $path.'.zip');
+            $zip = $zipRaw;
+        }
 
         $defaultCli = dirname(__DIR__, 3).'/docx/dist/cli.js';
+        if (! is_file($defaultCli) && function_exists('base_path')) {
+            $publishedCli = base_path('node_modules/@vaulter/editor-pro-docx/dist/cli.js');
+            if (is_file($publishedCli)) {
+                $defaultCli = $publishedCli;
+            }
+        }
         $cliPath = is_string($config['cli_path'] ?? null) && trim($config['cli_path']) !== ''
             ? trim($config['cli_path'])
             : $defaultCli;
@@ -101,6 +145,8 @@ final readonly class ExchangeOptions implements OptionsFactory
 
         $persistentWorker = self::boolFlag($config['persistent_worker'] ?? false);
         $pilotSnapshotOnly = self::boolFlag($config['pilot_snapshot_only'] ?? false);
+
+        $validator->failIfAny();
 
         return new self(
             formats: $formats,

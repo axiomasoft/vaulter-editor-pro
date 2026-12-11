@@ -36,6 +36,7 @@ use Vaulter\EditorPro\Review\Data\ReviewCapabilitiesData;
 use Vaulter\EditorPro\Review\Data\StructuralSuggestionInput;
 use Vaulter\EditorPro\Review\Data\TextSuggestion;
 use Vaulter\EditorPro\Review\Data\TextSuggestionInput;
+use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\Enums\SuggestionKind;
 use Vaulter\EditorPro\Review\Exceptions\JournalProjectionPending;
 use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
@@ -51,6 +52,7 @@ use Vaulter\EditorPro\Review\Suggestions\SuggestionOverlapDetector;
 use Vaulter\EditorPro\Review\Support\ContentProtectionGuard;
 use Vaulter\EditorPro\Review\Support\OfficeSuggestionVisibility;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
+use Vaulter\EditorPro\Review\Support\ReviewEventEmitter;
 use Vaulter\Exceptions\Access\MissingActorException;
 use Vaulter\Exceptions\Concurrency\StaleWriteException;
 use Vaulter\Exceptions\Http\PreconditionRequiredException;
@@ -647,7 +649,7 @@ final readonly class SuggestionOperations implements DriveExtension
         $verb = $this->decisionVerb($decision, $groupId);
         $fingerprint = $this->decisionFingerprint($generation, $versions, $groupId, $commandId, $ifMatch);
 
-        return $this->writeSnapshot($this->decisionSpec($verb), $nodeSnap->id, $fingerprint, function (LockedDocumentMutation $locked) use ($generation, $versions, $groupId, $decision, $ifMatch): array {
+        return $this->writeSnapshot($this->decisionSpec($verb), $nodeSnap->id, $fingerprint, function (LockedDocumentMutation $locked) use ($nodeSnap, $generation, $versions, $groupId, $decision, $ifMatch): array {
             $state = $locked->snapshot();
             if ($state->generation !== $generation) {
                 throw SuggestionConflictException::because('The suggestion generation is stale.', 'generation_changed');
@@ -678,6 +680,15 @@ final readonly class SuggestionOperations implements DriveExtension
             }
             foreach ($selected as $row) {
                 $this->recordDecision($query, $row, $decision, $subject, $receipt);
+            }
+
+            if ($this->container->bound(ReviewEventEmitter::class)) {
+                $this->container->make(ReviewEventEmitter::class)->emit($this->context, ReviewEventType::SuggestionDecided, $nodeSnap->id, [
+                    'decision' => $decision,
+                    'generation' => $generation,
+                    'suggestion_ids' => array_keys($selected),
+                    ...($groupId !== null ? ['group_id' => $groupId] : []),
+                ]);
             }
 
             return $this->suggestions->read($query->whereIn('id', array_keys($selected)));
@@ -817,6 +828,14 @@ final readonly class SuggestionOperations implements DriveExtension
                 if ($journalState === 'committed' && is_string($record['receipt_id'] ?? null)) {
                     $toSeq = is_int($record['to_seq'] ?? null) ? $record['to_seq'] : null;
                     $this->finalizeJournalOutcome($conn, $query, $all, array_keys($selected), $decision, $subject, $resolvedCommandId, $record['receipt_id'], $toSeq, $readPosition, $requestDigest, $versions, $destroyed);
+                    if ($this->container->bound(ReviewEventEmitter::class)) {
+                        $this->container->make(ReviewEventEmitter::class)->emit($this->context, ReviewEventType::SuggestionDecided, $nodeId, [
+                            'decision' => $decision,
+                            'generation' => $generation,
+                            'suggestion_ids' => array_keys($selected),
+                            ...($groupId !== null ? ['group_id' => $groupId] : []),
+                        ]);
+                    }
 
                     return $this->suggestions->read((clone $query)->whereIn('id', array_keys($selected)));
                 }

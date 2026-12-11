@@ -1,0 +1,485 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Vaulter\EditorPro\Exchange\Operations;
+
+use Illuminate\Contracts\Container\Container;
+use Illuminate\Support\Carbon;
+use Packman\Attributes\Api;
+use Packman\Attributes\Internal;
+use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
+use Vaulter\Documents\DocumentsManager;
+use Vaulter\Drive\Contracts\DriveExtension;
+use Vaulter\Drive\Contracts\DriveHandle;
+use Vaulter\Drive\Data\Snapshots\NodeSnapshot;
+use Vaulter\Drive\Enums\Access\Ability;
+use Vaulter\Drive\Enums\DriveStatus;
+use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
+use Vaulter\Drive\Exceptions\DriveArchivedException;
+use Vaulter\Drive\Operations\DriveContext;
+use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
+use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
+use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
+use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
+use Vaulter\EditorPro\Contracts\PdfExportRequest;
+use Vaulter\EditorPro\Contracts\ResolvedEmbeddedSource;
+use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
+use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
+use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
+use Vaulter\EditorPro\Exchange\Data\DocumentReleaseData;
+use Vaulter\EditorPro\Exchange\Data\ExchangeDownloadData;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
+use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
+use Vaulter\EditorPro\Exchange\Http\Support\ExchangeDriveHandle;
+use Vaulter\EditorPro\Exchange\Idempotency\DocumentReleaseReceiptCodec;
+use Vaulter\EditorPro\Exchange\Idempotency\ExchangeJobReplayAuthorizer;
+use Vaulter\EditorPro\Exchange\Repositories\DocumentReleaseRepository;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
+use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
+use Vaulter\Idempotency\IdempotentWrite;
+use Vaulter\Media\Contracts\Cas\BlobStore;
+use Vaulter\Media\ValueObjects\Cas\BlobScope;
+use Vaulter\Modules\ModuleId;
+use Vaulter\Operations\OperationRunner;
+use Vaulter\Operations\OperationSpec;
+
+/**
+ * Verifiable immutable release artifacts (`v_document_releases`) with frozen embedded sources,
+ * independent Media pinning, and multi-user live ACL enforcement on every source dependency.
+ */
+#[Api(since: '1.0')]
+final readonly class ReleaseOperations implements DriveExtension
+{
+    private const string DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+    #[Internal]
+    public function __construct(
+        private DriveContext $context,
+        private Vaulter $vaulter,
+        private DocumentsManager $documents,
+        private OperationRunner $runner,
+        private BlobStore $blobs,
+        private DocxExchangeRuntime $runtime,
+        private DocumentReleaseRepository $releases,
+        private ExchangeLookup $lookup,
+        private ExchangeReviewStateStore $reviewState,
+        private ExchangeOptions $options,
+        private EmbeddedSourceResolver $sourceResolver,
+        private EmbeddedSourceAccessPolicy $sourceAccess,
+        private Container $container,
+    ) {}
+
+    /** @return list<DocumentReleaseData> */
+    public function list(
+        NodeSnapshot|string|int $document,
+        bool $includeRevoked = true,
+        bool $includeExpired = true,
+    ): array {
+        $drive = $this->drive();
+        $nodeSnap = $drive->nodes()->find($document);
+        $abilities = $drive->nodes()->abilities($nodeSnap)->flags;
+        if (($abilities[Ability::View->value] ?? false) !== true) {
+            throw PermissionDeniedException::forAbility(Ability::View->value);
+        }
+        $docMeta = $this->lookup->documentForNode($nodeSnap->id);
+
+        return $this->releases->listForDocument($docMeta['id'], $includeRevoked, $includeExpired);
+    }
+
+    public function find(NodeSnapshot|string|int $document, string $releaseId): DocumentReleaseData
+    {
+        $drive = $this->drive();
+        $nodeSnap = $drive->nodes()->find($document);
+        $abilities = $drive->nodes()->abilities($nodeSnap)->flags;
+        if (($abilities[Ability::View->value] ?? false) !== true) {
+            throw PermissionDeniedException::forAbility(Ability::View->value);
+        }
+        $docMeta = $this->lookup->documentForNode($nodeSnap->id);
+
+        return $this->releases->findForDocument($docMeta['id'], $releaseId)
+            ?? throw ExchangeException::releaseNotFound($releaseId);
+    }
+
+    public function create(
+        NodeSnapshot|string|int $document,
+        DocumentRevisionSnapshot|string|int|null $revision = null,
+        CreateReleaseInput $input = new CreateReleaseInput,
+    ): DocumentReleaseData {
+        if ($input->expiresAt !== null && $input->expiresAt <= Carbon::now()->toImmutable()) {
+            throw ExchangeException::invalidCommand('expires_at must be in the future.', 'invalid_expires_at');
+        }
+        if (! in_array($input->format->value, $this->options->formats, true)) {
+            throw ExchangeException::formatDisabled($input->format->value);
+        }
+        if ($input->format === ExchangeFormat::Pdf && ! $this->container->bound(DocumentPdfExporter::class)) {
+            throw ExchangeException::formatDisabled($input->format->value);
+        }
+
+        $profileId = $input->profileId !== null && trim($input->profileId) !== ''
+            ? trim($input->profileId)
+            : $this->options->defaultProfile;
+        if (! in_array($profileId, $this->options->profiles, true)) {
+            throw ExchangeException::invalidCommand('Unsupported DOCX profile "'.$profileId.'".', 'invalid_profile');
+        }
+
+        $nodeId = self::nodeIdOf($document);
+        $revisionArg = self::revisionIdOf($revision);
+
+        $idempotency = new IdempotentWrite(
+            codec: new DocumentReleaseReceiptCodec($nodeId),
+            authorizer: new ExchangeJobReplayAuthorizer($this->context, $this->vaulter, $nodeId, Ability::Download),
+            fingerprint: [
+                'node' => $nodeId,
+                'revision' => $revisionArg,
+                'format' => $input->format->value,
+                'profile_id' => $profileId,
+                'title' => $input->title,
+                'approval_id' => $input->approvalId,
+                'expires_at' => $input->expiresAt?->format(\DateTimeImmutable::ATOM),
+                'options' => $input->options,
+            ],
+        );
+
+        /** @var DocumentReleaseData $release */
+        $release = $this->runner->write(
+            new OperationSpec('exchange.releases.create', new ModuleId('exchange')),
+            $this->context->operation,
+            function () use ($document, $revisionArg, $input, $profileId): DocumentReleaseData {
+                $drive = $this->activeDrive();
+                $driveSnap = $drive->snapshot();
+                $nodeSnap = $drive->nodes()->find($document);
+                if ($nodeSnap->trashedAt !== null) {
+                    throw ExchangeException::sourceUnavailable('document_trashed');
+                }
+
+                $abilities = $drive->nodes()->abilities($nodeSnap)->flags;
+                if (($abilities[Ability::Download->value] ?? false) !== true) {
+                    throw PermissionDeniedException::forAbility(Ability::Download->value);
+                }
+                if ($revisionArg === null && ($abilities[Ability::Edit->value] ?? false) !== true) {
+                    throw PermissionDeniedException::forAbility(Ability::Edit->value);
+                }
+                $this->assertExportAllowed($nodeSnap->id, $input->format->value);
+
+                $docMeta = $this->lookup->documentForNode($nodeSnap->id);
+                $docs = $this->documents->in($drive);
+
+                if ($revisionArg === null) {
+                    $revSnap = $docs->snapshot($nodeSnap, $input->title ?? 'Release snapshot', keepForever: false);
+                    $targetRevisionId = $revSnap->id;
+                } else {
+                    $targetRevisionId = $revisionArg;
+                }
+
+                $targetSnap = $docs->content($nodeSnap, $targetRevisionId);
+                $revisionMeta = $targetSnap->revision;
+                if ($revisionMeta === null) {
+                    throw ExchangeException::sourceUnavailable('revision_not_found');
+                }
+                if ($targetSnap->type !== 'vaulter/rich-text') {
+                    throw ExchangeException::unsupportedDocument('unsupported_document_type');
+                }
+
+                $docArray = $targetSnap->content->toArray();
+                $resolvedSources = $this->sourceResolver->resolveForDocument($this->context, $docArray, $nodeSnap->id);
+                foreach ($resolvedSources as $src) {
+                    if (! $this->sourceAccess->allowsSource(
+                        $this->context,
+                        $src->sourceKind,
+                        $src->sourceNodeId,
+                        $src->sourceRevisionId,
+                        $src->sourceSelector,
+                    )) {
+                        throw ExchangeException::sourceAccessDenied($src->sourceNodeId, 'embedded_source_access_denied');
+                    }
+                }
+
+                $sourceReplacements = [];
+                foreach ($resolvedSources as $src) {
+                    $sourceReplacements[$src->sourceKey] = [
+                        'displayText' => $src->displayText,
+                        'sourceNodeId' => $src->sourceNodeId,
+                        'sourceRevisionId' => $src->sourceRevisionId,
+                        'valueSha256' => $src->valueSha256,
+                    ];
+                }
+
+                $sourceMarker = [
+                    'nodeId' => $nodeSnap->id,
+                    'documentId' => $targetSnap->documentId,
+                    'revisionId' => $revisionMeta->id,
+                    'generation' => $revisionMeta->epoch,
+                    'position' => $revisionMeta->stateVersion,
+                    'schemaVersion' => $targetSnap->schemaVersion,
+                    'contentHash' => $targetSnap->content->contentHash(),
+                    'projection' => is_string($input->options['projection'] ?? null) ? $input->options['projection'] : 'original',
+                ];
+
+                $sections = isset($input->options['sections'])
+                    ? self::listOfStringMaps($input->options['sections'])
+                    : $this->reviewState->loadSections($docMeta['id'], $revisionMeta->epoch);
+                $discussions = isset($input->options['discussions'])
+                    ? self::listOfStringMaps($input->options['discussions'])
+                    : $this->reviewState->loadDiscussions($drive, $nodeSnap->id, $docMeta['id'], $revisionMeta->epoch);
+
+                $runtimeOptions = $input->options;
+                if ($sourceReplacements !== []) {
+                    $runtimeOptions['resolved_sources'] = $sourceReplacements;
+                }
+                if ($input->title !== null && ! isset($runtimeOptions['title'])) {
+                    $runtimeOptions['title'] = $input->title;
+                }
+
+                $exportResult = $this->runtime->exportDocx(
+                    document: $docArray,
+                    profileId: $profileId,
+                    sourceMarker: $sourceMarker,
+                    discussions: $discussions,
+                    options: $runtimeOptions,
+                    sections: $sections,
+                );
+
+                if ($exportResult->blocked || $exportResult->docxBytes === null) {
+                    throw ExchangeException::profileBlocked('release_export_blocked');
+                }
+
+                $artifactBytes = $exportResult->docxBytes;
+                $artifactSha256 = $exportResult->docxSha256 ?? hash('sha256', $artifactBytes);
+                if ($input->format === ExchangeFormat::Pdf) {
+                    $pdf = $this->container->make(DocumentPdfExporter::class)->export(new PdfExportRequest(
+                        sourceBytes: $artifactBytes,
+                        sourceFormat: ExchangeFormat::Docx->value,
+                        sourceSha256: $artifactSha256,
+                        options: $runtimeOptions,
+                    ));
+                    $artifactBytes = $pdf->bytes;
+                    $artifactSha256 = $pdf->sha256;
+                }
+
+                $manifestSha256 = CanonicalJson::sha256Hex([
+                    'document_id' => $targetSnap->documentId,
+                    'revision_id' => $revisionMeta->id,
+                    'content_hash' => $targetSnap->content->contentHash(),
+                    'format' => $input->format->value,
+                    'profile_id' => $profileId,
+                    'sources' => array_map(
+                        static fn (ResolvedEmbeddedSource $s): array => [
+                            'kind' => $s->sourceKind,
+                            'node' => $s->sourceNodeId,
+                            'revision' => $s->sourceRevisionId,
+                            'sha256' => $s->valueSha256,
+                        ],
+                        $resolvedSources,
+                    ),
+                ]);
+
+                $blobScope = BlobScope::forUpload('tenant', $driveSnap->tenantId, $driveSnap->id);
+                $artifactBlob = ExchangeBlobWriter::commitBytes(
+                    $this->blobs,
+                    $blobScope,
+                    $artifactBytes,
+                    'exchange.release.commit_blob',
+                );
+
+                return $this->releases->create(
+                    tenantId: $docMeta['tenant_id'],
+                    documentId: $docMeta['id'],
+                    revisionId: $revisionMeta->id,
+                    holdId: null,
+                    approvalId: $input->approvalId,
+                    title: $input->title,
+                    format: $input->format,
+                    profileId: $profileId,
+                    artifactBlobId: $artifactBlob->id,
+                    artifactSha256: $artifactSha256,
+                    artifactBytes: strlen($artifactBytes),
+                    sourceGeneration: $revisionMeta->epoch,
+                    sourcePosition: $revisionMeta->stateVersion,
+                    sourceManifestSha256: $manifestSha256,
+                    createdBySubject: ExchangeLookup::effectiveSubject($this->context),
+                    expiresAt: $input->expiresAt,
+                    sources: $resolvedSources,
+                );
+            },
+            $idempotency,
+        );
+
+        return $release;
+    }
+
+    public function download(NodeSnapshot|string|int $document, string $releaseId): ExchangeDownloadData
+    {
+        $drive = $this->drive();
+        $nodeSnap = $drive->nodes()->find($document);
+        if ($nodeSnap->trashedAt !== null) {
+            throw ExchangeException::sourceUnavailable('document_trashed');
+        }
+        $abilities = $drive->nodes()->abilities($nodeSnap)->flags;
+        if (($abilities[Ability::View->value] ?? false) !== true || ($abilities[Ability::Download->value] ?? false) !== true) {
+            throw PermissionDeniedException::forAbility(Ability::Download->value);
+        }
+
+        $docMeta = $this->lookup->documentForNode($nodeSnap->id);
+        $release = $this->releases->findForDocument($docMeta['id'], $releaseId)
+            ?? throw ExchangeException::releaseNotFound($releaseId);
+
+        if ($release->revokedAt !== null) {
+            throw ExchangeException::releaseRevoked($releaseId);
+        }
+        if ($release->expiresAt !== null && $release->expiresAt <= Carbon::now()->toImmutable()) {
+            throw ExchangeException::releaseNotFound($releaseId);
+        }
+
+        $this->assertExportAllowed($nodeSnap->id, $release->format->value);
+
+        foreach ($release->sources as $source) {
+            if (! $this->sourceAccess->allowsSource(
+                $this->context,
+                $source->sourceKind,
+                $source->sourceNodeId,
+                $source->sourceRevisionId,
+                $source->sourceSelector,
+            )) {
+                throw ExchangeException::sourceAccessDenied($source->sourceNodeId, 'release_source_access_denied');
+            }
+        }
+
+        $stream = $this->blobs->read($release->artifactBlobId);
+        if (! is_resource($stream)) {
+            throw ExchangeException::sourceUnavailable('release_blob_missing');
+        }
+
+        $baseName = pathinfo($release->title ?? $nodeSnap->name, PATHINFO_FILENAME);
+        $cleaned = preg_replace('/[^A-Za-z0-9._-]+/', '-', $baseName);
+        $safeBase = is_string($cleaned) && $cleaned !== '' ? $cleaned : 'release';
+        $mimeType = $release->format === ExchangeFormat::Pdf ? 'application/pdf' : self::DOCX_MIME;
+
+        return new ExchangeDownloadData(
+            stream: $stream,
+            filename: $safeBase.'.'.$release->format->value,
+            mimeType: $mimeType,
+            sha256: $release->artifactSha256,
+        );
+    }
+
+    public function revoke(
+        NodeSnapshot|string|int $document,
+        string $releaseId,
+        ?string $reason = null,
+    ): DocumentReleaseData {
+        $nodeId = self::nodeIdOf($document);
+        $idempotency = new IdempotentWrite(
+            codec: new DocumentReleaseReceiptCodec($nodeId),
+            authorizer: new ExchangeJobReplayAuthorizer($this->context, $this->vaulter, $nodeId, Ability::Edit),
+            fingerprint: [
+                'node' => $nodeId,
+                'release_id' => $releaseId,
+                'reason' => $reason,
+            ],
+        );
+
+        /** @var DocumentReleaseData $revoked */
+        $revoked = $this->runner->write(
+            new OperationSpec('exchange.releases.revoke', new ModuleId('exchange')),
+            $this->context->operation,
+            function () use ($document, $releaseId, $reason): DocumentReleaseData {
+                $drive = $this->activeDrive();
+                $nodeSnap = $drive->nodes()->find($document);
+                $abilities = $drive->nodes()->abilities($nodeSnap)->flags;
+                if (($abilities[Ability::Edit->value] ?? false) !== true) {
+                    throw PermissionDeniedException::forAbility(Ability::Edit->value);
+                }
+                $this->assertWriteAllowed($nodeSnap->id, 'exchange.releases.revoke');
+                $docMeta = $this->lookup->documentForNode($nodeSnap->id);
+
+                return $this->releases->revoke(
+                    documentId: $docMeta['id'],
+                    releaseId: $releaseId,
+                    revokedBySubject: ExchangeLookup::effectiveSubject($this->context),
+                    reason: $reason,
+                );
+            },
+            $idempotency,
+        );
+
+        return $revoked;
+    }
+
+    private function drive(): DriveHandle
+    {
+        return ExchangeDriveHandle::fromContext($this->vaulter, $this->context);
+    }
+
+    private function activeDrive(): DriveHandle
+    {
+        $drive = $this->drive();
+        if ($drive->snapshot()->status !== DriveStatus::Active) {
+            throw DriveArchivedException::forDrive($drive->snapshot()->id);
+        }
+
+        return $drive;
+    }
+
+    private function assertWriteAllowed(string $nodeId, string $operation): void
+    {
+        $policy = $this->protectionPolicy();
+        if ($policy !== null && ! $policy->allowsWrite($this->context, $nodeId, $operation)) {
+            throw PermissionDeniedException::forAction($operation);
+        }
+    }
+
+    private function assertExportAllowed(string $nodeId, string $format): void
+    {
+        $policy = $this->protectionPolicy();
+        if ($policy !== null && ! $policy->allowsExport($this->context, $nodeId, $format)) {
+            throw PermissionDeniedException::forAction('exchange.export');
+        }
+    }
+
+    private function protectionPolicy(): ?ContentProtectionPolicy
+    {
+        if (! interface_exists(ContentProtectionPolicy::class) || ! $this->container->bound(ContentProtectionPolicy::class)) {
+            return null;
+        }
+
+        return $this->container->make(ContentProtectionPolicy::class);
+    }
+
+    private static function nodeIdOf(NodeSnapshot|string|int $node): string
+    {
+        return $node instanceof NodeSnapshot ? $node->id : (string) $node;
+    }
+
+    private static function revisionIdOf(DocumentRevisionSnapshot|string|int|null $revision): ?string
+    {
+        if ($revision === null) {
+            return null;
+        }
+
+        return $revision instanceof DocumentRevisionSnapshot ? $revision->id : (string) $revision;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function listOfStringMaps(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+        $out = [];
+        foreach ($raw as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            $row = [];
+            foreach ($item as $k => $v) {
+                $row[(string) $k] = $v;
+            }
+            $out[] = $row;
+        }
+
+        return $out;
+    }
+}

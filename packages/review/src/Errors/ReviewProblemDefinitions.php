@@ -45,6 +45,9 @@ final class ReviewProblemDefinitions implements ProblemDefinitionProvider
             ReviewErrorCode::InvalidCommentState => ['Invalid comment state', []],
             ReviewErrorCode::SuggestionConflict => ['Suggestion conflict', ['reason']],
             ReviewErrorCode::UnsupportedSuggestion => ['Unsupported suggestion structure', ['reason']],
+            ReviewErrorCode::HoldNotFound => ['Revision hold not found', []],
+            ReviewErrorCode::ApprovalNotFound => ['Revision approval not found', []],
+            ReviewErrorCode::ApprovalConflict => ['Revision approval conflict', ['reason']],
         };
     }
 }

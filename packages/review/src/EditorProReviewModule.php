@@ -24,14 +24,18 @@ use Vaulter\Documents\Contracts\SnapshotWriteHook;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorReconciler;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
+use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\Errors\ReviewProblemDefinitions;
 use Vaulter\EditorPro\Review\Http\Problems\ReviewProblemCodes;
 use Vaulter\EditorPro\Review\Http\Support\ReviewRouteLabels;
 use Vaulter\EditorPro\Review\Operations\AnchoredCommentOperations;
 use Vaulter\EditorPro\Review\Operations\ReviewOperationPolicies;
+use Vaulter\EditorPro\Review\Operations\RevisionApprovalOperations;
+use Vaulter\EditorPro\Review\Operations\RevisionHoldOperations;
 use Vaulter\EditorPro\Review\Operations\RevisionPinOperations;
 use Vaulter\EditorPro\Review\Operations\SuggestionOperations;
 use Vaulter\EditorPro\Review\Providers\ReviewBindings;
+use Vaulter\EditorPro\Review\Repositories\RevisionHoldRepository;
 use Vaulter\EditorPro\Review\Repositories\RevisionPinRepository;
 use Vaulter\EditorPro\Review\Schema\ReviewSchema;
 use Vaulter\EditorPro\Review\Schema\ReviewSchemaSets;
@@ -96,7 +100,16 @@ final class EditorProReviewModule implements ExtensionPlugin, WithConfiguration,
     #[Override]
     public function tableNouns(): array
     {
-        return ['document_revision_pins', 'document_comment_anchors', 'document_suggestions', 'document_comment_states'];
+        return [
+            'document_revision_pins',
+            'document_revision_holds',
+            'document_revision_approvals',
+            'document_revision_approval_sources',
+            'document_comment_anchors',
+            'document_suggestions',
+            'document_comment_states',
+            'review_proposal_mirrors',
+        ];
     }
 
     #[Override]
@@ -133,11 +146,14 @@ final class EditorProReviewModule implements ExtensionPlugin, WithConfiguration,
         return [
             ['slot' => RouteLabelSource::class, 'id' => 'review.routes', 'implementation' => ReviewRouteLabels::class],
             ['slot' => DriveExtension::class, 'id' => 'review.pins', 'implementation' => RevisionPinOperations::class, 'key' => RevisionPinOperations::class],
+            ['slot' => DriveExtension::class, 'id' => 'review.holds', 'implementation' => RevisionHoldOperations::class, 'key' => RevisionHoldOperations::class],
+            ['slot' => DriveExtension::class, 'id' => 'review.approvals', 'implementation' => RevisionApprovalOperations::class, 'key' => RevisionApprovalOperations::class],
             ['slot' => DriveExtension::class, 'id' => 'review.comments', 'implementation' => AnchoredCommentOperations::class, 'key' => AnchoredCommentOperations::class],
             ['slot' => DriveExtension::class, 'id' => 'review.suggestions', 'implementation' => SuggestionOperations::class, 'key' => SuggestionOperations::class],
             ['slot' => EventSink::class, 'id' => RestoreAnchorTransitionSink::ID, 'implementation' => RestoreAnchorTransitionSink::class],
             ['slot' => SnapshotWriteHook::class, 'id' => 'review.snapshot-anchors', 'implementation' => SnapshotAnchorReconciler::class, 'key' => 'review'],
-            ['slot' => RevisionPruneProtection::class, 'id' => 'review.revision-pins', 'implementation' => RevisionPinRepository::class, 'key' => 'review'],
+            ['slot' => RevisionPruneProtection::class, 'id' => 'review.revision-pins', 'implementation' => RevisionPinRepository::class, 'key' => 'review.revision-pins'],
+            ['slot' => RevisionPruneProtection::class, 'id' => 'review.revision-holds', 'implementation' => RevisionHoldRepository::class, 'key' => 'review.revision-holds'],
         ];
     }
 
@@ -153,6 +169,7 @@ final class EditorProReviewModule implements ExtensionPlugin, WithConfiguration,
             routes: [$root.'/routes/review.php'],
             translations: ['vaulter-editor-pro-review' => $root.'/resources/lang'],
             bindings: [ReviewBindings::class],
+            events: [ReviewEventType::class],
             problems: [ReviewProblemCodes::class],
             operations: [ReviewOperationPolicies::class],
         );

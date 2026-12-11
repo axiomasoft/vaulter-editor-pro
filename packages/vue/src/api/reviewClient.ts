@@ -1,22 +1,30 @@
 import { inject, provide, type InjectionKey } from 'vue'
 import type {
+  AcquireHoldPayload,
   AnchoredComment,
   ApplyExchangeImportPayload,
   ApplyExchangeReceipt,
+  BindApprovalPayload,
   BulkDecideSuggestionsPayload,
   CommentAnchorInput,
   CommentFilterStatus,
+  CreateReleasePayload,
   CursorPage,
   DecideGroupSuggestionsPayload,
   DecideSuggestionPayload,
+  DocumentRelease,
   DocumentRevisionSummary,
   DocumentSuggestion,
   ExchangeJob,
   PinReason,
+  RecordApprovalOutcomePayload,
   RegisterExchangeJobPayload,
+  RevisionApproval,
   RevisionCompare,
+  RevisionHold,
   RevisionPin,
   RevisionPreview,
+  RevokeReleasePayload,
   SaveSuggestionPayload,
   SuggestionCapabilities,
 } from '../types/review'
@@ -58,10 +66,20 @@ export interface ReviewClient {
   pins: {
     page?(nodeId: string, query?: { per_page?: number; cursor?: string | null; include_expired?: boolean }): Promise<CursorPage<RevisionPin>>
     list(nodeId: string, includeExpired?: boolean): Promise<RevisionPin[]>
-    pin(nodeId: string, revisionId: string, input?: { pin_reason?: PinReason; expires_at?: string | null }): Promise<RevisionPin>
-    unpin(nodeId: string, revisionId: string, releaseRetention?: boolean): Promise<void>
+    pin(nodeId: string, revisionId: string, input?: { pin_reason?: PinReason; expires_at?: string | null }, idempotencyKey?: string): Promise<RevisionPin>
+    unpin(nodeId: string, revisionId: string, releaseRetention?: boolean, idempotencyKey?: string): Promise<void>
     preview(nodeId: string, revisionId: string): Promise<RevisionPreview>
     compare(nodeId: string, fromRevisionId: string, toRevisionId?: string | null): Promise<RevisionCompare>
+  }
+  holds?: {
+    list(nodeId: string, query?: { include_released?: boolean; include_expired?: boolean }): Promise<RevisionHold[]>
+    acquire(nodeId: string, revisionId: string, input: AcquireHoldPayload, idempotencyKey?: string): Promise<RevisionHold>
+    release(nodeId: string, holdId: string, releaseRetention?: boolean, idempotencyKey?: string): Promise<void>
+  }
+  approvals?: {
+    list(nodeId: string): Promise<RevisionApproval[]>
+    bind(nodeId: string, revisionId: string, input: BindApprovalPayload, idempotencyKey?: string): Promise<RevisionApproval>
+    recordOutcome(nodeId: string, approvalId: string, input: RecordApprovalOutcomePayload, idempotencyKey?: string): Promise<RevisionApproval>
   }
   comments: {
     list(nodeId: string, query?: { status?: CommentFilterStatus; cursor?: string | null; per_page?: number }): Promise<CursorPage<AnchoredComment>>
@@ -83,10 +101,18 @@ export interface ReviewClient {
     fileUrl(nodeId: string, jobId: string): string
     download(nodeId: string, jobId: string): Promise<Blob>
     apply(nodeId: string, jobId: string, input: ApplyExchangeImportPayload, idempotencyKey?: string): Promise<ApplyExchangeReceipt>
+    releases?: {
+      list(nodeId: string, query?: { include_revoked?: boolean; include_expired?: boolean }): Promise<DocumentRelease[]>
+      create(nodeId: string, input?: CreateReleasePayload, idempotencyKey?: string): Promise<DocumentRelease>
+      show(nodeId: string, releaseId: string): Promise<DocumentRelease>
+      fileUrl(nodeId: string, releaseId: string): string
+      download(nodeId: string, releaseId: string): Promise<Blob>
+      revoke(nodeId: string, releaseId: string, input?: RevokeReleasePayload, idempotencyKey?: string): Promise<DocumentRelease>
+    }
   }
   suggestions?: {
     page?(nodeId: string, query?: { per_page?: number; cursor?: string | null; proposal_id?: string | null; include_stale_generations?: boolean; open_only?: boolean }): Promise<CursorPage<DocumentSuggestion>>
-    capabilities(nodeId?: string): Promise<SuggestionCapabilities>
+    capabilities(nodeId: string): Promise<SuggestionCapabilities>
     list(nodeId: string, query?: { proposal_id?: string | null; include_stale_generations?: boolean }): Promise<DocumentSuggestion[]>
     save(nodeId: string, input: SaveSuggestionPayload, idempotencyKey?: string): Promise<DocumentSuggestion>
     accept(nodeId: string, suggestionId: string, payload: DecideSuggestionPayload, idempotencyKey?: string): Promise<DocumentSuggestion>
@@ -179,19 +205,54 @@ export function createReviewClient(options: ReviewClientOptions = {}) {
         (await request<{ data: RevisionPin[] }>('GET', `/review/documents/${nodeId}/pins`, {
           query: includeExpired ? { include_expired: true } : undefined,
         })).data,
-      pin: async (nodeId, revisionId, input) =>
+      pin: async (nodeId, revisionId, input, idempotencyKey) =>
         (await request<{ data: RevisionPin }>('POST', `/review/documents/${nodeId}/revisions/${revisionId}/pin`, {
           json: input ?? {},
+          idempotencyKey,
         })).data,
-      unpin: (nodeId, revisionId, releaseRetention) =>
+      unpin: (nodeId, revisionId, releaseRetention, idempotencyKey) =>
         request<void>('DELETE', `/review/documents/${nodeId}/revisions/${revisionId}/pin`, {
           query: releaseRetention ? { release_retention: true } : undefined,
+          idempotencyKey,
         }),
       preview: async (nodeId, revisionId) =>
         (await request<{ data: RevisionPreview }>('GET', `/review/documents/${nodeId}/revisions/${revisionId}/preview`)).data,
       compare: async (nodeId, fromRevisionId, toRevisionId) =>
         (await request<{ data: RevisionCompare }>('GET', `/review/documents/${nodeId}/compare`, {
           query: { from: fromRevisionId, ...(toRevisionId ? { to: toRevisionId } : {}) },
+        })).data,
+    },
+    holds: {
+      list: async (nodeId, query) =>
+        (await request<{ data: RevisionHold[] }>('GET', `/review/documents/${nodeId}/holds`, {
+          query: {
+            ...(query?.include_released ? { include_released: true } : {}),
+            ...(query?.include_expired ? { include_expired: true } : {}),
+          },
+        })).data,
+      acquire: async (nodeId, revisionId, input, idempotencyKey) =>
+        (await request<{ data: RevisionHold }>('POST', `/review/documents/${nodeId}/revisions/${revisionId}/holds`, {
+          json: input,
+          idempotencyKey,
+        })).data,
+      release: (nodeId, holdId, releaseRetention, idempotencyKey) =>
+        request<void>('DELETE', `/review/documents/${nodeId}/holds/${holdId}`, {
+          query: releaseRetention ? { release_retention: true } : undefined,
+          idempotencyKey,
+        }),
+    },
+    approvals: {
+      list: async (nodeId) =>
+        (await request<{ data: RevisionApproval[] }>('GET', `/review/documents/${nodeId}/approvals`)).data,
+      bind: async (nodeId, revisionId, input, idempotencyKey) =>
+        (await request<{ data: RevisionApproval }>('POST', `/review/documents/${nodeId}/revisions/${revisionId}/approvals`, {
+          json: input,
+          idempotencyKey,
+        })).data,
+      recordOutcome: async (nodeId, approvalId, input, idempotencyKey) =>
+        (await request<{ data: RevisionApproval }>('POST', `/review/documents/${nodeId}/approvals/${approvalId}/outcome`, {
+          json: input,
+          idempotencyKey,
         })).data,
     },
     comments: {
@@ -283,6 +344,43 @@ export function createReviewClient(options: ReviewClientOptions = {}) {
             idempotencyKey,
           })
         ).data,
+      releases: {
+        list: async (nodeId, query) =>
+          (await request<{ data: DocumentRelease[] }>('GET', `/documents/${nodeId}/releases`, {
+            query: {
+              ...(query?.include_revoked !== undefined ? { include_revoked: query.include_revoked } : {}),
+              ...(query?.include_expired !== undefined ? { include_expired: query.include_expired } : {}),
+            },
+          })).data,
+        create: async (nodeId, input, idempotencyKey) =>
+          (await request<{ data: DocumentRelease }>('POST', `/documents/${nodeId}/releases`, {
+            json: input ?? {},
+            idempotencyKey,
+          })).data,
+        show: async (nodeId, releaseId) =>
+          (await request<{ data: DocumentRelease }>('GET', `/documents/${nodeId}/releases/${releaseId}`)).data,
+        fileUrl: (nodeId, releaseId) => `${baseUrl}/documents/${nodeId}/releases/${releaseId}/file`,
+        download: async (nodeId, releaseId) => {
+          const provided = typeof options.headers === 'function' ? options.headers() : options.headers ?? {}
+          const res = await fetchImpl(`${baseUrl}/documents/${nodeId}/releases/${releaseId}/file`, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: {
+              ...provided,
+              ...(options.csrfToken ? { 'X-CSRF-TOKEN': options.csrfToken } : {}),
+            },
+          })
+          if (!res.ok) {
+            await throwProblemError(res)
+          }
+          return res.blob()
+        },
+        revoke: async (nodeId, releaseId, input, idempotencyKey) =>
+          (await request<{ data: DocumentRelease }>('POST', `/documents/${nodeId}/releases/${releaseId}/revoke`, {
+            json: input ?? {},
+            idempotencyKey,
+          })).data,
+      },
     },
     suggestions: {
       page: (nodeId, query = {}) => request<CursorPage<DocumentSuggestion>>('GET', `/review/documents/${nodeId}/suggestions`, { query: { ...query, per_page: query.per_page ?? 50 } }),
@@ -290,7 +388,7 @@ export function createReviewClient(options: ReviewClientOptions = {}) {
         (
           await request<{ data: SuggestionCapabilities }>(
             'GET',
-            nodeId ? `/review/documents/${nodeId}/suggestions/capabilities` : '/review/suggestions/capabilities',
+            `/review/documents/${nodeId}/suggestions/capabilities`,
           )
         ).data,
       list: async (nodeId, query) =>

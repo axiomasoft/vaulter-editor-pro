@@ -14,13 +14,18 @@ use Vaulter\EditorPro\Review\Anchors\SelectorValidator;
 use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorResolver;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
 use Vaulter\EditorPro\Review\Contracts\ProposalMirrorPort;
+use Vaulter\EditorPro\Review\Contracts\RevisionApprovalPort;
 use Vaulter\EditorPro\Review\Http\Support\ReviewPreconditions;
 use Vaulter\EditorPro\Review\Operations\AnchoredCommentOperations;
 use Vaulter\EditorPro\Review\Operations\ProjectOfficeProposal;
+use Vaulter\EditorPro\Review\Operations\RevisionApprovalOperations;
+use Vaulter\EditorPro\Review\Operations\RevisionHoldOperations;
 use Vaulter\EditorPro\Review\Operations\RevisionPinOperations;
 use Vaulter\EditorPro\Review\Operations\SuggestionOperations;
 use Vaulter\EditorPro\Review\Repositories\CommentAnchorRepository;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
+use Vaulter\EditorPro\Review\Repositories\RevisionApprovalRepository;
+use Vaulter\EditorPro\Review\Repositories\RevisionHoldRepository;
 use Vaulter\EditorPro\Review\Repositories\RevisionPinRepository;
 use Vaulter\EditorPro\Review\Repositories\SuggestionRepository;
 use Vaulter\EditorPro\Review\ReviewManager;
@@ -28,6 +33,7 @@ use Vaulter\EditorPro\Review\Suggestions\ReviewCapabilities;
 use Vaulter\EditorPro\Review\Suggestions\SnapshotStructuralEdit;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionJournalBridge;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionOverlapDetector;
+use Vaulter\EditorPro\Review\Support\ReviewEventEmitter;
 use Vaulter\Modules\ModuleBindings;
 
 /** Container bindings and configuration validator for `vaulter.review`. */
@@ -71,10 +77,14 @@ final class ReviewBindings implements ModuleBindings
         $app->scoped(SelectorValidator::class);
         $app->scoped(SnapshotAnchorResolver::class);
         $app->scoped(ReviewLookup::class);
+        $app->scoped(ReviewEventEmitter::class);
         $app->scoped(RevisionPinRepository::class);
+        $app->scoped(RevisionHoldRepository::class);
+        $app->scoped(RevisionApprovalRepository::class);
         $app->scoped(CommentAnchorRepository::class);
         $app->scoped(SuggestionRepository::class);
         $app->scoped(ProposalMirrorPort::class, ProjectOfficeProposal::class);
+        $app->scoped(RevisionApprovalPort::class, RevisionApprovalOperations::class);
         $app->scoped(ReviewCapabilities::class);
         $app->scoped(SnapshotStructuralEdit::class);
         $app->scoped(SuggestionOverlapDetector::class);
@@ -84,6 +94,8 @@ final class ReviewBindings implements ModuleBindings
         $app->alias(ReviewManager::class, 'vaulter.review');
 
         $app->bind(RevisionPinOperations::class);
+        $app->bind(RevisionHoldOperations::class);
+        $app->bind(RevisionApprovalOperations::class);
         $app->bind(AnchoredCommentOperations::class);
         $app->bind(SuggestionOperations::class);
     }

@@ -1,0 +1,294 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Vaulter\EditorPro\Review\Repositories;
+
+use Carbon\CarbonImmutable;
+use DateTimeImmutable;
+use DateTimeInterface;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Str;
+use Packman\Attributes\Internal;
+use stdClass;
+use Vaulter\Database\VaulterDatabase;
+use Vaulter\Documents\Contracts\RevisionPruneProtection;
+use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
+use Vaulter\EditorPro\Review\Data\RevisionHoldData;
+use Vaulter\EditorPro\Review\Enums\HoldReason;
+use Vaulter\Support\Identity;
+
+/**
+ * Persistence repository for multi-owner retention holds (`v_document_revision_holds`).
+ */
+#[Internal]
+final readonly class RevisionHoldRepository implements RevisionPruneProtection
+{
+    public function __construct(
+        private VaulterDatabase $database,
+        private ReviewLookup $lookup,
+        private ReviewOptions $options,
+    ) {}
+
+    /** @return list<string> */
+    public function protectedRevisionIds(string $documentId): array
+    {
+        if (! $this->options->enforceRetention || ! $this->lookup->fitsKey($documentId)) {
+            return [];
+        }
+
+        $now = $this->lookup->dbNow();
+
+        return array_values(array_map(
+            Identity::stringify(...),
+            $this->lookup->connection()
+                ->table($this->lookup->table('document_revision_holds'))
+                ->where('document_id', $documentId)
+                ->whereNull('released_at')
+                ->where(static fn (Builder $q): Builder => $q->whereNull('expires_at')->orWhere('expires_at', '>', $now))
+                ->distinct()
+                ->pluck('revision_id')
+                ->all(),
+        ));
+    }
+
+    public function acquire(
+        int|string $documentId,
+        int|string $revisionId,
+        int|string $tenantId,
+        HoldReason $reason,
+        string $ownerType,
+        string $ownerRef,
+        int $sourceGeneration,
+        int $sourcePosition,
+        ?string $contentSha256,
+        string $heldBySubject,
+        ?DateTimeImmutable $expiresAt = null,
+    ): RevisionHoldData {
+        /** @var RevisionHoldData $hold */
+        $hold = $this->database->transaction(function () use (
+            $documentId,
+            $revisionId,
+            $tenantId,
+            $reason,
+            $ownerType,
+            $ownerRef,
+            $sourceGeneration,
+            $sourcePosition,
+            $contentSha256,
+            $heldBySubject,
+            $expiresAt,
+        ): RevisionHoldData {
+            $conn = $this->lookup->connection();
+            $table = $this->lookup->table('document_revision_holds');
+            $now = Carbon::now()->toImmutable();
+            $nowDb = $this->lookup->dbNow();
+            $expiresDb = $expiresAt !== null ? Carbon::instance($expiresAt)->utc()->toDateTimeString() : null;
+
+            $existing = $conn->table($table)
+                ->where('revision_id', $revisionId)
+                ->where('owner_type', $ownerType)
+                ->where('owner_ref', $ownerRef)
+                ->whereNull('released_at')
+                ->lockForUpdate()
+                ->first();
+
+            if ($existing instanceof stdClass && is_string($existing->id ?? null)) {
+                $conn->table($table)
+                    ->where('id', $existing->id)
+                    ->update([
+                        'hold_reason' => $reason->value,
+                        'source_generation' => $sourceGeneration,
+                        'source_position' => $sourcePosition,
+                        'content_sha256' => $contentSha256,
+                        'held_by_subject' => $heldBySubject,
+                        'held_at' => $nowDb,
+                        'expires_at' => $expiresDb,
+                    ]);
+                $updated = $conn->table($table)->where('id', $existing->id)->first();
+                if ($updated instanceof stdClass) {
+                    return $this->toData($updated);
+                }
+            }
+
+            $id = (string) Str::uuid7();
+            $conn->table($table)->insert([
+                'id' => $id,
+                'tenant_id' => $tenantId,
+                'document_id' => $documentId,
+                'revision_id' => $revisionId,
+                'hold_reason' => $reason->value,
+                'owner_type' => $ownerType,
+                'owner_ref' => $ownerRef,
+                'source_generation' => $sourceGeneration,
+                'source_position' => $sourcePosition,
+                'content_sha256' => $contentSha256,
+                'held_by_subject' => $heldBySubject,
+                'held_at' => $nowDb,
+                'expires_at' => $expiresDb,
+                'released_at' => null,
+                'released_by_subject' => null,
+            ]);
+
+            $inserted = $conn->table($table)->where('id', $id)->first();
+            if ($inserted instanceof stdClass) {
+                return $this->toData($inserted);
+            }
+
+            return new RevisionHoldData(
+                id: $id,
+                documentId: Identity::stringify($documentId),
+                revisionId: Identity::stringify($revisionId),
+                holdReason: $reason,
+                ownerType: $ownerType,
+                ownerRef: $ownerRef,
+                sourceGeneration: $sourceGeneration,
+                sourcePosition: $sourcePosition,
+                contentSha256: $contentSha256,
+                heldBySubject: $heldBySubject,
+                heldAt: $now->toDateTimeImmutable(),
+                expiresAt: $expiresAt,
+            );
+        });
+
+        return $hold;
+    }
+
+    public function findActive(string $holdId, int|string $documentId): ?RevisionHoldData
+    {
+        if (! $this->lookup->fitsKey($documentId)) {
+            return null;
+        }
+        $row = $this->lookup->connection()
+            ->table($this->lookup->table('document_revision_holds'))
+            ->where('id', $holdId)
+            ->where('document_id', $documentId)
+            ->whereNull('released_at')
+            ->first();
+
+        return $row instanceof stdClass ? $this->toData($row) : null;
+    }
+
+    public function release(string $holdId, int|string $documentId, string $releasedBySubject): ?RevisionHoldData
+    {
+        if (! $this->lookup->fitsKey($documentId)) {
+            return null;
+        }
+
+        /** @var ?RevisionHoldData $result */
+        $result = $this->database->transaction(function () use ($holdId, $documentId, $releasedBySubject): ?RevisionHoldData {
+            $conn = $this->lookup->connection();
+            $table = $this->lookup->table('document_revision_holds');
+            $row = $conn->table($table)
+                ->where('id', $holdId)
+                ->where('document_id', $documentId)
+                ->whereNull('released_at')
+                ->lockForUpdate()
+                ->first();
+
+            if (! $row instanceof stdClass) {
+                return null;
+            }
+
+            $nowDb = $this->lookup->dbNow();
+            $conn->table($table)
+                ->where('id', $holdId)
+                ->update([
+                    'released_at' => $nowDb,
+                    'released_by_subject' => $releasedBySubject,
+                ]);
+
+            $updated = $conn->table($table)->where('id', $holdId)->first();
+
+            return $updated instanceof stdClass ? $this->toData($updated) : null;
+        });
+
+        return $result;
+    }
+
+    public function hasIndefiniteActiveRetention(int|string $revisionId, int|string $documentId): bool
+    {
+        if (! $this->lookup->fitsKey($revisionId) || ! $this->lookup->fitsKey($documentId)) {
+            return false;
+        }
+        $conn = $this->lookup->connection();
+
+        $activeHold = $conn->table($this->lookup->table('document_revision_holds'))
+            ->where('revision_id', $revisionId)
+            ->where('document_id', $documentId)
+            ->whereNull('released_at')
+            ->whereNull('expires_at')
+            ->exists();
+        if ($activeHold) {
+            return true;
+        }
+
+        return $conn->table($this->lookup->table('document_revision_pins'))
+            ->where('revision_id', $revisionId)
+            ->where('document_id', $documentId)
+            ->whereNull('expires_at')
+            ->exists();
+    }
+
+    /** @return list<RevisionHoldData> */
+    public function listForDocument(int|string $documentId, bool $includeReleased = false, bool $includeExpired = false): array
+    {
+        if (! $this->lookup->fitsKey($documentId)) {
+            return [];
+        }
+
+        $query = $this->lookup->connection()
+            ->table($this->lookup->table('document_revision_holds'))
+            ->where('document_id', $documentId);
+
+        if (! $includeReleased) {
+            $query->whereNull('released_at');
+        }
+        if (! $includeExpired) {
+            $now = $this->lookup->dbNow();
+            $query->where(static fn (Builder $q): Builder => $q->whereNull('expires_at')->orWhere('expires_at', '>', $now));
+        }
+
+        $rows = $query->orderByDesc('held_at')->get();
+
+        return array_values($rows->map(fn (stdClass $row): RevisionHoldData => $this->toData($row))->all());
+    }
+
+    private function toData(stdClass $row): RevisionHoldData
+    {
+        return new RevisionHoldData(
+            id: Identity::stringify($row->id ?? ''),
+            documentId: Identity::stringify($row->document_id ?? ''),
+            revisionId: Identity::stringify($row->revision_id ?? ''),
+            holdReason: HoldReason::from(self::str($row->hold_reason ?? null)),
+            ownerType: self::str($row->owner_type ?? null),
+            ownerRef: self::str($row->owner_ref ?? null),
+            sourceGeneration: is_numeric($row->source_generation ?? null) ? (int) $row->source_generation : 0,
+            sourcePosition: is_numeric($row->source_position ?? null) ? (int) $row->source_position : 0,
+            contentSha256: is_string($row->content_sha256 ?? null) ? $row->content_sha256 : null,
+            heldBySubject: self::str($row->held_by_subject ?? null),
+            heldAt: $this->toImmutable($row->held_at ?? null) ?? CarbonImmutable::now()->toDateTimeImmutable(),
+            expiresAt: $this->toImmutable($row->expires_at ?? null),
+            releasedAt: $this->toImmutable($row->released_at ?? null),
+            releasedBySubject: is_string($row->released_by_subject ?? null) ? $row->released_by_subject : null,
+        );
+    }
+
+    private static function str(mixed $value): string
+    {
+        return is_string($value) ? $value : '';
+    }
+
+    private function toImmutable(mixed $value): ?DateTimeImmutable
+    {
+        if ($value instanceof DateTimeInterface) {
+            return DateTimeImmutable::createFromInterface($value);
+        }
+        if (is_string($value) && $value !== '') {
+            return CarbonImmutable::parse($value)->toDateTimeImmutable();
+        }
+
+        return null;
+    }
+}

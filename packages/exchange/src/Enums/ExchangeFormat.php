@@ -10,4 +10,5 @@ use Packman\Attributes\Api;
 enum ExchangeFormat: string
 {
     case Docx = 'docx';
+    case Pdf = 'pdf';
 }
