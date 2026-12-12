@@ -109,17 +109,21 @@ final class E2eServiceProvider extends ServiceProvider
 
                 return ['head' => $snapshot?->headSeq, 'checkpoint' => $snapshot?->checkpointSeq];
             });
-            Route::post('/e2e/pilot-review/{node}/proposal', static function (string $node): array {
+            Route::post('/e2e/pilot-review/{node}/proposal', static function (Request $request, string $node): array {
                 $document = Document::query()->where('node_id', $node)->firstOrFail();
                 $storage = DriveTestHelpers::model($node)->storage()->firstOrFail();
                 $context = DriveContext::for($storage, Actor::user(AccessTestHelpers::user(3)), 'e2e-office-review');
-                $proposal = (string) Str::uuid7();
+                $declined = $request->boolean('declined');
+                $proposal = $declined ? (string) $request->input('proposal_id') : (string) Str::uuid7();
                 $now = new \DateTimeImmutable;
                 $result = app(ProposalMirrorPort::class)->project(new OfficeMirrorState(
                     (string) app(ReviewLookup::class)->tenantForDocument((string) $document->getKey()),
-                    'default', $node, (string) $document->getKey(), $proposal, 1, MirrorPhase::Prepared,
-                    'user/3', null, null, $now, $document->collab_epoch, $document->state_version,
+                    'default', $node, (string) $document->getKey(), $proposal, $declined ? 2 : 1,
+                    $declined ? MirrorPhase::Declined : MirrorPhase::Prepared,
+                    'user/3', $declined ? 'user/3' : null, $declined ? $now : null, $now,
+                    $document->collab_epoch, $document->state_version,
                     $document->schema_version, str_repeat('a', 64), null, new MirrorTextTarget('p42', 17, 19, '15', '30'),
+                    decisionId: $declined ? (string) Str::uuid7() : null,
                 ), $context);
 
                 return ['proposal_id' => $proposal, 'result' => $result->value];

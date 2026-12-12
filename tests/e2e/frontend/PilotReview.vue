@@ -159,6 +159,7 @@ async function refresh() {
     const position = allowed.draft_base
     capabilities.value = allowed
     generation.value = data.collab_epoch
+    await nextTick()
     content = data.content
     draftBase = allowed.write_mode === 'journal'
       ? position?.generation === data.collab_epoch && position.state_version === data.state_version && position.position > 0
@@ -232,12 +233,14 @@ onBeforeUnmount(() => {
       <EditorContent v-if="projection === 'review'" :editor="draft" data-testid="pilot-review-editor" />
       <EditorContent v-else :editor="preview" data-testid="pilot-review-preview" />
       <VaulterTrackedChangesPanel
+        :key="JSON.stringify([params.get('user'), nodeId, generation])"
         ref="panel"
+        :capabilities="capabilities ?? undefined"
         :node-id="nodeId"
         :generation="generation"
         :client-options="{ client: review }"
         :auto-load="false"
-        :proposal-url="workspaceLink"
+        :proposal-url="params.get('assistant') === 'off' ? undefined : workspaceLink"
         @projection-change="renderProjection"
         @accepted="refresh"
         @rejected="refresh"

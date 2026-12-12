@@ -15,6 +15,7 @@ final readonly class TextSuggestion
     /**
      * @param  array<string, mixed>  $targetSelector
      * @param  array<string, mixed>  $payload
+     * @param  array<string, int|string>  $officeEvidence
      */
     #[Internal]
     public function __construct(
@@ -48,6 +49,7 @@ final readonly class TextSuggestion
         public ?int $committedPosition = null,
         public bool $generationChanged = false,
         public ?string $officePhase = null,
+        public array $officeEvidence = [],
     ) {}
 
     public function isStructural(): bool

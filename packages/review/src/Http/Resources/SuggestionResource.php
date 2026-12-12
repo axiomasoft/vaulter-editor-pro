@@ -32,6 +32,8 @@ final class SuggestionResource extends JsonResource
             'group_id' => $s->groupId,
             'proposal_id' => $s->proposalId,
             ...($s->officePhase === null ? [] : ['office_phase' => $s->officePhase]),
+            ...($s->officePhase !== null && $s->proposalId !== null && $s->officeEvidence !== []
+                ? ['office_evidence' => $s->officeEvidence] : []),
             'document_id' => $s->documentId,
             'generation' => $s->generation,
             'base_position' => $s->basePosition,

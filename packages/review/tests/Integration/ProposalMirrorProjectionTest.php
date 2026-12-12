@@ -31,6 +31,7 @@ use Vaulter\EditorPro\Review\Contracts\ProposalMirrorPort;
 use Vaulter\EditorPro\Review\Contracts\ProposalVisibilityPolicy;
 use Vaulter\EditorPro\Review\Data\TextSuggestionInput;
 use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
+use Vaulter\EditorPro\Review\Http\Resources\SuggestionResource;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 use Vaulter\EditorPro\Review\ReviewManager;
 use Vaulter\Media\Contracts\Cas\BlobStore;
@@ -78,6 +79,9 @@ function reviewMirrorEvent(
     string $project = 'default',
     ?string $tenant = null,
     ?string $digest = null,
+    ?string $executor = null,
+    ?string $decision = null,
+    ?string $command = null,
 ): OfficeMirrorState {
     return new OfficeMirrorState(
         $tenant ?? $fixture->tenant, $project, $fixture->node->id, $fixture->meta->documentId, $fixture->proposal,
@@ -86,6 +90,7 @@ function reviewMirrorEvent(
         $phase === MirrorPhase::Prepared ? null : $fixture->decisionTime,
         $fixture->decisionTime->modify('+1 hour'), $fixture->meta->generation, $fixture->meta->stateVersion,
         $fixture->meta->schemaVersion, $digest ?? str_repeat('a', 64), $receipt, $target,
+        executorSubject: $executor, decisionId: $decision, commandId: $command,
     );
 }
 
@@ -253,7 +258,7 @@ it('attaches and supersedes a historically rejected legacy row after an owner co
         ->and($suggestion->receiptId)->toBeNull();
 });
 
-it('records a first terminal version and permanently leaves an unrenderable or over-capacity mirror in Workspace', function (): void {
+it('keeps an unrenderable or over-capacity mirror in Workspace while context is unavailable', function (): void {
     $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
     $first = reviewMirrorEvent($this, MirrorPhase::Committed, 3, (string) Str::uuid7(), $target);
     expect($this->port->project($first, null))->toBe(MirrorResult::WorkspaceOnly)
@@ -305,4 +310,61 @@ it('attaches one legacy row in place and blocks duplicate rows across seek pages
         ->and($this->port->attachLegacySuggestion($page->items[0], reviewMirrorEvent($this, target: $event->target)))->toBe(LegacyAttachResult::Duplicate)
         ->and(array_column($this->review->list($this->node->id), 'id'))->toBe([$single])
         ->and($conn->table($table)->count())->toBe(3);
+});
+
+
+it('reconciles an owner write twice after missed delivery and exposes one authorized result', function (bool $missingContext): void {
+    $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
+    $receipt = (string) Str::uuid7();
+    // The owner performed the only write. Review missed prepared and approved.
+    $stored = $this->docs->update($this->node, ['type' => 'doc', 'content' => [[
+        'type' => 'paragraph', 'attrs' => ['blockId' => 'p42'], 'content' => [['type' => 'text', 'text' => '😀 30 days']],
+    ]]], $this->meta->stateVersion);
+    $committed = reviewMirrorEvent(
+        $this, MirrorPhase::Committed, 3, $receipt, $target,
+        executor: 'user/7', decision: 'review-decision-2', command: 'owner-command-6',
+    );
+    if ($missingContext) {
+        expect($this->port->project(reviewMirrorEvent(
+            $this, MirrorPhase::Committed, 3, $receipt,
+            executor: 'user/7', decision: 'review-decision-2', command: 'owner-command-6',
+        ), null))->toBe(MirrorResult::WorkspaceOnly);
+    }
+    expect($this->port->project($committed, $this->edit))->toBe(MirrorResult::Projected)
+        ->and($this->port->project($committed, $this->edit))->toBe(MirrorResult::AlreadyApplied)
+        ->and($this->port->project(reviewMirrorEvent(
+            $this, MirrorPhase::Committed, 3, $receipt, $target,
+            executor: 'user/8', decision: 'review-decision-2', command: 'owner-command-6',
+        ), $this->edit))->toBe(MirrorResult::IdentityMismatch);
+    $rows = $this->review->list($this->node->id, $this->proposal);
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0]->state)->toBe('accepted')
+        ->and($rows[0]->before)->toBe('15')
+        ->and($rows[0]->after)->toBe('30')
+        ->and($rows[0]->receiptId)->toBe($receipt)
+        ->and($this->reader->list($this->node->id))->toBe([])
+        ->and($this->docs->metadata($this->node)->stateVersion)->toBe($stored->stateVersion);
+    $this->lookup->connection()->table($this->lookup->table('document_suggestions'))->where('id', $rows[0]->id)->update([
+        'provenance_json' => json_encode(['office' => $rows[0]->officeEvidence + ['chat' => 'private dialogue']], JSON_THROW_ON_ERROR),
+    ]);
+    $page = $this->review->page($this->node->id, ListOptions::make());
+    $json = (new SuggestionResource($page->items[0]))->resolve();
+    expect($json['office_evidence'])->toEqual([
+        'source_version' => 3, 'plan_digest' => str_repeat('a', 64),
+        'initiator_subject' => 'user/1', 'reviewer_subject' => 'user/2', 'executor_subject' => 'user/7',
+        'decision_id' => 'review-decision-2', 'command_id' => 'owner-command-6',
+    ])->and(json_encode($json, JSON_THROW_ON_ERROR))->not->toContain('private dialogue');
+})->with([true, false]);
+
+it('enriches a v1 decision once and refuses changes to its external identity', function (): void {
+    $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
+    $approved = reviewMirrorEvent($this, MirrorPhase::Approved, 2, target: $target);
+    $identified = reviewMirrorEvent($this, MirrorPhase::Approved, 2, target: $target, decision: 'decision-2');
+    expect($this->port->project($approved, $this->edit))->toBe(MirrorResult::Projected)
+        ->and($this->port->project($identified, $this->edit))->toBe(MirrorResult::AlreadyApplied)
+        ->and($this->port->project(reviewMirrorEvent(
+            $this, MirrorPhase::Committed, 3, (string) Str::uuid7(), $target, decision: 'another',
+        ), $this->edit))->toBe(MirrorResult::IdentityMismatch);
+    $item = $this->review->list($this->node->id)[0];
+    expect($item->state)->toBe('open')->and($item->officeEvidence['decision_id'])->toBe('decision-2');
 });

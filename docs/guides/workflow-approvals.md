@@ -317,3 +317,69 @@ The optional `office-sheets` test group in `WorkbookReleaseTest.php` requires
 `axiomasoft/vaulter-sheets`, the DOCX CLI and a Sheets runtime on PATH or
 `VAULTER_SHEETS_CLI` pointing to its Node entry. Use isolated PostgreSQL for
 the two process races. The group is registered only with Sheets installed.
+
+## Showing an assistant's text change in Review
+
+An assistant proposes one exact replacement. The reviewer decides on that
+proposal in Workspace. The document owner executes the authorized command.
+A committed receipt records the change. Approving a specific revision for
+release requires its own workflow decision.
+
+Enable the optional AI Review mirror for `text.replace_exact@1` after installing
+the AI and Review migrations. Bind `ProposalVisibilityPolicy` to the current
+viewer's rights on the project, document, proposal and target block. Supply the
+AI worker's `ApprovedCommandContextResolver` for current edit authority. The
+Review port accepts trusted deliveries from that adapter. Keep it private.
+The host can withhold the chat and still authorize the decision card. Without
+the policy, proposal cards stay hidden and manual suggestions remain available.
+A spreadsheet-backed estimate comment stays a comment with its own source
+anchor. Do not represent it as a second text replacement.
+
+The adapter sends `OfficeMirrorState` to `ProposalMirrorPort::project`.
+Use the following identifiers for each decision.
+
+| Field | Meaning |
+| --- | --- |
+| `proposalId` and `sourceVersion` | Stable Office proposal UUID and monotonic lifecycle version |
+| `initiatorSubject`, `decidedBySubject` | Requester and actual decision maker |
+| `executorSubject` | Actor on whose authority the owner performed the committed write |
+| `decisionId` | External decision command identifier |
+| `commandId`, `receiptId` | Owner write command and committed receipt UUID |
+| `planDigest`, generation, base position and target | Frozen plan digest and original block, range and replacement |
+
+The last three optional constructor arguments are `executorSubject`,
+`decisionId` and `commandId`. Each identifier takes up to 255 bytes without
+control characters. An unchanged v1 event can be enriched once with its
+missing identifiers. Changing an already recorded identifier for that version
+returns `IdentityMismatch`. The client receives these facts through
+`office_evidence`, plus `before`, `after` and `receipt_id`. Keep prompts, chat
+messages and provider payloads out of every field. The view prints “Not
+recorded” when historical executor evidence is absent.
+
+Pass `receiptUrl(proposalId, receiptId)` to `VaulterTrackedChangesPanel` for
+a result page that independently checks access and displays the receipt and
+current verification status. Omit `proposalUrl` when Workspace is disabled.
+Remount the panel whenever its actor, permissions, project, document or
+generation changes. For example, key the component with
+`JSON.stringify([accessScope, nodeId, generation])`, where the host refreshes
+`accessScope` on account, project or rights changes.
+
+### Recovering missed deliveries
+
+Schedule `vaulter-ai:review-reconcile` in the host. For a missed delivery,
+reconcile the same tenant twice. A committed delivery may arrive first.
+Review uses the original target and receipt, checks current edit authority
+and visibility, then records one closed suggestion. Verify the same proposal,
+change and receipt on the second read, with no second document write. A
+declined delivery records a rejection and leaves the document intact.
+
+If authority or evidence was unavailable, the adapter can acknowledge
+`WorkspaceOnly`. Ordinary polling may have no remaining pending delivery.
+After access is restored, the trusted adapter may explicitly redeliver the
+same committed or declined event with its complete target and current
+context. A missing edit context, changed generation, or blocked legacy
+attachment still prevents materialization. Use the AI reconciliation
+command's tenant-scoped `--backfill` for legacy attachments and
+`--retry-failed` for exhausted deliveries. Investigate `IdentityMismatch`
+against the source record before retrying. Never reissue a document write to
+repair its history.

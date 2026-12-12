@@ -228,6 +228,7 @@ final readonly class SuggestionOperations implements DriveExtension
             committedPosition: $s->committedPosition,
             generationChanged: true,
             officePhase: $s->officePhase,
+            officeEvidence: $s->officeEvidence,
         );
     }
 

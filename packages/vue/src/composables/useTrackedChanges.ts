@@ -1,7 +1,7 @@
 import { computed, getCurrentScope, onScopeDispose, ref, shallowRef, type ComputedRef, type Ref, type ShallowRef } from 'vue'
 import type { Editor } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import { useReviewClient, type ReviewClient } from '../api/reviewClient'
+import { ReviewApiError, useReviewClient, type ReviewClient } from '../api/reviewClient'
 import {
   applySuggestionDecision,
   projectTrackedChanges,
@@ -208,9 +208,22 @@ export function useTrackedChanges(
   function mergeSuggestions(current: DocumentSuggestion[], incoming: DocumentSuggestion[]) {
     const byId = new Map(current.map(item => [item.id, item]))
     for (const item of incoming) {
-      if ((byId.get(item.id)?.version ?? -1) <= item.version) byId.set(item.id, item)
+      const previous = byId.get(item.id)
+      if (previous && previous.version > item.version) continue
+      if (previous && previous.version === item.version
+        && (previous.office_evidence?.source_version ?? 0) > (item.office_evidence?.source_version ?? 0)) continue
+      byId.set(item.id, item)
     }
     return [...byId.values()]
+  }
+
+  function recordListFailure(caught: unknown) {
+    error.value = caught
+    if (caught instanceof ReviewApiError && [401, 403, 404].includes(caught.status)) {
+      suggestions.value = []
+      historyCursor.value = null
+      proposalFilter.value = null
+    }
   }
 
   async function list(proposalId?: string | null, includeStaleGenerations?: boolean): Promise<DocumentSuggestion[]> {
@@ -250,7 +263,7 @@ export function useTrackedChanges(
       }
       return loaded
     } catch (caught) {
-      if (generation === listGeneration) error.value = caught
+      if (generation === listGeneration) recordListFailure(caught)
       throw caught
     } finally {
       if (generation === listGeneration) loading.value = false
@@ -274,7 +287,7 @@ export function useTrackedChanges(
         historyCursor.value = page.meta.next_cursor
       }
     } catch (caught) {
-      if (generation === listGeneration) error.value = caught
+      if (generation === listGeneration) recordListFailure(caught)
       throw caught
     } finally {
       loadingMore = false

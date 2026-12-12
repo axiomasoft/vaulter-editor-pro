@@ -19,6 +19,8 @@ const props = withDefaults(
     includeStaleGenerations?: boolean
     resolveAuthor?: (authorSubject: string) => string
     proposalUrl?: (proposalId: string) => string
+    /** Link to a separately authorized result, available even without a chat session. */
+    receiptUrl?: (proposalId: string, receiptId: string) => string
   }>(),
   {
     editor: null,
@@ -112,7 +114,10 @@ const visibleSuggestions = computed(() => {
 
 function stateLabel(item: DocumentSuggestion): string {
   switch (item.office_phase) {
+    case 'prepared': return 'Awaiting proposal decision'
     case 'approved': return 'Approved, awaiting save'
+    case 'committed': return 'Change saved'
+    case 'declined': return 'Proposal declined'
     case 'expired': return 'Expired'
     case 'conflict': return 'Target changed'
     case 'unavailable': return 'Unavailable'
@@ -407,6 +412,47 @@ defineExpose({
           </span>
         </div>
 
+        <section v-if="item.proposal_id" class="vaulter-tracked-changes__evidence" aria-label="Proposal details">
+          <dl>
+            <dt>Requested by</dt>
+            <dd>{{ authorLabel(item.office_evidence?.initiator_subject ?? item.author_subject) }}</dd>
+            <template v-if="item.office_evidence?.reviewer_subject || item.decided_by_subject">
+              <dt>Reviewed by</dt>
+              <dd>{{ authorLabel(item.office_evidence?.reviewer_subject ?? item.decided_by_subject ?? '') }}</dd>
+            </template>
+            <template v-if="item.office_phase === 'committed'">
+              <dt>Executed by</dt>
+              <dd>{{ item.office_evidence?.executor_subject ? authorLabel(item.office_evidence.executor_subject) : 'Not recorded' }}</dd>
+            </template>
+            <dt>Original text</dt>
+            <dd><del v-if="item.before">{{ item.before }}</del><span v-else>Empty</span></dd>
+            <dt>Proposed text</dt>
+            <dd><ins v-if="item.after">{{ item.after }}</ins><span v-else>Empty</span></dd>
+            <dt>Based on</dt>
+            <dd>Generation {{ item.generation }}, position {{ item.base_position }}, block {{ item.target_block_id }}</dd>
+            <template v-if="item.office_evidence">
+              <dt>Plan SHA-256</dt>
+              <dd><code>{{ item.office_evidence.plan_digest }}</code></dd>
+            </template>
+            <template v-if="item.office_evidence?.decision_id">
+              <dt>Decision</dt>
+              <dd>{{ item.office_evidence.decision_id }}</dd>
+            </template>
+            <template v-if="item.office_evidence?.command_id">
+              <dt>Command</dt>
+              <dd>{{ item.office_evidence.command_id }}</dd>
+            </template>
+            <template v-if="item.receipt_id">
+              <dt>Result</dt>
+              <dd>
+                <a v-if="receiptUrl" :href="receiptUrl(item.proposal_id, item.receipt_id)">View receipt {{ item.receipt_id }}</a>
+                <span v-else>Receipt {{ item.receipt_id }}</span>
+              </dd>
+            </template>
+          </dl>
+          <p>Release approval is a separate decision.</p>
+        </section>
+
         <div v-if="item.conflicted" class="vaulter-tracked-changes__conflict" role="status">
           Conflict with {{ item.conflict_with_id }} ({{ item.conflict_reason ?? 'overlap' }})
         </div>
@@ -465,3 +511,17 @@ defineExpose({
     </section>
   </aside>
 </template>
+
+<style scoped>
+.vaulter-tracked-changes__evidence {
+  overflow-wrap: anywhere;
+}
+.vaulter-tracked-changes__evidence dt {
+  font-weight: 600;
+}
+.vaulter-tracked-changes__evidence dd {
+  margin-inline-start: 0;
+  white-space: pre-wrap;
+  margin-bottom: .5em;
+}
+</style>
