@@ -368,3 +368,25 @@ it('enriches a v1 decision once and refuses changes to its external identity', f
     $item = $this->review->list($this->node->id)[0];
     expect($item->state)->toBe('open')->and($item->officeEvidence['decision_id'])->toBe('decision-2');
 });
+
+
+it('accepts retries from older workers without erasing evidence or blocking a later commit', function (): void {
+    $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
+    $approved = reviewMirrorEvent($this, MirrorPhase::Approved, 2, target: $target, decision: 'external-review');
+    $older = reviewMirrorEvent($this, MirrorPhase::Approved, 2, target: $target);
+    $receipt = (string) Str::uuid7();
+    $committed = reviewMirrorEvent(
+        $this, MirrorPhase::Committed, 3, $receipt, $target,
+        executor: 'user/1', decision: 'external-review', command: 'owner-command',
+    );
+    expect($this->port->project($approved, $this->edit))->toBe(MirrorResult::Projected)
+        ->and($this->port->project($older, $this->edit))->toBe(MirrorResult::AlreadyApplied)
+        ->and($this->review->list($this->node->id)[0]->officeEvidence['decision_id'])->toBe('external-review')
+        ->and($this->port->project($committed, $this->edit))->toBe(MirrorResult::Projected)
+        ->and($this->port->project(reviewMirrorEvent($this, MirrorPhase::Committed, 3, $receipt), null))
+        ->toBe(MirrorResult::AlreadyApplied);
+    $rows = $this->review->list($this->node->id);
+    expect($rows)->toHaveCount(1)
+        ->and($rows[0]->receiptId)->toBe($receipt)
+        ->and($rows[0]->officeEvidence['command_id'])->toBe('owner-command');
+});

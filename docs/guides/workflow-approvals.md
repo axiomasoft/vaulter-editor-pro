@@ -349,9 +349,10 @@ Use the following identifiers for each decision.
 
 The last three optional constructor arguments are `executorSubject`,
 `decisionId` and `commandId`. Each identifier takes up to 255 bytes without
-control characters. An unchanged v1 event can be enriched once with its
-missing identifiers. Changing an already recorded identifier for that version
-returns `IdentityMismatch`. The client receives these facts through
+control characters. The v1 event hash stays stable across adapter versions.
+A newer adapter can supply missing identifiers for a linked suggestion. An
+older worker can replay that version without clearing evidence. Changing a
+recorded identifier returns `IdentityMismatch`. The client receives these facts through
 `office_evidence`, plus `before`, `after` and `receipt_id`. Keep prompts, chat
 messages and provider payloads out of every field. The view prints “Not
 recorded” when historical executor evidence is absent.
