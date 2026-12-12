@@ -416,7 +416,8 @@ watch(
   () => {
     renderIsolatedView()
   },
-  { deep: false },
+  // The base pane is conditional. Wait for its mount before constructing the read-only view.
+  { deep: false, flush: 'post' },
 )
 
 onBeforeUnmount(() => {
