@@ -38,7 +38,14 @@ it('preserves the original quote for manual recovery when an edit leaves an ambi
 })->with([
     ['😀', '😀 example', '😃 example'],
     ['👩‍💻', '👩‍💻 👩‍💻', '👩‍💻'],
+    ['aaa', 'aaaa', 'aaa'],
 ]);
+
+it('cannot reanchor a literal question mark to either half of an emoji', function (): void {
+    expect(SnapshotAnchorResolver::utf16Substr('😀?', 0, 1))->toBe('')
+        ->and(SnapshotAnchorResolver::utf16Substr('😀?', 1, 1))->toBe('')
+        ->and(SnapshotAnchorResolver::utf16Substr('😀?', 2, 1))->toBe('?');
+});
 
 it('keeps complete characters at the edges of a UTF-16 context window', function (): void {
     $padding = str_repeat('a', 23);

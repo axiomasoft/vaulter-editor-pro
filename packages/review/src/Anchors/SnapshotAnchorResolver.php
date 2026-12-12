@@ -50,6 +50,10 @@ final readonly class SnapshotAnchorResolver
         }
 
         $slice = substr($be, $from * 2, ($end - $from) * 2);
+        // A decoder's substitution character must never match a literal "?" in a manual selector.
+        if (! mb_check_encoding($slice, 'UTF-16BE')) {
+            return '';
+        }
 
         return mb_convert_encoding($slice, 'UTF-8', 'UTF-16BE');
     }
@@ -129,9 +133,11 @@ final readonly class SnapshotAnchorResolver
         }
 
         // A common prefix alone cannot distinguish the two copies in "word word" → "word".
-        if ($newQuote === $anchor->quoteText && substr_count($oldText, $newQuote) > 1
-            && substr_count($newText, $newQuote) < substr_count($oldText, $newQuote)) {
-            return $this->detach($anchor);
+        if ($newQuote === $anchor->quoteText) {
+            $copies = count($this->findUtf16Occurrences($oldText, $newQuote));
+            if ($copies > 1 && count($this->findUtf16Occurrences($newText, $newQuote)) < $copies) {
+                return $this->detach($anchor);
+            }
         }
 
         [$prefix, $suffix] = self::context($newUnits, $newFrom, $newTo);
