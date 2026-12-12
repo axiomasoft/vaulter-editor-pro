@@ -155,6 +155,7 @@ final readonly class DocumentReleaseRepository
 
         $row = $this->lookup->connection()
             ->table($this->lookup->table('document_releases'))
+            ->useWritePdo()
             ->where('id', $releaseId)
             ->where('document_id', $documentId)
             ->first();

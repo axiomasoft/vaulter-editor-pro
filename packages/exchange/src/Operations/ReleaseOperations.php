@@ -18,6 +18,7 @@ use Vaulter\Drive\Enums\Access\Ability;
 use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\DriveArchivedException;
+use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
@@ -368,6 +369,41 @@ final readonly class ReleaseOperations implements DriveExtension
 
     public function download(NodeSnapshot|string|int $document, string $releaseId): ExchangeDownloadData
     {
+        $nodeId = self::nodeIdOf($document);
+        [$release, $documentName] = $this->authorizeDownload($nodeId, $releaseId);
+        $stream = $this->blobs->read($release->artifactBlobId);
+        if (! is_resource($stream)) {
+            throw ExchangeException::sourceUnavailable('release_blob_missing');
+        }
+
+        // A remote store may take long enough for a grant, the release or its deadline to change.
+        try {
+            [$current] = $this->authorizeDownload($nodeId, $releaseId);
+            if ($current->artifactBlobId !== $release->artifactBlobId || $current->artifactSha256 !== $release->artifactSha256) {
+                throw ExchangeException::sourceUnavailable('release_changed');
+            }
+        } catch (\Throwable $error) {
+            fclose($stream);
+
+            throw $error;
+        }
+
+        $baseName = pathinfo($release->title ?? $documentName, PATHINFO_FILENAME);
+        $cleaned = preg_replace('/[^A-Za-z0-9._-]+/', '-', $baseName);
+        $safeBase = is_string($cleaned) && $cleaned !== '' ? $cleaned : 'release';
+        $mimeType = $release->format === ExchangeFormat::Pdf ? 'application/pdf' : self::DOCX_MIME;
+
+        return new ExchangeDownloadData(
+            stream: $stream,
+            filename: $safeBase.'.'.$release->format->value,
+            mimeType: $mimeType,
+            sha256: $release->artifactSha256,
+        );
+    }
+
+    /** @return array{DocumentReleaseData, string} */
+    private function authorizeDownload(string $document, string $releaseId): array
+    {
         $drive = $this->drive();
         $nodeSnap = $drive->nodes()->find($document);
         if ($nodeSnap->trashedAt !== null) {
@@ -393,22 +429,7 @@ final readonly class ReleaseOperations implements DriveExtension
 
         $this->assertSources($release, 'download');
 
-        $stream = $this->blobs->read($release->artifactBlobId);
-        if (! is_resource($stream)) {
-            throw ExchangeException::sourceUnavailable('release_blob_missing');
-        }
-
-        $baseName = pathinfo($release->title ?? $nodeSnap->name, PATHINFO_FILENAME);
-        $cleaned = preg_replace('/[^A-Za-z0-9._-]+/', '-', $baseName);
-        $safeBase = is_string($cleaned) && $cleaned !== '' ? $cleaned : 'release';
-        $mimeType = $release->format === ExchangeFormat::Pdf ? 'application/pdf' : self::DOCX_MIME;
-
-        return new ExchangeDownloadData(
-            stream: $stream,
-            filename: $safeBase.'.'.$release->format->value,
-            mimeType: $mimeType,
-            sha256: $release->artifactSha256,
-        );
+        return [$release, $nodeSnap->name];
     }
 
     public function revoke(
@@ -524,13 +545,21 @@ final readonly class ReleaseOperations implements DriveExtension
 
         ksort($workbooks, SORT_STRING);
         foreach ($workbooks as $nodeId => $references) {
-            $this->documents->in($drive)->lockForRelatedWrite($nodeId);
+            try {
+                $this->documents->in($drive)->lockForRelatedWrite($nodeId);
+            } catch (NodeNotFoundException|PermissionDeniedException) {
+                $this->container->make(Dispatcher::class)->dispatch(new ReleaseSourceDenied(null, 'create'));
+
+                throw ExchangeException::sourceAccessDenied(reason: 'embedded_source_access_denied');
+            }
             $document = $this->lookup->documentForNode($nodeId);
             $locked = [];
             foreach ($references as $source) {
                 $revision = $source->sourceRevisionId ?? throw ExchangeException::sourceUnavailable('workbook_revision_unavailable');
                 if (Identity::stringify($document['node_id']) !== $source->sourceNodeId
                     || ! $this->sourceAccess->allowsSource($this->context, $source->sourceKind, $source->sourceNodeId, $revision, $source->sourceSelector)) {
+                    $this->container->make(Dispatcher::class)->dispatch(new ReleaseSourceDenied(null, 'create'));
+
                     throw ExchangeException::sourceAccessDenied($source->sourceNodeId, 'embedded_source_access_denied');
                 }
                 if (! isset($locked[$revision])) {

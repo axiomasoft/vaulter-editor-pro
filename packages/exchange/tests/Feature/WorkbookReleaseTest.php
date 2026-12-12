@@ -3,13 +3,19 @@
 declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Documents\Exceptions\DocumentRevisionNotFoundException;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
+use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
 use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
+use Vaulter\EditorPro\Exchange\Events\ReleaseSourceDenied;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
 use Vaulter\EditorPro\Exchange\Policies\WorkbookReleaseSources;
@@ -73,10 +79,30 @@ beforeEach(function (): void {
     app()->instance(EmbeddedSourceResolver::class, new WorkbookReleaseSources(
         app(WorkbookReviewSource::class)->freeze(...), 'https://office.example',
     ));
-    $this->releases = app(ExchangeManager::class)->releases($drive);
+    $this->drive = $drive;
 });
 
+it('audits a workbook permission lost during conversion and publishes no artifact', function (): void {
+    Event::fake([ReleaseSourceDenied::class]);
+    app()->instance(EmbeddedSourceAccessPolicy::class, new class implements EmbeddedSourceAccessPolicy
+    {
+        private int $calls = 0;
+
+        public function allowsSource(DriveContext $context, string $sourceKind, string $sourceNodeId, ?string $sourceRevisionId, array $sourceSelector): bool
+        {
+            return ++$this->calls === 1;
+        }
+    });
+    $releases = app(ExchangeManager::class)->releases($this->drive);
+    expect(fn () => $releases->create($this->text, $this->revision))->toThrow(ExchangeException::class)
+        ->and(DB::table(app(DatabaseOptions::class)->table('document_releases'))->count())->toBe(0);
+    Event::assertDispatched(ReleaseSourceDenied::class, static fn (ReleaseSourceDenied $event): bool => get_object_vars($event) === [
+        'releaseId' => null, 'operation' => 'create',
+    ]);
+})->group('office-sheets');
+
 it('keeps the approved 41 through new text and a live 44 until both retention reasons end', function (bool $releaseFirst): void {
+    $this->releases = app(ExchangeManager::class)->releases($this->drive);
     $changed = $this->frozen;
     $changed['resolvedValue']['calculated_position']++;
     expect(fn () => $this->approvals->bind($this->text, $this->revision, new BindRevisionApprovalInput(
@@ -147,6 +173,7 @@ it('keeps the approved 41 through new text and a live 44 until both retention re
 
 it('serializes a workbook prune against a reference from another document', function (string $owner): void {
     ForkRace::skipUnlessSupported($this);
+    $this->releases = app(ExchangeManager::class)->releases($this->drive);
     $this->docs->snapshot($this->book, 'Head');
     $results = ForkRace::run([
         function () use ($owner): string {
