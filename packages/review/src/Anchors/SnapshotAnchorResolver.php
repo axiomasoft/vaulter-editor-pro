@@ -480,7 +480,7 @@ final readonly class SnapshotAnchorResolver
     }
 
     /**
-     * @param list<string> $units
+     * @param  list<string>  $units
      * @return array{string, string}
      */
     private static function context(array $units, int $from, int $to): array

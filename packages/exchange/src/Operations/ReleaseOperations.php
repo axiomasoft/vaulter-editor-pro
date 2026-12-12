@@ -101,8 +101,7 @@ final readonly class ReleaseOperations implements DriveExtension
 
         $releases = $this->releases->listForDocument($docMeta['id'], $includeRevoked, $includeExpired);
 
-        return array_values(array_filter($releases, fn (DocumentReleaseData $release): bool =>
-            $this->matchesRecipient($release) && $this->canReadSources($release)));
+        return array_values(array_filter($releases, fn (DocumentReleaseData $release): bool => $this->matchesRecipient($release) && $this->canReadSources($release)));
     }
 
     public function find(NodeSnapshot|string|int $document, string $releaseId): DocumentReleaseData
@@ -516,7 +515,7 @@ final readonly class ReleaseOperations implements DriveExtension
         }
         $actor = $this->context->actor->ref();
 
-        return $actor->id !== null && ! str_contains($actor->type, ':')
+        return $actor->id !== null && $actor->type !== null && ! str_contains($actor->type, ':')
             && hash_equals($release->recipientSubject, $actor->type.':'.$actor->id)
             && $release->expiresAt !== null && $release->expiresAt > Carbon::now()->toImmutable();
     }

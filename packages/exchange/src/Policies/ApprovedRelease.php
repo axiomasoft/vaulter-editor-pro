@@ -10,7 +10,7 @@ use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
 use Vaulter\EditorPro\Contracts\ResolvedEmbeddedSource;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
-use Vaulter\EditorPro\Review\Repositories\RevisionApprovalRepository;
+use Vaulter\EditorPro\Review\Contracts\ApprovedReleaseLookup;
 
 /** The approval owns the source set. Compare the entire multiset including selectors and formatted values. */
 #[Internal]
@@ -21,10 +21,10 @@ final readonly class ApprovedRelease
     /** @param list<ResolvedEmbeddedSource> $sources */
     public function hold(string $approvalId, DocumentRevisionSnapshot $revision, array $sources, bool $lock): string
     {
-        if (! $this->container->bound(RevisionApprovalRepository::class)) {
+        if (! $this->container->bound(ApprovedReleaseLookup::class)) {
             throw ExchangeException::sourceUnavailable('review_unavailable');
         }
-        $decision = $this->container->make(RevisionApprovalRepository::class)->approvedForRelease(
+        $decision = $this->container->make(ApprovedReleaseLookup::class)->approvedForRelease(
             $approvalId, $revision->documentId, $revision->id, $revision->contentHash, $lock,
         );
         if ($decision === null || $decision->holdId === null || count($decision->sources) !== count($sources)) {

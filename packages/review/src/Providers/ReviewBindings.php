@@ -13,6 +13,7 @@ use Packman\Config\Laravel\ConfigSectionRegistration;
 use Vaulter\EditorPro\Review\Anchors\SelectorValidator;
 use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorResolver;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
+use Vaulter\EditorPro\Review\Contracts\ApprovedReleaseLookup;
 use Vaulter\EditorPro\Review\Contracts\ProposalMirrorPort;
 use Vaulter\EditorPro\Review\Contracts\RevisionApprovalPort;
 use Vaulter\EditorPro\Review\Http\Support\ReviewPreconditions;
@@ -81,6 +82,7 @@ final class ReviewBindings implements ModuleBindings
         $app->scoped(RevisionPinRepository::class);
         $app->scoped(RevisionHoldRepository::class);
         $app->scoped(RevisionApprovalRepository::class);
+        $app->scoped(ApprovedReleaseLookup::class, RevisionApprovalRepository::class);
         $app->scoped(CommentAnchorRepository::class);
         $app->scoped(SuggestionRepository::class);
         $app->scoped(ProposalMirrorPort::class, ProjectOfficeProposal::class);

@@ -36,7 +36,7 @@ final readonly class PdfRenderer
         $converter = trim($exporter->converterVersion());
         $template = trim($exporter->templateVersion());
         foreach ([$converter, $template] as $version) {
-            if ($version === '' || strlen($version) > 128 || preg_match('/[\x00-\x1f]/', $version)) {
+            if ($version === '' || strlen($version) > 128 || preg_match('/[\x00-\x1f]/', $version) !== 0) {
                 return null;
             }
         }

@@ -240,12 +240,12 @@ it('serializes a workbook prune against a reference from another document', func
     ]);
     expect(array_column($results, 'message'))->toBe([null, null]);
     $rows = $owner === 'assignment' ? $this->approvals->list($this->text) : $this->releases->list($this->text);
-    if ($results[0]['value'] === 'pruned') {
+    if ($results[0]->value === 'pruned') {
         expect($rows)->toBe([])
             ->and(fn () => $this->docs->content($this->book, $this->checkpoint))->toThrow(DocumentRevisionNotFoundException::class);
 
         return;
     }
-    expect($rows[0]->id)->toBe($results[0]['value'])
+    expect($rows[0]->id)->toBe($results[0]->value)
         ->and($this->docs->content($this->book, $this->checkpoint)->revision->id)->toBe($this->checkpoint->id);
 })->with(['assignment', 'release'])->group('office-sheets', 'engine:pgsql');

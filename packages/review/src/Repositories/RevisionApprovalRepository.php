@@ -7,11 +7,13 @@ namespace Vaulter\EditorPro\Review\Repositories;
 use Carbon\CarbonImmutable;
 use DateTimeImmutable;
 use DateTimeInterface;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use stdClass;
 use Vaulter\Database\VaulterDatabase;
+use Vaulter\EditorPro\Review\Contracts\ApprovedReleaseLookup;
 use Vaulter\EditorPro\Review\Data\ApprovalSourceData;
 use Vaulter\EditorPro\Review\Data\ApprovalSourceInput;
 use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
@@ -26,7 +28,7 @@ use Vaulter\Support\Identity;
  * Persistence repository for `v_document_revision_approvals` and `v_document_revision_approval_sources`.
  */
 #[Internal]
-final readonly class RevisionApprovalRepository
+final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
 {
     public function __construct(
         private VaulterDatabase $database,
@@ -301,7 +303,7 @@ final readonly class RevisionApprovalRepository
             ->where('h.document_id', $documentId)->where('h.revision_id', $revisionId)
             ->where('h.owner_type', 'review.approval')->where('h.content_sha256', $contentHash)
             ->whereNull('h.released_at')
-            ->where(fn ($q) => $q->whereNull('h.expires_at')->orWhere('h.expires_at', '>', $this->lookup->dbNow()))
+            ->where(fn (Builder $q) => $q->whereNull('h.expires_at')->orWhere('h.expires_at', '>', $this->lookup->dbNow()))
             ->select('a.*');
         if ($lock) {
             $query->sharedLock();

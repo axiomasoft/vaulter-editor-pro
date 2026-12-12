@@ -315,6 +315,14 @@ it('limits a named delivery to one identity and one release even with equivalent
         $this->getJson($url)->assertOk()->assertJsonCount(0, 'data');
     } finally {
         Carbon::setTestNow();
+        $this->actingAs($owner)
+            ->withHeaders(['Idempotency-Key' => 'rel-cleanup-1'])
+            ->postJson("{$url}/{$first}/revoke", ['reason' => 'Test cleanup'])
+            ->assertOk();
+        $this->actingAs($owner)
+            ->withHeaders(['Idempotency-Key' => 'rel-cleanup-2'])
+            ->postJson("{$url}/{$second}/revoke", ['reason' => 'Test cleanup'])
+            ->assertOk();
     }
 });
 

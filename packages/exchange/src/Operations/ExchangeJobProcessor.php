@@ -347,7 +347,9 @@ final readonly class ExchangeJobProcessor
                 ?? throw ExchangeException::formatDisabled(ExchangeFormat::Pdf->value);
             $pdfStarted = hrtime(true);
             $pdf = $renderer->convert($artifactBytes, $artifactSha256, $rawOptions);
-            $report['timings']['pdf_ms'] = (hrtime(true) - $pdfStarted) / 1e6;
+            $timings = is_array($report['timings'] ?? null) ? $report['timings'] : [];
+            $timings['pdf_ms'] = (hrtime(true) - $pdfStarted) / 1e6;
+            $report['timings'] = $timings;
             $report['pdf'] = [
                 'converter_version' => $renderer->converterVersion,
                 'template_version' => $renderer->templateVersion,

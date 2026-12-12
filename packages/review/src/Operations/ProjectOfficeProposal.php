@@ -148,7 +148,7 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
      * A terminal record needs no open reservation. Never replay a document write,
      * reopen a closed decision or bypass the legacy attachment checks.
      *
-     * @param BindingRow $row
+     * @param  BindingRow  $row
      */
     private function recoverHistory(Connection $conn, Builder $binding, stdClass $row, OfficeMirrorState $event, ?DriveContext $context): bool
     {

@@ -58,7 +58,7 @@ final readonly class WorkbookReleaseSources implements EmbeddedSourceResolver
     private function links(array $node): iterable
     {
         foreach (is_array($node['marks'] ?? null) ? $node['marks'] : [] as $mark) {
-            if (is_array($mark) && ($mark['type'] ?? null) === 'link') {
+            if (is_array($mark) && ($mark['type'] ?? null) === 'link' && is_array($mark['attrs'] ?? null)) {
                 $href = $mark['attrs']['href'] ?? null;
                 if (is_string($href) && str_starts_with(trim($href), $this->prefix)) {
                     yield trim($href);
@@ -101,7 +101,8 @@ final readonly class WorkbookReleaseSources implements EmbeddedSourceResolver
             if (! is_a($error, 'Vaulter\\Sheets\\Data\\WorkbookProblem')) {
                 throw $error;
             }
-            if (in_array($error->status ?? null, [403, 404], true)) {
+            $status = get_object_vars($error)['status'] ?? null;
+            if (in_array($status, [403, 404], true)) {
                 throw ExchangeException::sourceAccessDenied(reason: 'embedded_source_access_denied');
             }
 

@@ -14,6 +14,7 @@ use Vaulter\Drive\VaulterDriveServiceProvider;
 use Vaulter\EditorPro\Exchange\EditorProExchangeServiceProvider;
 use Vaulter\EditorPro\Review\EditorProReviewServiceProvider;
 use Vaulter\Media\VaulterMediaServiceProvider;
+use Vaulter\Sheets\VaulterSheetsServiceProvider;
 use Vaulter\Testing\Concerns\RefreshesDatabaseForSchemaVariant;
 use Vaulter\Testing\Concerns\UsesSuiteDatabase;
 use Vaulter\Testing\Fixtures\TestUser;
@@ -32,7 +33,7 @@ abstract class TestCase extends OrchestraTestCase
             VaulterDriveServiceProvider::class,
             VaulterMediaServiceProvider::class,
             VaulterDocumentsServiceProvider::class,
-            ...(class_exists(\Vaulter\Sheets\VaulterSheetsServiceProvider::class) ? [\Vaulter\Sheets\VaulterSheetsServiceProvider::class] : []),
+            ...(class_exists(VaulterSheetsServiceProvider::class) ? [VaulterSheetsServiceProvider::class] : []),
             VaulterCollaborationServiceProvider::class,
             EditorProReviewServiceProvider::class,
             EditorProExchangeServiceProvider::class,

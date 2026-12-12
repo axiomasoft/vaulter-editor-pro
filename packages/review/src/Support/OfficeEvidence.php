@@ -30,7 +30,7 @@ final class OfficeEvidence
     public static function read(mixed $value): array
     {
         if (! is_array($value) || ! is_int($value['source_version'] ?? null)
-            || ! is_string($value['plan_digest'] ?? null) || ! preg_match('/\A[0-9a-f]{64}\z/', $value['plan_digest'])) {
+            || ! is_string($value['plan_digest'] ?? null) || preg_match('/\A[0-9a-f]{64}\z/', $value['plan_digest']) !== 1) {
             return [];
         }
         $result = ['source_version' => $value['source_version'], 'plan_digest' => $value['plan_digest']];

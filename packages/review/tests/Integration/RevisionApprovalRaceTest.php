@@ -45,7 +45,7 @@ it('serializes an expiring assignment against pruning the same checkpoint', func
         },
     ]);
     expect(array_column($results, 'message'))->toBe([null, null]);
-    $outcome = $results[0]['value'];
+    $outcome = $results[0]->value;
     $holds = app(ReviewManager::class)->holds($drive)->list($node);
     if ($outcome === 'pruned') {
         expect($holds)->toBe([])->and($port->list($node))->toBe([]);

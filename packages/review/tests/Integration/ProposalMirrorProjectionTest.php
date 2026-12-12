@@ -312,7 +312,6 @@ it('attaches one legacy row in place and blocks duplicate rows across seek pages
         ->and($conn->table($table)->count())->toBe(3);
 });
 
-
 it('reconciles an owner write twice after missed delivery and exposes one authorized result', function (bool $missingContext): void {
     $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
     $receipt = (string) Str::uuid7();
@@ -368,7 +367,6 @@ it('enriches a v1 decision once and refuses changes to its external identity', f
     $item = $this->review->list($this->node->id)[0];
     expect($item->state)->toBe('open')->and($item->officeEvidence['decision_id'])->toBe('decision-2');
 });
-
 
 it('accepts retries from older workers without erasing evidence or blocking a later commit', function (): void {
     $target = new MirrorTextTarget('p42', 3, 5, '15', '30');

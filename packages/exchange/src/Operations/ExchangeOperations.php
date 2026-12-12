@@ -408,7 +408,7 @@ final readonly class ExchangeOperations implements DriveExtension
             if ($currentBlob !== $blobId || $current->sourceBlobId !== $job->sourceBlobId) {
                 throw ExchangeException::sourceUnavailable('job_changed');
             }
-        } catch (\Throwable $error) {
+        } catch (Throwable $error) {
             fclose($stream);
 
             throw $error;

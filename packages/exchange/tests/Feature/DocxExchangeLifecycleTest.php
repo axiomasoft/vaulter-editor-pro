@@ -1317,7 +1317,6 @@ it('resumes the MySQL exchange table migration without losing existing jobs', fu
         ->and($conn->table($name)->where('request_key', 'MIGRATION-CASE')->exists())->toBeFalse();
 })->group('engine:mysql');
 
-
 it('cleans the partial converter file and publishes one complete artifact on retry', function (): void {
     $directory = sys_get_temp_dir().'/editor-converter-'.bin2hex(random_bytes(12));
     mkdir($directory, 0700);
@@ -1369,7 +1368,6 @@ it('cleans the partial converter file and publishes one complete artifact on ret
     }
 });
 
-
 it('fences a cancelled worker after a blob commit and never links its bytes', function (): void {
     config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
     $storage = AccessTestHelpers::storage();
@@ -1408,7 +1406,6 @@ it('bounds converter response memory in each worker mode', function (bool $persi
         $runtime->shutdown();
     }
 })->with([true, false]);
-
 
 it('limits the time to write a large request to a persistent converter ignoring stdin and TERM', function (): void {
     $directory = sys_get_temp_dir().'/editor-timeout-'.bin2hex(random_bytes(12));

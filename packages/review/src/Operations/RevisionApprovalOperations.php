@@ -418,7 +418,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
         if (! is_string($sheet) || ! is_string($table) || ! is_array($rows) || ! array_is_list($rows)
             || ! is_array($columns) || ! array_is_list($columns) || $rows === [] || $columns === []
             || array_any([...$rows, ...$columns], static fn (mixed $id): bool => ! is_string($id) || $id === '')
-            || ! class_exists($reader)) {
+            || $this->container === null || ! class_exists($reader)) {
             throw RevisionApprovalConflictException::because('Provide a pinned Sheets selector and install Sheets.', 'workbook_selector_unavailable');
         }
         $freeze = [$this->container->make($reader), 'freeze'];
