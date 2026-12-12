@@ -276,6 +276,41 @@ final readonly class RevisionApprovalRepository
         return $row instanceof stdClass ? $this->hydrate($row) : null;
     }
 
+    /** @param array<mixed> $frozen */
+    public function matchesFrozenSource(ApprovalSourceInput $source, array $frozen): bool
+    {
+        return hash_equals(self::hashCanonical(get_object_vars($source)), self::hashCanonical($frozen));
+    }
+
+    /** Read the exact decision and active assignment hold. Lock only in the release commit transaction. */
+    public function approvedForRelease(
+        string $approvalId,
+        string $documentId,
+        string $revisionId,
+        ?string $contentHash,
+        bool $lock,
+    ): ?RevisionApprovalData {
+        if (! Str::isUuid($approvalId)) {
+            return null;
+        }
+        $query = $this->lookup->connection()
+            ->table($this->lookup->table('document_revision_approvals').' as a')
+            ->join($this->lookup->table('document_revision_holds').' as h', 'a.hold_id', '=', 'h.id')
+            ->where('a.id', $approvalId)->where('a.document_id', $documentId)->where('a.revision_id', $revisionId)
+            ->where('a.state', ApprovalState::Approved->value)
+            ->where('h.document_id', $documentId)->where('h.revision_id', $revisionId)
+            ->where('h.owner_type', 'review.approval')->where('h.content_sha256', $contentHash)
+            ->whereNull('h.released_at')
+            ->where(fn ($q) => $q->whereNull('h.expires_at')->orWhere('h.expires_at', '>', $this->lookup->dbNow()))
+            ->select('a.*');
+        if ($lock) {
+            $query->sharedLock();
+        }
+        $row = $query->first();
+
+        return $row instanceof stdClass ? $this->hydrate($row) : null;
+    }
+
     private function hydrate(stdClass $row): RevisionApprovalData
     {
         $approvalId = Identity::stringify($row->id ?? '');

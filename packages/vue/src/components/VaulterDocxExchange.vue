@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import type { DocxProfileId, LossReport } from '@vaulter/editor-pro-docx/browser'
 import { ReviewApiError, useReviewClient, type ReviewClient } from '../api/reviewClient'
 import { useDocxExchange } from '../composables/useDocxExchange'
@@ -135,28 +135,43 @@ async function handleExport(): Promise<ExchangeJob | null> {
   }
 }
 
+const releasePayload = computed(() => ({
+  revision_id: props.sourceRevisionId,
+  approval_id: props.approvalId,
+  format: selectedFormat.value,
+  profile_id: profile.value,
+}))
+const releaseRequest = computed(() => JSON.stringify([props.nodeId, releasePayload.value]))
+const pendingReleases = new Map<string, string>()
+const retryRelease = ref(false)
+watch(releaseRequest, request => {
+  publishedRelease.value = null
+  releaseError.value = null
+  retryRelease.value = pendingReleases.has(request)
+})
+
 async function handlePublishRelease(): Promise<DocumentRelease | null> {
   const releasesApi = activeClient.exchange.releases
-  if (!releasesApi) {
+  if (!releasesApi || publishingRelease.value) {
     return null
   }
+  const request = releaseRequest.value
+  const key = pendingReleases.get(request) ?? makeExchangeOpaqueKey('rel')
+  pendingReleases.set(request, key)
   publishingRelease.value = true
   releaseError.value = null
+  publishedRelease.value = null
   try {
-    const release = await releasesApi.create(
-      props.nodeId,
-      {
-        revision_id: props.sourceRevisionId,
-        approval_id: props.approvalId,
-        format: selectedFormat.value,
-        profile_id: profile.value,
-      },
-      makeExchangeOpaqueKey('rel'),
-    )
+    const release = await releasesApi.create(props.nodeId, releasePayload.value, key)
+    pendingReleases.delete(request)
+    if (releaseRequest.value !== request) return null
+    retryRelease.value = false
     publishedRelease.value = release
     emit('released', release)
     return release
   } catch (caught) {
+    if (releaseRequest.value !== request) return null
+    retryRelease.value = true
     releaseError.value = caught instanceof Error ? caught : new Error(String(caught))
     emit('error', caught)
     return null
@@ -299,7 +314,7 @@ defineExpose({
         :disabled="publishingRelease"
         @click="handlePublishRelease"
       >
-        {{ publishingRelease ? 'Publishing…' : 'Publish Release' }}
+        {{ publishingRelease ? 'Publishing…' : retryRelease ? 'Retry same release request' : 'Publish Release' }}
       </button>
 
       <button

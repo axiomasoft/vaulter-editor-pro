@@ -144,6 +144,28 @@ describe('WP-E4: reviewClient holds/approvals/releases, VaulterPageBreak & UI co
     wrapper.unmount()
   })
 
+  it('reuses the release key after a lost response and starts a distinct request for another revision', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(201, { data: makeRelease() }))
+    fetchMock.mockRejectedValueOnce(new TypeError('Response lost'))
+    const client = createReviewClient({ baseUrl: '/api/vaulter/v1', fetch: fetchMock })
+    const wrapper = mount(VaulterDocxExchange, {
+      props: { nodeId: 'doc-1', client, mode: 'release', sourceRevisionId: 'rev-1' },
+    })
+    const publish = async () => {
+      await wrapper.get('[data-action="publish-release"]').trigger('click')
+      await flushPromises()
+    }
+    await publish()
+    await publish()
+    await wrapper.setProps({ sourceRevisionId: 'rev-2' })
+    await publish()
+    const keys = fetchMock.mock.calls.map(([, request]) => new Headers(request?.headers).get('Idempotency-Key'))
+    expect(keys[0]).toBeTruthy()
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[0])
+    wrapper.unmount()
+  })
+
   it('renders hold count, approval badge, change jumper, and emits exportRevision in VaulterHistoryCompare', async () => {
     const wrapper = mount(VaulterHistoryCompare, {
       props: {

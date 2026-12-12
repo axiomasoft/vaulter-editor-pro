@@ -242,3 +242,78 @@ and `column_ids`, plus `calculated_position` in the resolved value and
 the source owner before approval and release. Retention validates checkpoint identity.
 Opaque source kinds such as `sheets.cell` and `sheets.workbook_ref` continue to
 require retention by their external owner.
+
+## Release a workbook value
+
+For a Sheets installation, register the release resolver in the host. Match the
+HTTPS origin and path prefix used by the Tiptap WorkbookReference extension.
+The default resolver in a standalone Exchange installation resolves no links.
+
+```php
+use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
+use Vaulter\EditorPro\Exchange\Policies\WorkbookReleaseSources;
+use Vaulter\Sheets\Operations\WorkbookReviewSource;
+
+$this->app->scoped(EmbeddedSourceResolver::class, static fn ($app) => new WorkbookReleaseSources(
+    $app->make(WorkbookReviewSource::class)->freeze(...),
+    'https://office.example',
+    '/office/workbooks',
+));
+```
+
+Insert a single ordinary link mark on the label for each reviewed value.
+A link for one cell looks like
+`https://office.example/office/workbooks/BOOK/tables/budget?rows=total&cols=amount&sheet=summary&rev=CHECKPOINT`.
+Replace BOOK and CHECKPOINT with canonical IDs and use the exact sheet ID.
+This resolver accepts only pinned semantic links under that prefix. It never
+fetches the URL. Each unique link contributes one source. The converter replaces
+each marked text run with the formatted value. Keep the label in one run.
+For multiple sources, bind one entry per distinct link. A cell range is displayed
+in selector order with columns separated by ` | ` and rows by ` / `.
+
+```php
+use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
+use Vaulter\EditorPro\Exchange\ExchangeManager;
+use Vaulter\EditorPro\Review\Data\ApprovalSourceInput;
+use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
+use Vaulter\EditorPro\Review\ReviewManager;
+use Vaulter\Sheets\Operations\DriveWorkbookReviewSource;
+
+$frozen = $drive->extension(DriveWorkbookReviewSource::class)->freeze(
+    $bookId, $checkpointId, $sheetId, 'budget', ['total'], ['amount'],
+);
+$binding = app(ReviewManager::class)->approvals($drive)->bind(
+    $textId, $textRevisionId, new BindRevisionApprovalInput(
+        'workflows', $assignmentId, $assigneeSubject,
+        sources: [new ApprovalSourceInput(...$frozen)],
+        retainUntil: $evidenceDeadline,
+    ),
+);
+
+// Run this part only after Workflows has recorded the approved outcome.
+$release = app(ExchangeManager::class)->releases($drive)->create(
+    $textId, $textRevisionId, new CreateReleaseInput(approvalId: $binding->id),
+);
+```
+
+Review resolves each local source again at binding. Exchange compares all
+selectors, calculated positions, values, formats and digests before conversion
+and checks the assignment hold under lock at commit. A release carrying an
+approval ID requires an exact text revision and uses its original body.
+It omits current draft discussions and separately stored layout metadata.
+Do not pass projection options or client-supplied source values.
+
+Persist the HTTP request and its Idempotency-Key before submitting. If the
+response is lost, resend the same request and key during receipt retention.
+The Vue release control retains the key while mounted. After receipt expiry
+reconcile the release list by approval and revision before publishing again.
+Download by release ID to retrieve the stored bytes. Repeating conversion can
+change file metadata. Permission checks include all frozen sources on replay,
+metadata reads and download. A refused download emits
+`Vaulter\EditorPro\Exchange\Events\ReleaseSourceDenied` with only the release
+ID and operation. Record this event in the host audit stream.
+
+The optional `office-sheets` test group in `WorkbookReleaseTest.php` requires
+`axiomasoft/vaulter-sheets`, the DOCX CLI and a Sheets runtime on PATH or
+`VAULTER_SHEETS_CLI` pointing to its Node entry. Use isolated PostgreSQL for
+the two process races. The group is registered only with Sheets installed.

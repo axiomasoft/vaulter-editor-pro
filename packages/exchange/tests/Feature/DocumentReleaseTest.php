@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
 use Vaulter\Documents\DocumentsManager;
@@ -18,12 +19,18 @@ use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
 use Vaulter\EditorPro\Contracts\PdfExportRequest;
 use Vaulter\EditorPro\Contracts\PdfExportResult;
 use Vaulter\EditorPro\Contracts\ResolvedEmbeddedSource;
+use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
 use Vaulter\EditorPro\Exchange\Data\RegisterExchangeJobInput;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
+use Vaulter\EditorPro\Exchange\Events\ReleaseSourceDenied;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
 use Vaulter\EditorPro\Exchange\Tests\TestCase;
+use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
+use Vaulter\EditorPro\Review\Data\RecordApprovalOutcomeInput;
+use Vaulter\EditorPro\Review\Enums\ApprovalState;
+use Vaulter\EditorPro\Review\ReviewManager;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 
 uses(TestCase::class, DatabaseMigrations::class);
@@ -51,6 +58,35 @@ function releaseDocWithWorkbookRef(): array
         ],
     ];
 }
+
+it('allows exactly the approved revision while the assignment is held and keeps the separate release afterwards', function (): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $text = $docs->create('Approval');
+    $first = $docs->snapshot($text, 'First');
+    $next = $docs->snapshot($text, 'Next');
+    $review = app(ReviewManager::class);
+    $approval = $review->approvals($drive)->bind($text, $first, new BindRevisionApprovalInput('workflows', 'report', 'user:1'));
+    $releases = app(ExchangeManager::class)->releases($drive);
+    $input = new CreateReleaseInput(approvalId: $approval->id);
+    expect(fn () => $releases->create($text, $first, $input))->toThrow(ExchangeException::class);
+    $review->approvals($drive)->recordOutcome($text, $approval->id, new RecordApprovalOutcomeInput(
+        ApprovalState::Approved, 2, hash('sha256', 'approved'),
+    ));
+    expect(fn () => $releases->create($text, $next, $input))->toThrow(ExchangeException::class)
+        ->and(fn () => $releases->create($text, $first, new CreateReleaseInput(
+            approvalId: $approval->id, options: ['resolved_sources' => ['x' => ['displayText' => '44']]],
+        )))->toThrow(ExchangeException::class);
+    $release = $releases->create($text, $first, $input);
+    expect($release->holdId)->toBe($approval->holdId);
+    $review->holds($drive)->release($text, $approval->holdId, true);
+    expect(fn () => $releases->create($text, $first, $input))->toThrow(ExchangeException::class);
+    $download = $releases->download($text, $release->id);
+    fclose($download->stream);
+    expect($download->sha256)->toBe($release->artifactSha256);
+});
 
 it('creates verifiable DOCX releases with frozen workbook sources, multi-user ACLs, independent pins, prune protection, and revoke', function (): void {
     config()->set('vaulter-documents.revisions.limit', 1);
@@ -146,9 +182,17 @@ it('creates verifiable DOCX releases with frozen workbook sources, multi-user AC
     // Revoke reader access on the embedded source sheet -> download denied with 403.
     $ownerDrive->access()->revoke($sheetNode->id, $sheetGrant->id);
     $this->actingAs($reader);
+    Event::fake([ReleaseSourceDenied::class]);
     $this->getJson("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}/file")
         ->assertStatus(403)
         ->assertJsonPath('code', 'exchange_source_access_denied');
+    Event::assertDispatched(ReleaseSourceDenied::class, static fn (ReleaseSourceDenied $event): bool => get_object_vars($event) === [
+        'releaseId' => $releaseId, 'operation' => 'download',
+    ]);
+    $this->getJson("api/vaulter/v1/documents/{$reportNode->id}/releases")
+        ->assertOk()->assertJsonCount(0, 'data');
+    $this->getJson("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}")
+        ->assertForbidden()->assertDontSee('$99,500');
 
     // Re-grant reader -> resumes 200.
     AccessTestHelpers::grant($sheetNode, RoleRegistry::READER, scope: GrantScope::Item, subjectId: 2);

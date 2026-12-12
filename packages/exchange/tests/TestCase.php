@@ -32,6 +32,7 @@ abstract class TestCase extends OrchestraTestCase
             VaulterDriveServiceProvider::class,
             VaulterMediaServiceProvider::class,
             VaulterDocumentsServiceProvider::class,
+            ...(class_exists(\Vaulter\Sheets\VaulterSheetsServiceProvider::class) ? [\Vaulter\Sheets\VaulterSheetsServiceProvider::class] : []),
             VaulterCollaborationServiceProvider::class,
             EditorProReviewServiceProvider::class,
             EditorProExchangeServiceProvider::class,
@@ -67,6 +68,9 @@ abstract class TestCase extends OrchestraTestCase
         $app['config']->set('vaulter-collaboration.hub.timestamp_tolerance', 300);
         $app['config']->set('vaulter-editor-pro-exchange.cli_path', dirname(__DIR__, 2).'/docx/dist/cli.js');
         $app['config']->set('vaulter-editor-pro-exchange.auto_dispatch', true);
+        if (is_string($runtime = env('VAULTER_SHEETS_CLI')) && $runtime !== '') {
+            $app['config']->set('vaulter-sheets.runtime_command', ['node', $runtime]);
+        }
     }
 
     protected function defineDatabaseMigrations(): void

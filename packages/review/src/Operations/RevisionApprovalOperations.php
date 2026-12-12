@@ -22,9 +22,11 @@ use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
 use Vaulter\EditorPro\Review\Contracts\RevisionApprovalPort;
+use Vaulter\EditorPro\Review\Data\ApprovalSourceInput;
 use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
 use Vaulter\EditorPro\Review\Data\RecordApprovalOutcomeInput;
 use Vaulter\EditorPro\Review\Data\RevisionApprovalData;
+use Vaulter\EditorPro\Review\Enums\ApprovalState;
 use Vaulter\EditorPro\Review\Enums\HoldReason;
 use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
@@ -107,6 +109,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                         'rev' => $s->sourceRevisionId,
                         'selector' => $s->sourceSelector,
                         'sha' => $s->valueSha256,
+                        ...($s->sourceKind === RevisionHoldRepository::WORKBOOK ? ['resolved' => $s->resolvedValue] : []),
                     ],
                     $input->sources,
                 ),
@@ -216,7 +219,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
             $idempotency,
         );
 
-        return $result;
+        return $this->visibleApproval($result);
     }
 
     #[Override]
@@ -275,8 +278,13 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                 );
 
                 $updated = $outcome['approval'];
+                $this->visibleApproval($updated);
                 if (! $outcome['changed']) {
                     return $updated;
+                }
+                if ($updated->state === ApprovalState::Approved && ($updated->holdId === null
+                    || $this->holds->findActive($updated->holdId, $updated->documentId) === null)) {
+                    throw RevisionApprovalConflictException::because('Assignment retention ended.', 'approval_retention_conflict');
                 }
 
                 $this->events->emit($this->context, ReviewEventType::ApprovalDecided, $node->id, [
@@ -293,7 +301,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
             $idempotency,
         );
 
-        return $result;
+        return $this->visibleApproval($result);
     }
 
     /** @return list<RevisionApprovalData> */
@@ -308,7 +316,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
         }
         $doc = $this->lookup->documentForNode($snapshot->id);
 
-        return $this->approvals->listForDocument($doc['id']);
+        return array_map($this->visibleApproval(...), $this->approvals->listForDocument($doc['id']));
     }
 
     #[Override]
@@ -325,7 +333,27 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
         }
         $doc = $this->lookup->documentForNode($snapshot->id);
 
-        return $this->approvals->findByExternal($doc['id'], $externalSystem, $externalAssignmentId);
+        $approval = $this->approvals->findByExternal($doc['id'], $externalSystem, $externalAssignmentId);
+
+        return $approval === null ? null : $this->visibleApproval($approval);
+    }
+
+    private function visibleApproval(RevisionApprovalData $approval): RevisionApprovalData
+    {
+        $seen = [];
+        foreach ($approval->sources as $source) {
+            if ($source->sourceKind !== RevisionHoldRepository::WORKBOOK || isset($seen[$source->sourceNodeId])) {
+                continue;
+            }
+            $drive = $this->drive();
+            $node = $drive->nodes()->find($source->sourceNodeId);
+            if ($node->trashedAt !== null || ! ($drive->nodes()->abilities($node)->flags[Ability::Download->value] ?? false)) {
+                throw PermissionDeniedException::forAbility(Ability::Download->value);
+            }
+            $seen[$source->sourceNodeId] = true;
+        }
+
+        return $approval;
     }
 
     private function assertActiveDrive(DriveHandle $drive): void
@@ -355,7 +383,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                 || ! $this->lookup->fitsKey($source->sourceNodeId) || ! $this->lookup->fitsKey($source->sourceRevisionId)) {
                 throw RevisionApprovalConflictException::because('Workbook retention is unavailable.', 'workbook_revision_unavailable');
             }
-            $workbooks[$source->sourceNodeId][$source->sourceRevisionId] = $source;
+            $workbooks[$source->sourceNodeId][] = $source;
         }
 
         // Every assignment takes the text lock first, then each workbook in the same order.
@@ -374,7 +402,40 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                 if ($node->id !== $source->sourceNodeId || $id === null || Identity::stringify($id) !== $source->sourceRevisionId) {
                     throw RevisionApprovalConflictException::because('The selected workbook revision is unavailable.', 'workbook_revision_unavailable');
                 }
+                $this->verifyWorkbookValue($source);
             }
+        }
+    }
+
+    private function verifyWorkbookValue(ApprovalSourceInput $source): void
+    {
+        $selector = $source->sourceSelector;
+        $sheet = $selector['sheet_id'] ?? null;
+        $table = $selector['table_id'] ?? null;
+        $rows = $selector['row_ids'] ?? null;
+        $columns = $selector['column_ids'] ?? null;
+        $reader = 'Vaulter\\Sheets\\Operations\\WorkbookReviewSource';
+        if (! is_string($sheet) || ! is_string($table) || ! is_array($rows) || ! array_is_list($rows)
+            || ! is_array($columns) || ! array_is_list($columns) || $rows === [] || $columns === []
+            || array_any([...$rows, ...$columns], static fn (mixed $id): bool => ! is_string($id) || $id === '')
+            || ! class_exists($reader)) {
+            throw RevisionApprovalConflictException::because('Provide a pinned Sheets selector and install Sheets.', 'workbook_selector_unavailable');
+        }
+        $freeze = [$this->container->make($reader), 'freeze'];
+        if (! is_callable($freeze)) {
+            throw RevisionApprovalConflictException::because('Sheets cannot resolve this revision.', 'workbook_selector_unavailable');
+        }
+        try {
+            $actual = $freeze($this->context, $source->sourceNodeId, $source->sourceRevisionId, $sheet, $table, $rows, $columns);
+        } catch (\RuntimeException $error) {
+            if (! is_a($error, 'Vaulter\\Sheets\\Data\\WorkbookProblem')) {
+                throw $error;
+            }
+
+            throw RevisionApprovalConflictException::because('Sheets cannot resolve this revision.', 'workbook_selector_unavailable');
+        }
+        if (! is_array($actual) || ! $this->approvals->matchesFrozenSource($source, $actual)) {
+            throw RevisionApprovalConflictException::because('The selected cells differ from the checkpoint.', 'workbook_value_mismatch');
         }
     }
 

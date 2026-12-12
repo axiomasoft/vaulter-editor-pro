@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\EditorPro\Exchange\Operations;
 
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Carbon;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
@@ -31,10 +32,12 @@ use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
 use Vaulter\EditorPro\Exchange\Data\DocumentReleaseData;
 use Vaulter\EditorPro\Exchange\Data\ExchangeDownloadData;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
+use Vaulter\EditorPro\Exchange\Events\ReleaseSourceDenied;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\Http\Support\ExchangeDriveHandle;
 use Vaulter\EditorPro\Exchange\Idempotency\DocumentReleaseReceiptCodec;
 use Vaulter\EditorPro\Exchange\Idempotency\ExchangeJobReplayAuthorizer;
+use Vaulter\EditorPro\Exchange\Policies\ApprovedRelease;
 use Vaulter\EditorPro\Exchange\Repositories\DocumentReleaseRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReleaseRevisionProtection;
@@ -88,7 +91,9 @@ final readonly class ReleaseOperations implements DriveExtension
         }
         $docMeta = $this->lookup->documentForNode($nodeSnap->id);
 
-        return $this->releases->listForDocument($docMeta['id'], $includeRevoked, $includeExpired);
+        $releases = $this->releases->listForDocument($docMeta['id'], $includeRevoked, $includeExpired);
+
+        return array_values(array_filter($releases, fn (DocumentReleaseData $release): bool => $this->canReadSources($release)));
     }
 
     public function find(NodeSnapshot|string|int $document, string $releaseId): DocumentReleaseData
@@ -101,8 +106,11 @@ final readonly class ReleaseOperations implements DriveExtension
         }
         $docMeta = $this->lookup->documentForNode($nodeSnap->id);
 
-        return $this->releases->findForDocument($docMeta['id'], $releaseId)
+        $release = $this->releases->findForDocument($docMeta['id'], $releaseId)
             ?? throw ExchangeException::releaseNotFound($releaseId);
+        $this->assertSources($release, 'metadata');
+
+        return $release;
     }
 
     public function create(
@@ -126,6 +134,12 @@ final readonly class ReleaseOperations implements DriveExtension
 
         $nodeId = self::nodeIdOf($document);
         $revisionArg = self::revisionIdOf($revision);
+        if (array_key_exists('resolved_sources', $input->options) || array_key_exists('resolvedSources', $input->options)) {
+            throw ExchangeException::invalidCommand('Only the server can resolve source values.', 'reserved_source_options');
+        }
+        if ($input->approvalId !== null && ($revisionArg === null || $input->options !== [])) {
+            throw ExchangeException::invalidCommand('An approved release requires an explicit revision and its original projection.', 'approval_projection');
+        }
 
         $idempotency = new IdempotentWrite(
             codec: new DocumentReleaseReceiptCodec($nodeId),
@@ -186,7 +200,19 @@ final readonly class ReleaseOperations implements DriveExtension
                 }
 
                 $docArray = $targetSnap->content->toArray();
-                $resolvedSources = $this->sourceResolver->resolveForDocument($this->context, $docArray, $nodeSnap->id);
+                try {
+                    $resolvedSources = $this->sourceResolver->resolveForDocument($this->context, $docArray, $nodeSnap->id);
+                } catch (ExchangeException $failure) {
+                    if ($failure->problemCode() === 'exchange_source_access_denied') {
+                        $this->container->make(Dispatcher::class)->dispatch(new ReleaseSourceDenied(null, 'create'));
+                    }
+
+                    throw $failure;
+                }
+                $approval = new ApprovedRelease($this->container);
+                if ($input->approvalId !== null) {
+                    $approval->hold($input->approvalId, $revisionMeta, $resolvedSources, lock: false);
+                }
                 foreach ($resolvedSources as $src) {
                     if (! $this->sourceAccess->allowsSource(
                         $this->context,
@@ -195,12 +221,16 @@ final readonly class ReleaseOperations implements DriveExtension
                         $src->sourceRevisionId,
                         $src->sourceSelector,
                     )) {
+                        $this->container->make(Dispatcher::class)->dispatch(new ReleaseSourceDenied(null, 'create'));
                         throw ExchangeException::sourceAccessDenied($src->sourceNodeId, 'embedded_source_access_denied');
                     }
                 }
 
                 $sourceReplacements = [];
                 foreach ($resolvedSources as $src) {
+                    if ($src->sourceKey === '' || isset($sourceReplacements[$src->sourceKey])) {
+                        throw ExchangeException::sourceUnavailable('ambiguous_source_reference');
+                    }
                     $sourceReplacements[$src->sourceKey] = [
                         'displayText' => $src->displayText,
                         'sourceNodeId' => $src->sourceNodeId,
@@ -220,14 +250,18 @@ final readonly class ReleaseOperations implements DriveExtension
                     'projection' => is_string($input->options['projection'] ?? null) ? $input->options['projection'] : 'original',
                 ];
 
-                $sections = isset($input->options['sections'])
+                // Current discussions and section metadata can belong to a newer draft.
+                $sections = $input->approvalId !== null ? [] : (isset($input->options['sections'])
                     ? self::listOfStringMaps($input->options['sections'])
-                    : $this->reviewState->loadSections($docMeta['id'], $revisionMeta->epoch);
-                $discussions = isset($input->options['discussions'])
+                    : $this->reviewState->loadSections($docMeta['id'], $revisionMeta->epoch));
+                $discussions = $input->approvalId !== null ? [] : (isset($input->options['discussions'])
                     ? self::listOfStringMaps($input->options['discussions'])
-                    : $this->reviewState->loadDiscussions($drive, $nodeSnap->id, $docMeta['id'], $revisionMeta->epoch);
+                    : $this->reviewState->loadDiscussions($drive, $nodeSnap->id, $docMeta['id'], $revisionMeta->epoch));
 
                 $runtimeOptions = $input->options;
+                if ($input->approvalId !== null) {
+                    $runtimeOptions['projection'] = 'original';
+                }
                 if ($sourceReplacements !== []) {
                     $runtimeOptions['resolved_sources'] = $sourceReplacements;
                 }
@@ -248,8 +282,12 @@ final readonly class ReleaseOperations implements DriveExtension
                     throw ExchangeException::profileBlocked('release_export_blocked');
                 }
 
+                $this->assertRenderedWorkbooks($resolvedSources, $exportResult->report);
                 $artifactBytes = $exportResult->docxBytes;
-                $artifactSha256 = $exportResult->docxSha256 ?? hash('sha256', $artifactBytes);
+                $artifactSha256 = hash('sha256', $artifactBytes);
+                if ($exportResult->docxSha256 !== null && ! hash_equals($artifactSha256, $exportResult->docxSha256)) {
+                    throw ExchangeException::sourceUnavailable('artifact_digest_mismatch');
+                }
                 if ($input->format === ExchangeFormat::Pdf) {
                     $pdf = $this->container->make(DocumentPdfExporter::class)->export(new PdfExportRequest(
                         sourceBytes: $artifactBytes,
@@ -262,6 +300,7 @@ final readonly class ReleaseOperations implements DriveExtension
                 }
 
                 $manifestSha256 = CanonicalJson::sha256Hex([
+                    'approval_id' => $input->approvalId,
                     'document_id' => $targetSnap->documentId,
                     'revision_id' => $revisionMeta->id,
                     'content_hash' => $targetSnap->content->contentHash(),
@@ -273,6 +312,10 @@ final readonly class ReleaseOperations implements DriveExtension
                             'node' => $s->sourceNodeId,
                             'revision' => $s->sourceRevisionId,
                             'sha256' => $s->valueSha256,
+                            'source_key' => $s->sourceKey,
+                            'selector' => $s->sourceSelector,
+                            'resolved' => $s->resolvedPayload,
+                            'display' => $s->displayText,
                         ],
                         $resolvedSources,
                     ),
@@ -283,6 +326,8 @@ final readonly class ReleaseOperations implements DriveExtension
                 $docs->lockForRelatedWrite($nodeSnap->id);
                 $this->lockRevision($docMeta['id'], $revisionMeta->id, 'vaulter/rich-text');
                 $this->lockWorkbookSources($drive, $resolvedSources);
+                $holdId = $input->approvalId === null ? null
+                    : $approval->hold($input->approvalId, $revisionMeta, $resolvedSources, lock: true);
 
                 $blobScope = BlobScope::forUpload('tenant', $driveSnap->tenantId, $driveSnap->id);
                 $artifactBlob = ExchangeBlobWriter::commitBytes(
@@ -296,7 +341,7 @@ final readonly class ReleaseOperations implements DriveExtension
                     tenantId: $docMeta['tenant_id'],
                     documentId: $docMeta['id'],
                     revisionId: $revisionMeta->id,
-                    holdId: null,
+                    holdId: $holdId,
                     approvalId: $input->approvalId,
                     title: $input->title,
                     format: $input->format,
@@ -314,6 +359,9 @@ final readonly class ReleaseOperations implements DriveExtension
             },
             $idempotency,
         );
+
+        // A receipt can contain frozen values. The stored document grant alone is insufficient on replay.
+        $this->assertSources($release, 'create');
 
         return $release;
     }
@@ -343,17 +391,7 @@ final readonly class ReleaseOperations implements DriveExtension
 
         $this->assertExportAllowed($nodeSnap->id, $release->format->value);
 
-        foreach ($release->sources as $source) {
-            if (! $this->sourceAccess->allowsSource(
-                $this->context,
-                $source->sourceKind,
-                $source->sourceNodeId,
-                $source->sourceRevisionId,
-                $source->sourceSelector,
-            )) {
-                throw ExchangeException::sourceAccessDenied($source->sourceNodeId, 'release_source_access_denied');
-            }
-        }
+        $this->assertSources($release, 'download');
 
         $stream = $this->blobs->read($release->artifactBlobId);
         if (! is_resource($stream)) {
@@ -413,7 +451,60 @@ final readonly class ReleaseOperations implements DriveExtension
             $idempotency,
         );
 
-        return $revoked;
+        return $this->canReadSources($revoked) ? $revoked : $revoked->withoutSources();
+    }
+
+    private function canReadSources(DocumentReleaseData $release): bool
+    {
+        foreach ($release->sources as $source) {
+            if (! $this->sourceAccess->allowsSource(
+                $this->context, $source->sourceKind, $source->sourceNodeId, $source->sourceRevisionId, $source->sourceSelector,
+            )) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function assertSources(DocumentReleaseData $release, string $operation): void
+    {
+        if (! $this->canReadSources($release)) {
+            $this->container->make(Dispatcher::class)->dispatch(new ReleaseSourceDenied($release->id, $operation));
+            throw ExchangeException::sourceAccessDenied(reason: 'release_source_access_denied');
+        }
+    }
+
+    /**
+     * @param  list<ResolvedEmbeddedSource>  $sources
+     * @param  array<string, mixed>  $report
+     */
+    private function assertRenderedWorkbooks(array $sources, array $report): void
+    {
+        $remaining = [];
+        foreach ($sources as $source) {
+            if ($source->sourceKind === ExchangeReleaseRevisionProtection::WORKBOOK) {
+                $remaining[$source->sourceKey] = $source;
+            }
+        }
+        if ($remaining === []) {
+            return;
+        }
+        foreach (is_array($report['diagnostics'] ?? null) ? $report['diagnostics'] : [] as $diagnostic) {
+            if (! is_array($diagnostic) || ($diagnostic['code'] ?? null) !== 'WORKBOOK_REF_FROZEN_SNAPSHOT') {
+                continue;
+            }
+            $details = $diagnostic['details'] ?? null;
+            $key = is_array($details) ? ($details['key'] ?? null) : null;
+            if (is_string($key) && isset($remaining[$key])
+                && ($details['value_sha256'] ?? null) === $remaining[$key]->valueSha256
+                && ($details['display_text'] ?? null) === $remaining[$key]->displayText) {
+                unset($remaining[$key]);
+            }
+        }
+        if ($remaining !== []) {
+            throw ExchangeException::sourceUnavailable('workbook_not_rendered');
+        }
     }
 
     /** @param list<ResolvedEmbeddedSource> $sources */

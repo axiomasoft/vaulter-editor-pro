@@ -6,6 +6,7 @@ namespace Vaulter\EditorPro\Exchange\Data;
 
 use DateTimeImmutable;
 use Packman\Attributes\Api;
+use Packman\Attributes\Internal;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 
 /**
@@ -40,4 +41,11 @@ final readonly class DocumentReleaseData
         public ?string $revokeReason = null,
         public array $sources = [],
     ) {}
+
+    /** A document editor may withdraw a release after losing access to its sources. */
+    #[Internal]
+    public function withoutSources(): self
+    {
+        return new self(...array_replace(get_object_vars($this), ['sources' => []]));
+    }
 }
