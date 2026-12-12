@@ -124,6 +124,29 @@ export interface ReviewClient {
   }
 }
 
+/**
+ * Return the workflow receipt or reload the winning assignment after a conflicting delivery.
+ * The original low-level recordOutcome method still throws on every conflict.
+ */
+export async function recordApprovalOutcome(
+  approvals: Pick<NonNullable<ReviewClient['approvals']>, 'recordOutcome' | 'list'>,
+  nodeId: string,
+  approvalId: string,
+  input: RecordApprovalOutcomePayload,
+  idempotencyKey: string,
+): Promise<{ kind: 'recorded'; approval: RevisionApproval } | { kind: 'conflict'; approval: RevisionApproval | null }> {
+  try {
+    const approval = await approvals.recordOutcome(nodeId, approvalId, input, idempotencyKey)
+    return { kind: 'recorded', approval }
+  } catch (error) {
+    if (!(error instanceof ReviewApiError) || error.status !== 409 || error.code !== 'revision_approval_conflict') {
+      throw error
+    }
+    const current = await approvals.list(nodeId)
+    return { kind: 'conflict', approval: current.find(item => item.id === approvalId) ?? null }
+  }
+}
+
 function buildQueryString(query?: Record<string, string | number | boolean | null | undefined>): string {
   if (!query) {
     return ''

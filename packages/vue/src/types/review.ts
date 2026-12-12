@@ -450,7 +450,8 @@ export interface AcquireHoldPayload {
   content_sha256?: string | null
 }
 
-export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'expired'
+// Keep 'expired' readable for legacy hosts. Review uses 'cancelled' for a withdrawn assignment.
+export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'cancelled' | 'expired'
 
 export interface ApprovalSource {
   id: string

@@ -8,6 +8,7 @@ middleware: an `Idempotency-Key` header makes a retry replay the first answer. E
 [problem documents](errors.md).
 
 ## Review
+See [Workflows assignments and conflicting decisions](../guides/workflow-approvals.md).
 
 | Method | Path | Name | Idempotent | Purpose |
 | --- | --- | --- | --- | --- |

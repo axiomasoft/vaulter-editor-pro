@@ -28,6 +28,7 @@ const props = withDefaults(
     pins?: RevisionPin[]
     holds?: RevisionHold[]
     approvals?: RevisionApproval[]
+    approvalConflictId?: string | null
     focusBlockId?: string | null
     initialLayout?: CompareLayout
   }>(),
@@ -503,6 +504,11 @@ defineExpose({
               :data-approval-state="appr.state"
             >
               {{ appr.external_system }}: {{ appr.state }}
+              <span v-if="approvalConflictId === appr.id" role="status">
+                <slot name="approvalConflict" :approval="appr">
+                  The assignment changed. Your decision was not applied. The current state is {{ appr.state }}.
+                </slot>
+              </span>
             </span>
             <button type="button" data-action="select-revision" @click="emit('selectRevision', rev.id)">
               Compare

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createReviewClient, ReviewApiError } from '../src/api/reviewClient'
+import { createReviewClient, recordApprovalOutcome, ReviewApiError } from '../src/api/reviewClient'
 import VaulterDocxExchange from '../src/components/VaulterDocxExchange.vue'
 import VaulterHistoryCompare from '../src/components/VaulterHistoryCompare.vue'
 import VaulterReleaseList from '../src/components/VaulterReleaseList.vue'
@@ -183,6 +183,66 @@ describe('WP-E4: reviewClient holds/approvals/releases, VaulterPageBreak & UI co
     await wrapper.get('[data-action="export-revision"]').trigger('click')
     expect(wrapper.emitted('exportRevision')?.[0]).toEqual(['rev-1'])
     wrapper.unmount()
+  })
+
+  it('refreshes the losing window on a decision conflict without resubmitting its vote', async () => {
+    const current = { id: 'a1', revision_id: 'r1', state: 'cancelled', source_version: 3, external_system: 'Workflows' }
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(409, { code: 'revision_approval_conflict' }))
+      .mockResolvedValueOnce(jsonResponse(200, { data: [{ ...current, id: 'a2' }, current] }))
+    const client = createReviewClient({ fetch })
+    const result = await recordApprovalOutcome(client.approvals, 'd1', 'a1', {
+      state: 'approved', source_version: 3, event_hash: 'a'.repeat(64),
+    }, 'window-b')
+    expect(result).toEqual({ kind: 'conflict', approval: current })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch.mock.calls[0]?.[1]).toMatchObject({ method: 'POST', headers: { 'Idempotency-Key': 'window-b' } })
+    expect(fetch.mock.calls[1]?.[0]).toBe('/api/vaulter/v1/review/documents/d1/approvals')
+    expect(fetch.mock.calls[1]?.[1].method).toBe('GET')
+    if (result.kind !== 'conflict' || !result.approval) throw new Error('Expected the current assignment')
+
+    const wrapper = mount(VaulterHistoryCompare, {
+      props: {
+        mode: 'preview', fromContent: { type: 'doc', content: [{ type: 'paragraph' }] },
+        revisions: [{ id: 'r1', number: 1, label: 'Review', is_autosave: false, keep_forever: true, is_head: true, created_at: '2026-12-01T10:00:00Z' }],
+        approvals: [result.approval],
+        approvalConflictId: result.approval.id,
+      },
+    })
+    expect(wrapper.get('[data-role="approval-badge"]').attributes('data-approval-state')).toBe('cancelled')
+    expect(wrapper.get('[role="status"]').text()).toContain('Your decision was not applied')
+    await wrapper.setProps({ approvalConflictId: null })
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('distinguishes a receipt from a missing assignment after a conflict', async () => {
+    const receipt = { id: 'a1', state: 'rejected', source_version: 2 }
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(200, { data: receipt }))
+      .mockResolvedValueOnce(jsonResponse(409, { code: 'revision_approval_conflict' }))
+      .mockResolvedValueOnce(jsonResponse(200, { data: [] }))
+    const client = createReviewClient({ fetch })
+    const send = () => recordApprovalOutcome(client.approvals, 'd1', 'a1', {
+      state: 'rejected', source_version: 2, event_hash: 'c'.repeat(64),
+    }, 'decision-2')
+    await expect(send()).resolves.toEqual({ kind: 'recorded', approval: receipt })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await expect(send()).resolves.toEqual({ kind: 'conflict', approval: null })
+  })
+
+  it('never retries or returns an old decision after loss of access', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(409, { code: 'revision_approval_conflict' }))
+      .mockResolvedValueOnce(jsonResponse(404, { code: 'node_not_found' }))
+      .mockResolvedValueOnce(jsonResponse(409, { code: 'operation_in_progress' }))
+    const client = createReviewClient({ fetch })
+    const send = () => recordApprovalOutcome(client.approvals, 'd1', 'a1', {
+      state: 'cancelled', source_version: 3, event_hash: 'b'.repeat(64),
+    }, 'cancel-3')
+    await expect(send()).rejects.toMatchObject({ status: 404, code: 'node_not_found' })
+    await expect(send()).rejects.toMatchObject({ status: 409, code: 'operation_in_progress' })
+    expect(fetch).toHaveBeenCalledTimes(3)
   })
 
   it('defines VaulterPageBreak node schema and renderHTML attributes', () => {
