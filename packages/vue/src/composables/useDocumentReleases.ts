@@ -64,7 +64,8 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
     return rel
   }
 
-  function recordError(caught: unknown): never {
+  function recordError(caught: unknown, node: string): never {
+    if (node !== toValue(options.nodeId)) throw caught
     const err = caught instanceof Error ? caught : new Error(String(caught))
     error.value = err
     sourceAccessDenied.value = err instanceof ReviewApiError && err.code === 'exchange_source_access_denied'
@@ -81,15 +82,15 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
     loading.value = true
     error.value = null
     sourceAccessDenied.value = false
+    const node = toValue(options.nodeId)
     try {
-      const node = toValue(options.nodeId)
       const items = await api().list(node, query)
       if (version !== listVersion || node !== toValue(options.nodeId)) return []
       releases.value = items
       return items
     } catch (caught) {
       if (version !== listVersion) return []
-      return recordError(caught)
+      return recordError(caught, node)
     } finally {
       if (version === listVersion) loading.value = false
     }
@@ -99,8 +100,8 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
     creating.value = true
     error.value = null
     sourceAccessDenied.value = false
+    const node = toValue(options.nodeId)
     try {
-      const node = toValue(options.nodeId)
       const created = await api().create(
         node,
         input,
@@ -112,7 +113,7 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
       if (!created.recipient_subject) releases.value = [created, ...releases.value.filter((r) => r.id !== created.id)]
       return created
     } catch (caught) {
-      return recordError(caught)
+      return recordError(caught, node)
     } finally {
       creating.value = false
     }
@@ -121,13 +122,13 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
   async function download(releaseId: string): Promise<Blob> {
     error.value = null
     sourceAccessDenied.value = false
+    const node = toValue(options.nodeId)
     try {
-      const node = toValue(options.nodeId)
       const blob = await api().download(node, releaseId)
       if (node !== toValue(options.nodeId)) throw new Error('The active document changed. Refresh its releases.')
       return blob
     } catch (caught) {
-      return recordError(caught)
+      return recordError(caught, node)
     }
   }
 
@@ -135,8 +136,8 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
     revoking.value = true
     error.value = null
     sourceAccessDenied.value = false
+    const node = toValue(options.nodeId)
     try {
-      const node = toValue(options.nodeId)
       const updated = await api().revoke(
         node,
         releaseId,
@@ -148,7 +149,7 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
       releases.value = releases.value.map((r) => (r.id === updated.id ? updated : r))
       return updated
     } catch (caught) {
-      return recordError(caught)
+      return recordError(caught, node)
     } finally {
       revoking.value = false
     }
