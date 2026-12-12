@@ -160,21 +160,21 @@ final readonly class RevisionApprovalRepository
         return $this->hydrate($inserted);
     }
 
+    /** @return array{approval: RevisionApprovalData, changed: bool} */
     public function recordOutcome(
         int|string $documentId,
         string|int $nodeId,
         string $approvalId,
         RecordApprovalOutcomeInput $input,
         string $decidedBySubject,
-    ): RevisionApprovalData {
-        /** @var RevisionApprovalData $result */
-        $result = $this->database->transaction(function () use (
+    ): array {
+        return $this->database->transaction(function () use (
             $documentId,
             $nodeId,
             $approvalId,
             $input,
             $decidedBySubject,
-        ): RevisionApprovalData {
+        ): array {
             $conn = $this->lookup->connection();
             $table = $this->lookup->table('document_revision_approvals');
             $row = $conn->table($table)
@@ -192,7 +192,16 @@ final readonly class RevisionApprovalRepository
             $currentState = ApprovalState::from(self::str($row->state ?? null, ApprovalState::Pending->value));
 
             if ($input->sourceVersion === $currentVersion && hash_equals($currentHash, $input->eventHash)) {
-                return $this->hydrate($row);
+                $current = $this->hydrate($row);
+                if ($current->state !== $input->state || $current->decisionNote !== $input->decisionNote
+                    || ($input->assigneeSubject !== null && $input->assigneeSubject !== '' && $current->assigneeSubject !== $input->assigneeSubject)) {
+                    throw RevisionApprovalConflictException::because(
+                        'Outcome fields differ from the recorded workflow event.',
+                        'approval_event_conflict',
+                    );
+                }
+
+                return ['approval' => $current, 'changed' => false];
             }
             if ($input->sourceVersion <= $currentVersion) {
                 throw RevisionApprovalConflictException::because(
@@ -229,10 +238,8 @@ final readonly class RevisionApprovalRepository
                 throw RevisionApprovalNotFoundException::forApproval($nodeId, $approvalId);
             }
 
-            return $this->hydrate($updated);
+            return ['approval' => $this->hydrate($updated), 'changed' => true];
         });
-
-        return $result;
     }
 
     /** @return list<RevisionApprovalData> */

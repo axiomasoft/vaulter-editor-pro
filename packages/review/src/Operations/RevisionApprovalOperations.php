@@ -256,13 +256,18 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                 $docOps->lockForRelatedWrite($node->id);
                 $docRow = $this->lookup->documentForNode($node->id);
 
-                $updated = $this->approvals->recordOutcome(
+                $outcome = $this->approvals->recordOutcome(
                     documentId: $docRow['id'],
                     nodeId: $node->id,
                     approvalId: $approvalId,
                     input: $input,
                     decidedBySubject: $this->actorSubject(),
                 );
+
+                $updated = $outcome['approval'];
+                if (! $outcome['changed']) {
+                    return $updated;
+                }
 
                 $this->events->emit($this->context, ReviewEventType::ApprovalDecided, $node->id, [
                     'approval_id' => $updated->id,

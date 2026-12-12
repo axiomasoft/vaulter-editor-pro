@@ -93,6 +93,11 @@ it('binds external revision approvals with holds and companion source digests, e
         ->assertCreated()
         ->assertJsonPath('data.id', $approvalId);
 
+    $this->withHeaders(['Idempotency-Key' => 'bind-retry'])
+        ->postJson("api/vaulter/v1/review/documents/{$doc->id}/revisions/{$rev1->id}/approvals", $bindPayload)
+        ->assertCreated()->assertJsonPath('data.id', $approvalId);
+    expect($review->holds($ownerDrive)->list($doc))->toHaveCount(1);
+
     // Different key with same assignment + conflicting revision/payload fails 409.
     $conflictPayload = $bindPayload;
     $conflictPayload['assignee_subject'] = 'user:99';
@@ -133,16 +138,28 @@ it('binds external revision approvals with holds and companion source digests, e
         ->assertJsonPath('code', 'revision_approval_conflict');
 
     // Terminal outcome approved (source_version = 3).
+    $outcomeUrl = "api/vaulter/v1/review/documents/{$doc->id}/approvals/{$approvalId}/outcome";
+    $accepted = [
+        'state' => 'approved',
+        'source_version' => 3,
+        'event_hash' => hash('sha256', 'event-approved-3'),
+        'decision_note' => 'Signed off',
+    ];
     $this->withHeaders(['Idempotency-Key' => 'outcome-approved'])
-        ->postJson("api/vaulter/v1/review/documents/{$doc->id}/approvals/{$approvalId}/outcome", [
-            'state' => ApprovalState::Approved->value,
-            'source_version' => 3,
-            'event_hash' => hash('sha256', 'event-approved-3'),
-            'decision_note' => 'Signed off',
-        ])
-        ->assertOk()
+        ->postJson($outcomeUrl, $accepted)->assertOk()
         ->assertJsonPath('data.state', ApprovalState::Approved->value)
         ->assertJsonPath('data.decision_note', 'Signed off');
+    $this->withHeaders(['Idempotency-Key' => 'approved-again'])
+        ->postJson($outcomeUrl, $accepted)->assertOk()->assertJsonPath('data.state', 'approved');
+    $outbox = DB::table(app(DatabaseOptions::class)->table('outbox'));
+    expect((clone $outbox)->where('type', ReviewEventType::ApprovalBound->value)->count())->toBe(1)
+        ->and((clone $outbox)->where('type', ReviewEventType::ApprovalDecided->value)->count())->toBe(2);
+
+    foreach (['state' => 'rejected', 'assignee_subject' => 'user:11', 'decision_note' => 'Changed'] as $field => $value) {
+        $this->withHeaders(['Idempotency-Key' => 'changed-'.$field])
+            ->postJson($outcomeUrl, [...$accepted, $field => $value])
+            ->assertConflict()->assertJsonPath('code', 'revision_approval_conflict');
+    }
 
     // Subsequent outcome transition after terminal state fails with 409 even with higher source_version.
     $this->withHeaders(['Idempotency-Key' => 'outcome-post-terminal'])
@@ -159,7 +176,11 @@ it('binds external revision approvals with holds and companion source digests, e
     $this->getJson("api/vaulter/v1/review/documents/{$doc->id}/approvals")
         ->assertOk()
         ->assertJsonCount(1, 'data')
-        ->assertJsonPath('data.0.state', ApprovalState::Approved->value);
+        ->assertJsonPath('data.0.state', ApprovalState::Approved->value)
+        ->assertJsonPath('data.0.revision_id', (string) $rev1->id)
+        ->assertJsonPath('data.0.snapshot_digest', $digest)
+        ->assertJsonPath('data.0.assignee_subject', 'user:20')
+        ->assertJsonPath('data.0.decision_note', 'Signed off');
 
     $ownerDrive->access()->revoke($doc->id, $readerGrant->id);
     $this->getJson("api/vaulter/v1/review/documents/{$doc->id}/approvals")
@@ -188,4 +209,35 @@ it('binds external revision approvals with holds and companion source digests, e
         ReviewEventType::ApprovalDecided->value,
         ReviewEventType::SuggestionDecided->value,
     );
+});
+
+it('keeps a cancelled assignment closed when a late approval arrives', function (): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $owner = AccessTestHelpers::user(1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $docs = app(DocumentsManager::class)->in($drive);
+    $node = $docs->create('Withdrawn');
+    $revision = $docs->snapshot($node, 'For approval');
+    $this->actingAs($owner);
+    $base = "api/vaulter/v1/review/documents/{$node->id}";
+    $id = $this->postJson($base.'/revisions/'.$revision->id.'/approvals', [
+        'external_system' => 'workflows',
+        'external_assignment_id' => 'withdrawn-1',
+        'assignee_subject' => 'user:3',
+    ], ['Idempotency-Key' => 'bind-withdrawn'])->assertCreated()->json('data.id');
+    $url = $base.'/approvals/'.$id.'/outcome';
+    $this->postJson($url, [
+        'state' => 'cancelled',
+        'source_version' => 2,
+        'event_hash' => hash('sha256', 'withdrawn-1:2:cancelled'),
+    ], ['Idempotency-Key' => 'withdraw'])->assertOk()->assertJsonPath('data.state', 'cancelled');
+    $this->postJson($url, [
+        'state' => 'approved',
+        'source_version' => 3,
+        'event_hash' => hash('sha256', 'withdrawn-1:3:approved'),
+    ], ['Idempotency-Key' => 'late'])->assertConflict()->assertJsonPath('code', 'revision_approval_conflict');
+    $this->getJson($base.'/approvals')->assertOk()->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.state', 'cancelled')
+        ->assertJsonPath('data.0.source_version', 2);
 });
