@@ -128,11 +128,14 @@ export interface ReviewClient {
  * Return the workflow receipt or reload the winning assignment after a conflicting delivery.
  * The original low-level recordOutcome method still throws on every conflict.
  */
-export async function recordApprovalOutcome(
-  approvals: Pick<NonNullable<ReviewClient['approvals']>, 'recordOutcome' | 'list'>,
+export async function recordApprovalOutcome<Input extends Pick<RecordApprovalOutcomePayload, 'state'>>(
+  approvals: {
+    recordOutcome: (nodeId: string, approvalId: string, input: Input, key: string) => Promise<RevisionApproval>
+    list: (nodeId: string) => Promise<RevisionApproval[]>
+  },
   nodeId: string,
   approvalId: string,
-  input: RecordApprovalOutcomePayload,
+  input: Input & { state: Exclude<RecordApprovalOutcomePayload['state'], 'expired'> },
   idempotencyKey: string,
 ): Promise<{ kind: 'recorded'; approval: RevisionApproval } | { kind: 'conflict'; approval: RevisionApproval | null }> {
   try {

@@ -8,22 +8,33 @@ and source manifest against the assignment. A revision hold grants no read right
 
 ## Keep one decision owner
 
-For a server-only bridge, block direct approval writes from the browser even for
-document editors. Register the following in the host when the Review routes have
-been registered, before caching routes. Rebuild the route cache and restart workers.
-Leave the approval list behind the existing document permissions.
+For a server-only bridge, block all three direct approval routes in the browser,
+including the list. Review checks document access and the list includes each
+source selector and resolved value. That information can require additional
+permissions. Register the following in the host after the Review routes are
+registered and before caching routes. Rebuild the route cache and restart workers.
 
 ```php
 use Illuminate\Auth\Middleware\Authorize;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
 
-Gate::define('publish-workflow-event', static fn (): bool => false);
-foreach (['store', 'outcome'] as $action) {
+Gate::define('use-direct-approval-routes', static fn (): bool => false);
+foreach (['index', 'store', 'outcome'] as $action) {
     Route::getRoutes()->getByName('vaulter.v1.review.approvals.'.$action)
-        ->middleware(Authorize::using('publish-workflow-event'));
+        ->middleware(Authorize::using('use-direct-approval-routes'));
 }
 ```
+
+Use the host's authenticated endpoint to display an assignment. Load it in
+the current tenant and check the current principal's right to see that assignment.
+Resolve the binding with `findByExternal` on the viewer's drive. Authorize the
+exact document revision and each pinned source through its owner every time,
+including after a conflict. For a document source use `content($node, $revisionId)`
+on the viewer's Documents handle. For a workbook use the workbook owner's
+authorized reader. Omit the card if the revision, source or policy is unavailable.
+Return only the fields needed by the view. A separate audience decision is
+required for detached copies.
 
 The host receives votes on its own endpoint. It records the winner once against
 the expected assignment version. Deliver committed events from that transaction
@@ -81,17 +92,28 @@ conflicts. An identical outcome delivered again returns the recorded state and
 creates no additional `review.approval.decided` event. Previously emitted duplicates
 can still arrive. Consumers should deduplicate by approval ID and source version.
 
+For direct PHP calls with `withIdempotencyKey`, Review now includes the source
+selector in the default binding fingerprint. Two cells with equal values are
+distinct sources. A retry of an older keyed binding with sources may yield
+`idempotency_key_reused`. Check the immutable binding and snapshot digest before
+issuing a new delivery. If your adapter supplies its own fingerprint, cover the
+entire immutable request including selectors. HTTP uses its transport fingerprint.
+
 ## Refresh a second window
 
 The Vue helper accepts an adapter with `recordOutcome` and `list`. In the pilot
 send the vote to Workflows and read the authorized current assignment from its
-endpoint. Map the host's stale-decision response to a `ReviewApiError` with
-HTTP 409 and code `revision_approval_conflict`. For deployments where Review owns
+endpoint. The browser sends the assignment ID, vote and delivery key. The server
+owns the event hash and source version. Translate a stale-decision response
+(such as `approval_slot_escalated`) to a `ReviewApiError` with HTTP 409 and code
+`revision_approval_conflict`. Do the fresh read at the owner even when the
+projection worker is still catching up. For deployments where Review owns
 the decision directly, pass `client.approvals` from `createReviewClient`.
 
 ```ts
 import { recordApprovalOutcome } from '@vaulter/editor-pro-vue'
 
+const vote = { state: 'approved' } as const
 const result = await recordApprovalOutcome(adapter, nodeId, approvalId, vote, deliveryKey)
 if (result.kind === 'conflict') {
   approvals.value = approvals.value.filter(item => item.id !== approvalId)
@@ -117,4 +139,8 @@ outstanding versions and keep the host write restriction while reverting clients
 The executable examples are in `packages/review/tests/Feature/WorkflowApprovalTest.php`
 and `RevisionApprovalTest.php`. Run `RevisionApprovalRaceTest.php` on an isolated
 PostgreSQL test database with pcntl and posix. The two processes use separate
-connections and verify the winning row, the conflict and the single outbox event.
+connections. One test races deliveries at Review. The second uses a single-tenant
+host fixture with an atomic version check. Both windows read the owner's decision
+before a worker delivers it twice to Review. The result is one projection event.
+The fixture exercises the integration contract. Qualify the actual Workflows
+service and its policy separately in the host environment.

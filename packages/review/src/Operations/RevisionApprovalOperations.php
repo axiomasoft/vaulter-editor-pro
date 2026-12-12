@@ -104,6 +104,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                         'kind' => $s->sourceKind,
                         'node' => $s->sourceNodeId,
                         'rev' => $s->sourceRevisionId,
+                        'selector' => $s->sourceSelector,
                         'sha' => $s->valueSha256,
                     ],
                     $input->sources,

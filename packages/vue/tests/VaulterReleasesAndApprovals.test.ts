@@ -216,6 +216,19 @@ describe('WP-E4: reviewClient holds/approvals/releases, VaulterPageBreak & UI co
     wrapper.unmount()
   })
 
+  it('accepts a host vote without asking the browser for an event hash or a workflow version', async () => {
+    const adapter = {
+      recordOutcome: vi.fn(async (_node: string, _approval: string, _vote: { state: 'approved' | 'rejected' }, _key: string) => {
+        throw new ReviewApiError({ status: 409, code: 'revision_approval_conflict', title: 'Closed' })
+      }),
+      list: vi.fn(async () => []),
+    }
+    const result = await recordApprovalOutcome(adapter, 'd1', 'a1', { state: 'approved' }, 'vote-1')
+    expect(result).toEqual({ kind: 'conflict', approval: null })
+    expect(adapter.recordOutcome).toHaveBeenCalledExactlyOnceWith('d1', 'a1', { state: 'approved' }, 'vote-1')
+    expect(adapter.list).toHaveBeenCalledExactlyOnceWith('d1')
+  })
+
   it('distinguishes a receipt from a missing assignment after a conflict', async () => {
     const receipt = { id: 'a1', state: 'rejected', source_version: 2 }
     const fetch = vi.fn()
