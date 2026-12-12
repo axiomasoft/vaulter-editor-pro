@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\EditorPro\Tests\E2E;
 
+use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -11,6 +12,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Vaulter\Database\VaulterDatabase;
 use Vaulter\Drive\Contracts\DriveHandle;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
@@ -140,8 +142,8 @@ final class ReviewInbox
         if (! Schema::hasTable(self::TABLE)) {
             return response()->json(['error' => 'unavailable'], 404);
         }
-        $result = DB::transaction(function () use ($request, $id) {
-            $task = DB::table(self::TABLE)->lockForUpdate()->find($id);
+        $result = app(VaulterDatabase::class)->transaction(function (Connection $db) use ($request, $id) {
+            $task = $db->table(self::TABLE)->lockForUpdate()->find($id);
             $card = $this->open($task);
             if ($card === null) {
                 return response()->json(['error' => 'unavailable'], 404);
@@ -151,7 +153,7 @@ final class ReviewInbox
                 return response()->json(['error' => 'refresh'], 409);
             }
             $task->voter = $task->reviewer;
-            DB::table(self::TABLE)->where('id', $id)->update(['voter' => $task->voter, 'version' => ++$task->version]);
+            $db->table(self::TABLE)->where('id', $id)->update(['voter' => $task->voter, 'version' => ++$task->version]);
 
             return $task;
         });
@@ -166,11 +168,11 @@ final class ReviewInbox
     public function delegate(string $id): JsonResponse
     {
         abort_unless((string) auth()->id() === '1', 403);
-        $task = DB::transaction(static function () use ($id) {
-            $task = DB::table(self::TABLE)->lockForUpdate()->find($id);
+        $task = app(VaulterDatabase::class)->transaction(static function (Connection $db) use ($id) {
+            $task = $db->table(self::TABLE)->lockForUpdate()->find($id);
             abort_unless($task && $task->voter === null && $task->reviewer === '2', 409);
             $task->reviewer = '3';
-            DB::table(self::TABLE)->where('id', $id)->update(['reviewer' => '3', 'version' => ++$task->version]);
+            $db->table(self::TABLE)->where('id', $id)->update(['reviewer' => '3', 'version' => ++$task->version]);
 
             return $task;
         });
