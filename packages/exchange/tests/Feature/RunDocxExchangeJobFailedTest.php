@@ -6,6 +6,8 @@ use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
+use Packman\Context\Contracts\ContextResolverInterface;
+use Packman\Context\Data\ScopeRef;
 use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Configuration\TenancyOptions;
 use Vaulter\Contracts\Tenancy\TenantResolver;
@@ -23,6 +25,7 @@ use Vaulter\EditorPro\Exchange\ExchangeManager;
 use Vaulter\EditorPro\Exchange\Jobs\RunDocxExchangeJob;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Tests\TestCase;
+use Vaulter\Tenancy\PackmanTenantResolver;
 use Vaulter\Tenancy\RestoreTenantContext;
 use Vaulter\Testing\Tenancy\MutableTenantResolver;
 
@@ -184,6 +187,36 @@ it('ignores stale delivery scopes on execution and terminal failure', function (
         Context::scope(fn () => $verify($worker), [RestoreTenantContext::CONTEXT_KEY => $worker->tenantId]);
     }
     $resolver->tenant = $worker->tenantId;
+    $worker->failed(new RuntimeException('exhausted'));
+    expect($jobs->findById($worker->jobId)?->state)->toBe(ExchangeJobState::Failed);
+});
+
+it('fails closed on missing, central or foreign Packman host scopes without hydrated Context', function (): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    $worker = registerExportJob($this, 'host-strict-delivery');
+    $jobs = app(ExchangeJobRepository::class);
+    $actors = Mockery::mock(ExchangeActorResolver::class);
+    $actors->shouldNotReceive('resolve');
+    $host = new class implements ContextResolverInterface
+    {
+        public ?ScopeRef $scope = null;
+
+        public function current(): ?ScopeRef
+        {
+            return $this->scope;
+        }
+    };
+    app()->instance(TenantResolver::class, new PackmanTenantResolver($host));
+    app()->instance(TenancyOptions::class, new TenancyOptions(true, PackmanTenantResolver::class));
+
+    foreach ([null, new ScopeRef('global'), new ScopeRef('elsewhere')] as $scope) {
+        $host->scope = $scope;
+        $worker->handle(app(Vaulter::class), $actors, $jobs);
+        $worker->failed(new RuntimeException('abandoned'));
+        expect($jobs->findById($worker->jobId)?->state)->toBe(ExchangeJobState::Queued);
+    }
+
+    $host->scope = new ScopeRef($worker->tenantId);
     $worker->failed(new RuntimeException('exhausted'));
     expect($jobs->findById($worker->jobId)?->state)->toBe(ExchangeJobState::Failed);
 });

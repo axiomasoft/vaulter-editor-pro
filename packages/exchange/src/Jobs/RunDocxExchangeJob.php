@@ -101,7 +101,9 @@ final class RunDocxExchangeJob implements ShouldBeUnique, ShouldQueue
     private function matchesDelivery(ExchangeJobRepository $jobs): bool
     {
         $context = Container::getInstance()->make(RestoreTenantContext::class);
-        if ($this->driveId !== Str::after($this->projectScope, ':') || ! $context->matches($this->tenantId)) {
+        if (! str_contains($this->projectScope, ':')
+            || $this->driveId !== Str::after($this->projectScope, ':')
+            || ! $context->matches($this->tenantId)) {
             return false;
         }
 
