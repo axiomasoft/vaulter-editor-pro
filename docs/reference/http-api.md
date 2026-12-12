@@ -20,7 +20,7 @@ See [Workflows assignments and conflicting decisions](../guides/workflow-approva
 | POST | `review/documents/{node}/revisions/{revision}/holds` | `review.holds.store` | yes | Acquire a named retention hold (`hold_reason`, `owner_type`, `owner_ref`, `expires_at`) |
 | DELETE | `review/documents/{node}/holds/{hold}` | `review.holds.destroy` | yes | Release a retention hold (`release_retention`) |
 | GET | `review/documents/{node}/approvals` | `review.approvals.index` | | List revision approval bindings with companion source digests |
-| POST | `review/documents/{node}/revisions/{revision}/approvals` | `review.approvals.store` | yes | Bind an external approval assignment and freeze companion sources |
+| POST | `review/documents/{node}/revisions/{revision}/approvals` | `review.approvals.store` | yes | Bind an assignment and freeze sources. Optional `retain_until` limits [retention](../guides/workflow-approvals.md#retention) independently of `due_at`. |
 | POST | `review/documents/{node}/approvals/{approval}/outcome` | `review.approvals.outcome` | yes | Record a monotonic approval state transition or reassignment |
 | GET | `review/documents/{node}/revisions/{revision}/preview` | `review.revisions.preview` | | Read-only content of a revision |
 | GET | `review/documents/{node}/compare?from=&to=` | `review.revisions.compare` | | Compare two revisions; `to` omitted or `working` means the working document |

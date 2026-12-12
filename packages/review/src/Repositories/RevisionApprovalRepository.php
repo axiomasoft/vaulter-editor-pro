@@ -353,7 +353,7 @@ final readonly class RevisionApprovalRepository
             return DateTimeImmutable::createFromInterface($value);
         }
         if (is_string($value) && $value !== '') {
-            return CarbonImmutable::parse($value)->toDateTimeImmutable();
+            return CarbonImmutable::parse($value, 'UTC')->toDateTimeImmutable();
         }
 
         return null;

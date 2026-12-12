@@ -209,6 +209,12 @@ it('creates verifiable DOCX releases with frozen workbook sources, multi-user AC
     $this->getJson("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}/file")
         ->assertConflict()
         ->assertJsonPath('code', 'exchange_release_revoked');
+
+    $this->withHeaders(['Idempotency-Key' => 'rel-revoke-again'])
+        ->postJson("api/vaulter/v1/documents/{$reportNode->id}/releases/{$releaseId}/revoke")
+        ->assertOk()->assertJsonPath('data.revoke_reason', 'Superseded');
+    $docs->snapshot($reportNode, 'After withdrawal');
+    expect(collect($docs->revisions($reportNode)->items)->pluck('id')->all())->not->toContain($rev1->id);
 });
 
 it('supports ExchangeFormat::Pdf via DocumentPdfExporter SPI and fails cleanly when unbound', function (): void {

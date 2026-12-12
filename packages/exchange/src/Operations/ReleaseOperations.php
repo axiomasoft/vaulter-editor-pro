@@ -37,6 +37,7 @@ use Vaulter\EditorPro\Exchange\Idempotency\DocumentReleaseReceiptCodec;
 use Vaulter\EditorPro\Exchange\Idempotency\ExchangeJobReplayAuthorizer;
 use Vaulter\EditorPro\Exchange\Repositories\DocumentReleaseRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeReleaseRevisionProtection;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
 use Vaulter\Idempotency\IdempotentWrite;
@@ -45,6 +46,7 @@ use Vaulter\Media\ValueObjects\Cas\BlobScope;
 use Vaulter\Modules\ModuleId;
 use Vaulter\Operations\OperationRunner;
 use Vaulter\Operations\OperationSpec;
+use Vaulter\Support\Identity;
 
 /**
  * Verifiable immutable release artifacts (`v_document_releases`) with frozen embedded sources,
@@ -108,9 +110,6 @@ final readonly class ReleaseOperations implements DriveExtension
         DocumentRevisionSnapshot|string|int|null $revision = null,
         CreateReleaseInput $input = new CreateReleaseInput,
     ): DocumentReleaseData {
-        if ($input->expiresAt !== null && $input->expiresAt <= Carbon::now()->toImmutable()) {
-            throw ExchangeException::invalidCommand('expires_at must be in the future.', 'invalid_expires_at');
-        }
         if (! in_array($input->format->value, $this->options->formats, true)) {
             throw ExchangeException::formatDisabled($input->format->value);
         }
@@ -148,6 +147,9 @@ final readonly class ReleaseOperations implements DriveExtension
             new OperationSpec('exchange.releases.create', new ModuleId('exchange')),
             $this->context->operation,
             function () use ($document, $revisionArg, $input, $profileId): DocumentReleaseData {
+                if ($input->expiresAt !== null && $input->expiresAt->getTimestamp() <= Carbon::now()->getTimestamp()) {
+                    throw ExchangeException::invalidCommand('expires_at must be in the future.', 'invalid_expires_at');
+                }
                 $drive = $this->activeDrive();
                 $driveSnap = $drive->snapshot();
                 $nodeSnap = $drive->nodes()->find($document);
@@ -275,6 +277,12 @@ final readonly class ReleaseOperations implements DriveExtension
                         $resolvedSources,
                     ),
                 ]);
+
+                // A concurrent prune can have won during conversion. Take the same locks as
+                // Documents now and read the actual rows, even under repeatable read.
+                $docs->lockForRelatedWrite($nodeSnap->id);
+                $this->lockRevision($docMeta['id'], $revisionMeta->id, 'vaulter/rich-text');
+                $this->lockWorkbookSources($drive, $resolvedSources);
 
                 $blobScope = BlobScope::forUpload('tenant', $driveSnap->tenantId, $driveSnap->id);
                 $artifactBlob = ExchangeBlobWriter::commitBytes(
@@ -406,6 +414,50 @@ final readonly class ReleaseOperations implements DriveExtension
         );
 
         return $revoked;
+    }
+
+    /** @param list<ResolvedEmbeddedSource> $sources */
+    private function lockWorkbookSources(DriveHandle $drive, array $sources): void
+    {
+        $workbooks = [];
+        foreach ($sources as $source) {
+            if ($source->sourceKind !== ExchangeReleaseRevisionProtection::WORKBOOK) {
+                continue;
+            }
+            if ($source->sourceRevisionId === null || ! $this->lookup->fitsKey($source->sourceNodeId)
+                || ! $this->lookup->fitsKey($source->sourceRevisionId)) {
+                throw ExchangeException::sourceUnavailable('workbook_revision_unavailable');
+            }
+            $workbooks[$source->sourceNodeId][] = $source;
+        }
+
+        ksort($workbooks, SORT_STRING);
+        foreach ($workbooks as $nodeId => $references) {
+            $this->documents->in($drive)->lockForRelatedWrite($nodeId);
+            $document = $this->lookup->documentForNode($nodeId);
+            $locked = [];
+            foreach ($references as $source) {
+                $revision = $source->sourceRevisionId ?? throw ExchangeException::sourceUnavailable('workbook_revision_unavailable');
+                if (Identity::stringify($document['node_id']) !== $source->sourceNodeId
+                    || ! $this->sourceAccess->allowsSource($this->context, $source->sourceKind, $source->sourceNodeId, $revision, $source->sourceSelector)) {
+                    throw ExchangeException::sourceAccessDenied($source->sourceNodeId, 'embedded_source_access_denied');
+                }
+                if (! isset($locked[$revision])) {
+                    $this->lockRevision($document['id'], $revision, 'vaulter/spreadsheet');
+                    $locked[$revision] = true;
+                }
+            }
+        }
+    }
+
+    private function lockRevision(int|string $documentId, string $revisionId, string $type): void
+    {
+        $id = $this->lookup->connection()->table($this->lookup->table('document_revisions'))
+            ->where('document_id', $documentId)->where('id', $revisionId)
+            ->where('type', $type)->sharedLock()->value('id');
+        if ($id === null || Identity::stringify($id) !== $revisionId) {
+            throw ExchangeException::sourceUnavailable('revision_not_found');
+        }
     }
 
     private function drive(): DriveHandle

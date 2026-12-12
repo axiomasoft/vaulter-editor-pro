@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Documents\DocumentsManager;
+use Vaulter\Documents\Exceptions\DocumentRevisionNotFoundException;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
@@ -17,6 +18,45 @@ use Vaulter\EditorPro\Review\Enums\ApprovalState;
 use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\ReviewManager;
 use Vaulter\Testing\Concurrency\ForkRace;
+
+it('serializes an expiring assignment against pruning the same checkpoint', function (): void {
+    ForkRace::skipUnlessSupported($this);
+    config()->set('vaulter-documents.revisions.limit', 1);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $node = $docs->create('Retention race');
+    $revision = $docs->snapshot($node, 'Race');
+    $docs->snapshot($node, 'Head');
+    $port = app(ReviewManager::class)->approvals($drive);
+    $results = ForkRace::run([
+        static function () use ($node, $revision, $port): string {
+            try {
+                return $port->bind($node, $revision, new BindRevisionApprovalInput(
+                    'workflows', 'race', 'user:1', retainUntil: new DateTimeImmutable('+1 hour'),
+                ))->id;
+            } catch (DocumentRevisionNotFoundException) {
+                return 'pruned';
+            }
+        },
+        static function () use ($node, $docs): string {
+            return $docs->snapshot($node, 'Triggers prune')->id;
+        },
+    ]);
+    expect(array_column($results, 'message'))->toBe([null, null]);
+    $outcome = $results[0]['value'];
+    $holds = app(ReviewManager::class)->holds($drive)->list($node);
+    if ($outcome === 'pruned') {
+        expect($holds)->toBe([])->and($port->list($node))->toBe([]);
+        expect(fn () => $docs->content($node, $revision))->toThrow(DocumentRevisionNotFoundException::class);
+
+        return;
+    }
+    expect($docs->content($node, $revision)->revision?->id)->toBe($revision->id)
+        ->and($port->list($node)[0]->id)->toBe($outcome)
+        ->and($holds[0]->id)->toBe($port->list($node)[0]->holdId);
+})->group('engine:pgsql');
 
 it('accepts one of two concurrent outcomes and lets the other window read the decision', function (): void {
     ForkRace::skipUnlessSupported($this);

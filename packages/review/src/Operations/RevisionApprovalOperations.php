@@ -98,6 +98,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                 'anchor_block_id' => $input->anchorBlockId,
                 'anchor_comment_id' => $input->anchorCommentId,
                 'due_at' => $input->dueAt?->format(DateTimeImmutable::ATOM),
+                ...($input->retainUntil === null ? [] : ['retain_until' => $input->retainUntil->format(DateTimeImmutable::ATOM)]),
                 'source_version' => $input->sourceVersion,
                 'sources' => array_map(
                     static fn ($s): array => [
@@ -135,6 +136,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
 
                 $tenantId = $this->lookup->tenantForDocument($revisionMeta->documentId);
                 $digest = $this->approvals->canonicalDigest($revisionMeta->id, $revisionMeta->contentHash, $input);
+                $this->lockWorkbookSources($drive, $input);
 
                 $existing = $this->approvals->findExistingForAssignment($tenantId, $input->externalSystem, $input->externalAssignmentId);
                 if ($existing !== null) {
@@ -144,7 +146,13 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                         && $existing->anchorBlockId === $input->anchorBlockId
                         && $existing->anchorCommentId === $input->anchorCommentId
                         && $existing->sourceVersion === $input->sourceVersion
+                        && $existing->dueAt?->getTimestamp() === $input->dueAt?->getTimestamp()
                         && hash_equals($existing->snapshotDigest, $digest)) {
+                        $active = $existing->holdId === null ? null : $this->holds->findActive($existing->holdId, $existing->documentId);
+                        if ($active === null || $active->expiresAt?->getTimestamp() !== $input->retainUntil?->getTimestamp()) {
+                            throw RevisionApprovalConflictException::because('Assignment retention changed or ended.', 'approval_retention_conflict');
+                        }
+
                         return $existing;
                     }
 
@@ -160,14 +168,15 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                     tenantId: $tenantId,
                     reason: HoldReason::ApprovalAssignment,
                     ownerType: 'review.approval',
-                    ownerRef: $input->externalSystem.':'.$input->externalAssignmentId,
+                    ownerRef: self::assignmentRef($input),
                     sourceGeneration: $revisionMeta->epoch,
                     sourcePosition: $revisionMeta->stateVersion,
                     contentSha256: $revisionMeta->contentHash,
                     heldBySubject: $this->actorSubject(),
+                    expiresAt: $input->retainUntil,
                 );
 
-                if ($this->options->enforceRetention && ! $revisionMeta->keepForever) {
+                if ($this->options->enforceRetention && $input->retainUntil === null && ! $revisionMeta->keepForever) {
                     $systemDrive = $this->vaulter->findDriveById($this->context->operation->scope->id);
                     if ($systemDrive !== null) {
                         $this->documents->in($systemDrive->asSystem('review.approval_retention'))
@@ -323,6 +332,49 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
     {
         if ($drive->snapshot()->status !== DriveStatus::Active) {
             throw DriveArchivedException::forDrive($drive->snapshot()->id);
+        }
+    }
+
+    private static function assignmentRef(BindRevisionApprovalInput $input): string
+    {
+        $ref = $input->externalSystem.':'.$input->externalAssignmentId;
+
+        return strlen($ref) <= 191 && ! str_contains($input->externalSystem, ':')
+            ? $ref
+            : hash('sha256', json_encode([$input->externalSystem, $input->externalAssignmentId], JSON_THROW_ON_ERROR));
+    }
+
+    private function lockWorkbookSources(DriveHandle $drive, BindRevisionApprovalInput $input): void
+    {
+        $workbooks = [];
+        foreach ($input->sources as $source) {
+            if ($source->sourceKind !== RevisionHoldRepository::WORKBOOK) {
+                continue;
+            }
+            if (! $this->options->enforceRetention || $source->sourceRevisionId === null
+                || ! $this->lookup->fitsKey($source->sourceNodeId) || ! $this->lookup->fitsKey($source->sourceRevisionId)) {
+                throw RevisionApprovalConflictException::because('Workbook retention is unavailable.', 'workbook_revision_unavailable');
+            }
+            $workbooks[$source->sourceNodeId][$source->sourceRevisionId] = $source;
+        }
+
+        // Every assignment takes the text lock first, then each workbook in the same order.
+        ksort($workbooks, SORT_STRING);
+        foreach ($workbooks as $nodeId => $sources) {
+            $this->documents->forContext($this->context)->lockForRelatedWrite($nodeId);
+            $node = $drive->nodes()->find($nodeId);
+            if ($node->trashedAt !== null || ! ($drive->nodes()->abilities($node)->flags[Ability::Download->value] ?? false)) {
+                throw PermissionDeniedException::forAbility(Ability::Download->value);
+            }
+            $document = $this->lookup->documentForNode($nodeId);
+            foreach ($sources as $source) {
+                $id = $this->lookup->connection()->table($this->lookup->table('document_revisions'))
+                    ->where('document_id', $document['id'])->where('id', $source->sourceRevisionId)
+                    ->where('type', 'vaulter/spreadsheet')->sharedLock()->value('id');
+                if ($node->id !== $source->sourceNodeId || $id === null || Identity::stringify($id) !== $source->sourceRevisionId) {
+                    throw RevisionApprovalConflictException::because('The selected workbook revision is unavailable.', 'workbook_revision_unavailable');
+                }
+            }
         }
     }
 

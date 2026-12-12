@@ -23,5 +23,6 @@ final readonly class BindRevisionApprovalInput
         public ?DateTimeImmutable $dueAt = null,
         public int $sourceVersion = 1,
         public array $sources = [],
+        public ?DateTimeImmutable $retainUntil = null,
     ) {}
 }

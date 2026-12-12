@@ -197,3 +197,48 @@ existing workflow store and an outbox with durable retries. Preserve the
 human voter's identity there. No package schema changes are required.
 To roll back, hide the example entry point, keep the direct route restriction
 and use the host's own review screen for outstanding tasks.
+
+## Retention
+
+Every reason protects a particular checkpoint. Access still requires current permissions
+on the text and all sources. A hold cannot restore deleted content or grant access.
+Install both source lookup index migrations before enabling workbook assignments and releases.
+
+| Owner | Scope | End of protection |
+| --- | --- | --- |
+| Review assignment | Text revision and each local workbook revision | Explicit hold release or `retainUntil` (`retain_until` over HTTP). Omit for indefinite retention. `dueAt` is the voting deadline. Delegation and the vote keep the evidence. |
+| Review manual, comment, review base, exchange source and report holds | One named revision per owner and reference | Explicit release or `expiresAt`. Use a separate owner reference for each reason. The owner type `review.approval` is reserved for assignments. |
+| Legacy pin | One text revision | Unpin or pin expiry |
+| Host publication (Vaulter OfficePublications) | Original and reader copy, plus attachment under host file policy | Publication deadline. Withdrawal immediately ends reader access. Register the host prune protection independently. |
+| Exchange release | Text revision and each local workbook revision | Revocation or release expiry. Purge expired releases and reconcile orphaned Media pins. |
+
+Use UTC deadlines at whole-second precision. At the deadline the reason no longer protects
+the checkpoint. For example, pass `dueAt: $voteDeadline, retainUntil: $evidenceDeadline`
+to `BindRevisionApprovalInput`. Set the latter far enough beyond the vote for the release
+to commit. When the evidence window ends, retain the authoritative decision in Workflows.
+Approval rows can disappear with a pruned text revision. A receipt records an earlier result.
+Check current holds before acting on it.
+
+Keep `pins.enforce_retention` enabled. Legacy indefinite Review holds and pins may set
+Documents' shared `keep_forever` flag. Only request `releaseRetention: true` when the
+storage owner approves clearing that flag and there is no independent permanent retention.
+Releasing a timed hold leaves the flag untouched. Repeating a release on a retained row
+returns false (HTTP 204) without a second event. A missing row is still a 404.
+Restore evaluates current deadlines on the original revision IDs. It never copies expired
+or released reasons onto a new head. Other protections and the Documents history limit
+still apply after the last reason ends.
+
+For a local workbook use `sheets.workbook_revision`, the canonical node ID and the
+Documents revision ID for a `vaulter/spreadsheet` checkpoint on this drive. Each
+manifest source inherits the active parent reason. Review and Exchange lock the text
+and then the workbooks in node order. If pruning won, the operation fails atomically.
+A restored database needs a consistent snapshot of Documents, Review, Exchange and
+Media. Reconcile current owner records and deadlines before resuming pruning.
+For rollback pause pruning before deploying a version unaware of the workbook references.
+
+The Sheets adapter supplies a selector with `sheet_id`, `table_id`, ordered `row_ids`
+and `column_ids`, plus `calculated_position` in the resolved value and
+`value_sha256` from its `value_digest`. Verify position, selector and value with
+the source owner before approval and release. Retention validates checkpoint identity.
+Opaque source kinds such as `sheets.cell` and `sheets.workbook_ref` continue to
+require retention by their external owner.

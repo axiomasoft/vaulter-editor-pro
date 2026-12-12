@@ -86,8 +86,11 @@ final readonly class DocumentReleaseRepository
 
             $id = (string) Str::uuid7();
             $nowDb = $this->lookup->dbNow($conn);
+            if ($expiresAt !== null && $expiresAt->getTimestamp() <= (new DateTimeImmutable($nowDb))->getTimestamp()) {
+                throw ExchangeException::invalidCommand('Release expired during conversion.', 'invalid_expires_at');
+            }
             $expiresDb = $expiresAt !== null
-                ? Carbon::instance($expiresAt)->utc()->format('Y-m-d H:i:s.uP')
+                ? Carbon::instance($expiresAt)->utc()->format('Y-m-d H:i:s.000000P')
                 : null;
 
             $conn->table($releasesTable)->insert([

@@ -15,6 +15,7 @@ use Vaulter\Drive\Exceptions\Nodes\InvalidCursorException;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
 use Vaulter\EditorPro\Review\Data\RevisionPinData;
 use Vaulter\EditorPro\Review\Enums\PinReason;
+use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
 use Vaulter\EditorPro\Review\Models\DocumentRevisionPin;
 use Vaulter\Support\Identity;
 
@@ -33,6 +34,7 @@ final readonly class RevisionPinRepository implements RevisionPruneProtection
         return array_values(array_map(
             Identity::stringify(...),
             DocumentRevisionPin::query()->where('document_id', $documentId)
+                ->sharedLock()
                 ->where(static fn ($query) => $query->whereNull('expires_at')->orWhere('expires_at', '>', Carbon::now()))
                 ->pluck('revision_id')
                 ->all(),
@@ -50,6 +52,9 @@ final readonly class RevisionPinRepository implements RevisionPruneProtection
         ?DateTimeImmutable $expiresAt = null,
     ): RevisionPinData {
         $now = Carbon::now()->toImmutable();
+        if ($expiresAt !== null && $expiresAt->getTimestamp() <= $now->getTimestamp()) {
+            throw InvalidAnchorSelectorException::because('Retention elapsed before the revision was locked.', 'invalid_expires_at');
+        }
         $existing = $this->findModel($revisionId, $documentId);
 
         if ($existing instanceof DocumentRevisionPin) {
