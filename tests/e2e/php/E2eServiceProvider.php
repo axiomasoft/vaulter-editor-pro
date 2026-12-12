@@ -126,6 +126,8 @@ final class E2eServiceProvider extends ServiceProvider
             });
         }
 
+        ReviewInbox::routes();
+
         Route::get('/e2e/health', static fn () => response()->json(['status' => 'ok']));
 
         Route::post('/e2e/setup', static function (Request $request) {

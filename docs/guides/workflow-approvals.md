@@ -144,3 +144,56 @@ host fixture with an atomic version check. Both windows read the owner's decisio
 before a worker delivers it twice to Review. The result is one projection event.
 The fixture exercises the integration contract. Qualify the actual Workflows
 service and its policy separately in the host environment.
+
+## Open an assignment from the inbox
+
+The [inbox example](../../tests/e2e/frontend/ReviewInbox.vue) opens a notification
+by opaque assignment ID. The [test host](../../tests/e2e/php/ReviewInbox.php)
+owns the assignment in PostgreSQL. Only the authenticated assignee may open
+or approve it. Resolve the notification through this endpoint each time.
+Keep the document ID, any source selectors and all text out of notifications.
+
+1. Look up a pending task in the actor's current tenant. Use the actor's
+   drive to resolve the binding. Check the revision, snapshot digest,
+   reviewer and version against the owner. Hide the task when the projection
+   lags. This example only handles a document with no companion sources.
+   Reject unsupported sources until their own readers can authorize them.
+2. Call `$review->pins($viewer)->compare($node, $assignedRevision)`.
+   The first document is the assigned checkpoint. The second is the working
+   draft. In this example both have the same document read policy. If the
+   actor may only see the first, use `preview($node, $assignedRevision)`
+   and omit the draft. The hold on this checkpoint comes from the approval
+   binding. Opening the comparison requires no new pin or write.
+3. Render the checkpoint and the draft in separate read-only panes.
+   The example marks deletions with strikethrough, underlines additions and
+   requires the reviewer to acknowledge the displayed revision. Switching
+   layouts clears this acknowledgement. The Vue fix restores the base text
+   on returning to side-by-side mode. Existing props and events still apply.
+4. Sign the comparison with a server key. Cover the task, actor, version,
+   revision, snapshot digest and draft hash. On submission lock the task,
+   reauthorize, recompute the comparison and verify its signature and the
+   requested revision. This ties the vote to the comparison delivered to that
+   actor. An acknowledgement cannot establish how carefully a person read it.
+5. On reassignment or revocation clear the old screen and refresh the inbox.
+   The example also refreshes on focus and page restoration. In a live host,
+   invalidate immediately on assignment and access events. Use the same
+   refresh after a conflict. Reconcile an unknown outcome with Workflows
+   before offering another decision.
+
+Run the example on an isolated test machine with PHP 8.4, PostgreSQL 18 tools,
+Node 26, Playwright Chromium and the installed sibling packages. From the
+repository root, with the database environment variables unset so the harness
+creates a disposable cluster, run the following command.
+
+```sh
+node_modules/.bin/playwright test -c tests/e2e/playwright.config.mjs review-inbox review-history
+```
+
+The stand uses a single tenant, fixtures for identity and an immediate
+post-commit delivery. Its test-only user query parameter, HTTP headers,
+schema setup and application key belong exclusively in this isolated stand.
+In production use the authenticated session, CSRF protection, the host's
+existing workflow store and an outbox with durable retries. Preserve the
+human voter's identity there. No package schema changes are required.
+To roll back, hide the example entry point, keep the direct route restriction
+and use the host's own review screen for outstanding tasks.

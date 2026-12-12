@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import ReviewInbox from './ReviewInbox.vue'
 import { Editor, EditorContent } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import Collaboration from '@tiptap/extension-collaboration'
@@ -381,6 +382,7 @@ onBeforeUnmount(() => {
       <span data-testid="current-generation">{{ currentGeneration }}</span>
     </header>
 
+    <ReviewInbox v-if="mode === 'inbox'" />
     <section v-if="mode === 'comments'" class="e2e-grid">
       <div>
         <div style="margin-bottom: 8px; display: flex; gap: 8px;">
