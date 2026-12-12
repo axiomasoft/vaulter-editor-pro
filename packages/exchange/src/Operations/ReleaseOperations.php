@@ -147,8 +147,8 @@ final readonly class ReleaseOperations implements DriveExtension
         if (array_key_exists('resolved_sources', $input->options) || array_key_exists('resolvedSources', $input->options)) {
             throw ExchangeException::invalidCommand('Only the server can resolve source values.', 'reserved_source_options');
         }
-        if ($input->approvalId !== null && ($revisionArg === null || $input->options !== [])) {
-            throw ExchangeException::invalidCommand('An approved release requires an explicit revision and its original projection.', 'approval_projection');
+        if (($input->approvalId !== null || $input->recipientSubject !== null) && ($revisionArg === null || $input->options !== [])) {
+            throw ExchangeException::invalidCommand('An approved or named release requires an explicit revision and its original projection.', 'approval_projection');
         }
 
         $idempotency = new IdempotentWrite(
@@ -267,15 +267,16 @@ final readonly class ReleaseOperations implements DriveExtension
                 ];
 
                 // Current discussions and section metadata can belong to a newer draft.
-                $sections = $input->approvalId !== null ? [] : (isset($input->options['sections'])
+                $fixedProjection = $input->approvalId !== null || $input->recipientSubject !== null;
+                $sections = $fixedProjection ? [] : (isset($input->options['sections'])
                     ? self::listOfStringMaps($input->options['sections'])
                     : $this->reviewState->loadSections($docMeta['id'], $revisionMeta->epoch));
-                $discussions = $input->approvalId !== null ? [] : (isset($input->options['discussions'])
+                $discussions = $fixedProjection ? [] : (isset($input->options['discussions'])
                     ? self::listOfStringMaps($input->options['discussions'])
                     : $this->reviewState->loadDiscussions($drive, $nodeSnap->id, $docMeta['id'], $revisionMeta->epoch));
 
                 $runtimeOptions = $input->options;
-                if ($input->approvalId !== null) {
+                if ($fixedProjection) {
                     $runtimeOptions['projection'] = 'original';
                 }
                 if ($sourceReplacements !== []) {

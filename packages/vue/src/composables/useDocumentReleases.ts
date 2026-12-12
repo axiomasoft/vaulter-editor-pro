@@ -45,8 +45,12 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
   const error = shallowRef<ReviewApiError | Error | null>(null)
   const sourceAccessDenied = ref(false)
   let listVersion = 0
-  watch(() => toValue(options.nodeId), () => {
+  function invalidateList() {
     ++listVersion
+    loading.value = false
+  }
+  watch(() => toValue(options.nodeId), () => {
+    invalidateList()
     releases.value = []
     error.value = null
     sourceAccessDenied.value = false
@@ -66,7 +70,7 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
     sourceAccessDenied.value = err instanceof ReviewApiError && err.code === 'exchange_source_access_denied'
     if (err instanceof ReviewApiError && (sourceAccessDenied.value || [401, 403, 404, 410].includes(err.status)
       || err.code === 'exchange_release_revoked')) {
-      ++listVersion
+      invalidateList()
       releases.value = []
     }
     throw err
@@ -84,9 +88,10 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
       releases.value = items
       return items
     } catch (caught) {
+      if (version !== listVersion) return []
       return recordError(caught)
     } finally {
-      loading.value = false
+      if (version === listVersion) loading.value = false
     }
   }
 
@@ -102,7 +107,7 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
         idempotencyKey ?? makeReleaseKey('rel-create'),
       )
       if (node !== toValue(options.nodeId)) throw new Error('The active document changed. Refresh its releases.')
-      ++listVersion
+      invalidateList()
       // Only the recipient's list can confirm that a named delivery belongs here.
       if (!created.recipient_subject) releases.value = [created, ...releases.value.filter((r) => r.id !== created.id)]
       return created
@@ -139,7 +144,7 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
         idempotencyKey ?? makeReleaseKey('rel-revoke'),
       )
       if (node !== toValue(options.nodeId)) throw new Error('The active document changed. Refresh its releases.')
-      ++listVersion
+      invalidateList()
       releases.value = releases.value.map((r) => (r.id === updated.id ? updated : r))
       return updated
     } catch (caught) {

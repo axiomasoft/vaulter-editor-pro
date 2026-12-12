@@ -119,6 +119,26 @@ describe('WP-E4: reviewClient holds/approvals/releases, VaulterPageBreak & UI co
     wrapper.unmount()
   })
 
+  it('ignores a late access refusal from the preceding document', async () => {
+    let finish!: (response: Response) => void
+    const old = new Promise<Response>(resolve => { finish = resolve })
+    const client = createReviewClient({
+      baseUrl: '/api/vaulter/v1',
+      fetch: vi.fn<typeof fetch>(async url => String(url).includes('/doc-1/')
+        ? old
+        : jsonResponse(200, { data: [makeRelease({ document_id: 'doc-2', id: 'release-b' })] })),
+    })
+    const wrapper = mount(VaulterReleaseList, { props: { nodeId: 'doc-1', client } })
+    await wrapper.setProps({ nodeId: 'doc-2' })
+    await wrapper.get('[data-action="refresh-releases"]').trigger('click')
+    await flushPromises()
+    finish(jsonResponse(403, { code: 'exchange_source_access_denied', title: 'Denied' }))
+    await flushPromises()
+    expect(wrapper.find('[data-release-id="release-b"]').exists()).toBe(true)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('publishes releases in VaulterDocxExchange release mode with sourceRevisionId and approvalId', async () => {
     const rel = makeRelease({ format: 'pdf' })
     const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(201, { data: rel }))

@@ -149,6 +149,7 @@ final readonly class ExchangeJobRepository
         }
 
         $row = $this->table()
+            ->useWritePdo()
             ->where([
                 'id' => $jobId,
                 'tenant_id' => $tenantId,

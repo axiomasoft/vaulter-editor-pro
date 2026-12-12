@@ -14,6 +14,7 @@ use Vaulter\Drive\Enums\Access\GrantScope;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
 use Vaulter\EditorPro\Contracts\PdfExportRequest;
@@ -287,11 +288,20 @@ it('limits a named delivery to one identity and one release even with equivalent
             'expires_at' => $deadline->format(DateTimeImmutable::ATOM),
         ], ['Idempotency-Key' => $key])->assertCreated()->json('data.id');
     };
-    $first = $issue($recipient, $revision, 'recipient-a');
     $docs->update($node, ['type' => 'doc', 'content' => [[
         'type' => 'paragraph', 'attrs' => ['blockId' => 'replacement'], 'content' => [['type' => 'text', 'text' => 'New offer']],
     ]]], $revision->stateVersion);
-    $second = $issue($other, $docs->snapshot($node, 'Second offer'), 'recipient-b');
+    $later = $docs->snapshot($node, 'Second offer');
+    // Both versions share an epoch. Loading sections or discussions by epoch
+    // alone could attach private draft B metadata to the delivery of A.
+    DB::enableQueryLog();
+    try {
+        $first = $issue($recipient, $revision, 'recipient-a');
+        expect(implode("\n", array_column(DB::getQueryLog(), 'query')))->not->toContain('document_sections', 'document_comments');
+    } finally {
+        DB::disableQueryLog();
+    }
+    $second = $issue($other, $later, 'recipient-b');
     $this->actingAs($recipient);
     $this->getJson($url)->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $first)
         ->assertJsonPath('data.0.revision_id', $revision->id);
@@ -401,6 +411,21 @@ it('supports ExchangeFormat::Pdf via a verified DocumentPdfExporter SPI and fail
     $dlJob = $this->get("api/vaulter/v1/documents/{$doc->id}/exchange-jobs/{$job->id}/file")->assertOk();
     expect($dlJob->headers->get('Content-Type'))->toBe('application/pdf')
         ->and($dlJob->streamedContent())->toBe($pdfBytes);
+    app()->instance(ContentProtectionPolicy::class, new class implements ContentProtectionPolicy
+    {
+        private int $downloadChecks = 0;
+
+        public function allowsWrite(DriveContext $context, string $nodeId, string $operation): bool
+        {
+            return true;
+        }
+
+        public function allowsExport(DriveContext $context, string $nodeId, string $format): bool
+        {
+            return ++$this->downloadChecks !== 2;
+        }
+    });
+    $this->getJson("api/vaulter/v1/documents/{$doc->id}/exchange-jobs/{$job->id}/file")->assertForbidden();
 
     // PDF release creation + expiry purge also work end-to-end.
     $expiresAt = new DateTimeImmutable('+10 minutes');

@@ -76,6 +76,8 @@ For an approved release send `revision_id`, `approval_id`, `format` and an
 `Idempotency-Key`. A named delivery also takes `recipient_subject` and a future
 `expires_at` with a timezone. Build the subject from the receiving actor's
 `ref()` as `$ref->type.':'.$ref->id`. The creating editor needs Download.
+Named and approved releases require an explicit revision and empty options.
+They exclude live sections and discussions belonging to a later draft.
 An omitted subject retains the ordinary document and source ACLs. A named
 release additionally requires the exact recipient for list, show and download.
 The restriction covers the release endpoints. A grant to read the live document
