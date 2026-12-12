@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Vaulter\Configuration\DatabaseOptions;
+use Vaulter\Configuration\TenancyOptions;
+use Vaulter\Contracts\Tenancy\TenantResolver;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
@@ -22,6 +24,7 @@ use Vaulter\EditorPro\Exchange\Jobs\RunDocxExchangeJob;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Tests\TestCase;
 use Vaulter\Tenancy\RestoreTenantContext;
+use Vaulter\Testing\Tenancy\MutableTenantResolver;
 
 uses(TestCase::class, DatabaseMigrations::class);
 
@@ -171,4 +174,16 @@ it('ignores stale delivery scopes on execution and terminal failure', function (
         ));
     }
     Context::scope(fn () => $verify($worker), [RestoreTenantContext::CONTEXT_KEY => 'another-tenant']);
+
+    $resolver = new MutableTenantResolver;
+    app()->instance(TenantResolver::class, $resolver);
+    app()->instance(TenancyOptions::class, new TenancyOptions(true, $resolver::class));
+    foreach ([null, 'elsewhere'] as $active) {
+        $resolver->tenant = $active;
+        $verify($worker);
+        Context::scope(fn () => $verify($worker), [RestoreTenantContext::CONTEXT_KEY => $worker->tenantId]);
+    }
+    $resolver->tenant = $worker->tenantId;
+    $worker->failed(new RuntimeException('exhausted'));
+    expect($jobs->findById($worker->jobId)?->state)->toBe(ExchangeJobState::Failed);
 });
