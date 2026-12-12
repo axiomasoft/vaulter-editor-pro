@@ -1,3 +1,4 @@
+import { cliLines } from './cliLines'
 import { createHash } from 'node:crypto'
 import { lstat, readFile, writeFile } from 'node:fs/promises'
 import { exportDocx, importDocx, nodeZipReader, setDefaultZipReader } from './node'
@@ -335,40 +336,21 @@ async function readStdinBounded(maxBytes: number): Promise<string> {
 }
 
 async function runPersistentCli(maxBytes: number): Promise<void> {
-  let buffered = ''
-  for await (const chunk of process.stdin) {
-    buffered += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
-    if (Buffer.byteLength(buffered, 'utf8') > maxBytes) {
-      process.stdout.write(`${JSON.stringify(errorPayload('', 'limit_exceeded', `CLI stdin payload exceeded ${maxBytes} bytes.`))}\n`)
-      return
-    }
-    let newlineIdx = buffered.indexOf('\n')
-    while (newlineIdx !== -1) {
-      const line = buffered.slice(0, newlineIdx).trim()
-      buffered = buffered.slice(newlineIdx + 1)
-      if (line.length > 0) {
-        try {
-          const output = await handleExchangeCliRequest(line)
-          process.stdout.write(`${output}\n`)
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err)
-          const code = err instanceof DocxCliInputError ? err.code : 'runtime_failed'
-          process.stdout.write(`${JSON.stringify(errorPayload('', code, message))}\n`)
-        }
+  try {
+    for await (const line of cliLines(process.stdin, maxBytes)) {
+      if (!line) continue
+      try {
+        const output = await handleExchangeCliRequest(line)
+        process.stdout.write(output + '\n')
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        const code = err instanceof DocxCliInputError ? err.code : 'runtime_failed'
+        process.stdout.write(JSON.stringify(errorPayload('', code, message)) + '\n')
       }
-      newlineIdx = buffered.indexOf('\n')
     }
-  }
-  const trailing = buffered.trim()
-  if (trailing.length > 0) {
-    try {
-      const output = await handleExchangeCliRequest(trailing)
-      process.stdout.write(`${output}\n`)
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
-      const code = err instanceof DocxCliInputError ? err.code : 'runtime_failed'
-      process.stdout.write(`${JSON.stringify(errorPayload('', code, message))}\n`)
-    }
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error
+    process.stdout.write(JSON.stringify(errorPayload('', 'limit_exceeded', error.message)) + '\n')
   }
 }
 

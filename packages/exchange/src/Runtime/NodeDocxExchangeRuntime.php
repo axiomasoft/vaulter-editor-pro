@@ -48,7 +48,9 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
         if (is_resource($this->workerProcess)) {
             $status = proc_get_status($this->workerProcess);
             if ($status['running']) {
-                @proc_terminate($this->workerProcess);
+                // This worker belongs exclusively to this bridge. A stuck CLI
+                // can ignore SIGTERM and otherwise hold proc_close indefinitely.
+                @proc_terminate($this->workerProcess, 9);
             }
             @proc_close($this->workerProcess);
         }
@@ -229,17 +231,31 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
         if ($this->options->persistentWorker) {
             $stdout = $this->invokePersistent($stdin."\n");
         } else {
-            $process = new Process([$this->options->nodeBinary, $this->options->cliPath]);
+            $process = new Process($this->command());
             $process->setInput($stdin."\n");
             $process->setTimeout((float) $this->options->runtimeTimeoutSeconds);
-            $process->run();
-
-            $stdout = trim($process->getOutput());
-            if ($stdout === '') {
-                $stderr = trim($process->getErrorOutput());
+            $stdout = '';
+            $stderr = '';
+            $overflow = false;
+            $process->disableOutput();
+            $process->run(function (string $stream, string $chunk) use (&$stdout, &$stderr, &$overflow): void {
+                if ($stream === Process::ERR) {
+                    $stderr .= substr($chunk, 0, 2048 - strlen($stderr));
+                } elseif ($overflow || strlen($stdout) + strlen($chunk) > $this->options->runtimeResponseBytes) {
+                    $overflow = true;
+                } else {
+                    $stdout .= $chunk;
+                }
+            });
+            if ($overflow) {
+                throw ExchangeException::zipLimitExceeded('runtime_response_bytes');
+            }
+            $stdout = trim($stdout);
+            if (! $process->isSuccessful() || $stdout === '') {
+                $stderr = trim($stderr);
                 throw ExchangeException::runtimeFailed(
                     'process_failed',
-                    $stderr !== '' ? $stderr : 'DOCX runtime exited with empty output (code '.$process->getExitCode().').',
+                    $stderr !== '' ? $stderr : 'DOCX runtime exited without a completed response (code '.$process->getExitCode().').',
                 );
             }
         }
@@ -285,6 +301,12 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
         return self::stringKeyMap($decoded);
     }
 
+    /** @return list<string> */
+    private function command(): array
+    {
+        return [$this->options->nodeBinary, '--max-old-space-size='.$this->options->nodeHeapMb, $this->options->cliPath];
+    }
+
     private function createTempFile(string $prefix): string
     {
         $path = tempnam(sys_get_temp_dir(), $prefix);
@@ -301,30 +323,25 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
 
     private function invokePersistent(string $line): string
     {
+        $deadline = hrtime(true) / 1e9 + $this->options->runtimeTimeoutSeconds;
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $reused = is_resource($this->workerProcess);
             $pipes = $this->ensurePersistentWorker();
-            $written = @fwrite($pipes[0], $line);
-            $flushed = @fflush($pipes[0]);
-            if ($written === false || $written !== strlen($line) || $flushed === false) {
-                $this->shutdown();
-                if ($reused && $attempt === 0) {
-                    continue;
-                }
-                throw ExchangeException::runtimeFailed('process_failed', 'Failed to write request to persistent DOCX worker.');
-            }
-
-            $deadline = microtime(true) + (float) $this->options->runtimeTimeoutSeconds;
+            $sent = 0;
+            $stderr = '';
             $buffer = '';
             while (true) {
-                $remaining = $deadline - microtime(true);
+                $remaining = $deadline - hrtime(true) / 1e9;
                 if ($remaining <= 0.0) {
                     $this->shutdown();
                     throw ExchangeException::runtimeFailed('process_timeout', 'Persistent DOCX worker timed out.');
                 }
 
                 $read = [$pipes[1]];
-                $write = null;
+                if (! feof($pipes[2])) {
+                    $read[] = $pipes[2];
+                }
+                $write = $sent < strlen($line) ? [$pipes[0]] : [];
                 $except = null;
                 $sec = (int) floor($remaining);
                 $usec = (int) (($remaining - $sec) * 1_000_000);
@@ -338,17 +355,40 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
                     throw ExchangeException::runtimeFailed('process_timeout', 'Persistent DOCX worker timed out.');
                 }
 
-                $chunk = @fgets($pipes[1]);
+                if (in_array($pipes[2], $read, true)) {
+                    $err = @fread($pipes[2], 65536);
+                    if (is_string($err)) {
+                        $stderr .= substr($err, 0, 2048 - strlen($stderr));
+                    }
+                }
+                if ($write !== []) {
+                    $written = @fwrite($pipes[0], substr($line, $sent, 65536));
+                    if ($written === false) {
+                        $this->shutdown();
+                        if ($reused && $attempt === 0) {
+                            break;
+                        }
+                        throw ExchangeException::runtimeFailed('process_failed', 'Failed to write to persistent DOCX worker.');
+                    }
+                    $sent += $written;
+                }
+                if (! in_array($pipes[1], $read, true)) {
+                    continue;
+                }
+                $chunk = @fgets($pipes[1], 65537);
                 if ($chunk === false) {
-                    $stderr = @stream_get_contents($pipes[2]);
                     $this->shutdown();
                     if ($reused && $attempt === 0) {
                         break;
                     }
-                    $detail = is_string($stderr) && trim($stderr) !== '' ? trim($stderr) : 'Persistent DOCX worker exited unexpectedly.';
+                    $detail = trim($stderr) !== '' ? trim($stderr) : 'Persistent DOCX worker exited unexpectedly.';
                     throw ExchangeException::runtimeFailed('process_failed', $detail);
                 }
 
+                if (strlen($buffer) + strlen($chunk) > $this->options->runtimeResponseBytes) {
+                    $this->shutdown();
+                    throw ExchangeException::zipLimitExceeded('runtime_response_bytes');
+                }
                 $buffer .= $chunk;
                 if (str_ends_with($buffer, "\n")) {
                     $trimmed = trim($buffer);
@@ -381,7 +421,7 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
         ];
         $pipes = [];
         $process = @proc_open(
-            [$this->options->nodeBinary, $this->options->cliPath, '--persistent'],
+            [...$this->command(), '--persistent'],
             $descriptors,
             $pipes,
         );
@@ -396,6 +436,7 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
             throw ExchangeException::runtimeFailed('process_failed', 'Unable to start persistent DOCX worker.');
         }
 
+        stream_set_blocking($pipes[0], false);
         stream_set_blocking($pipes[1], false);
         stream_set_blocking($pipes[2], false);
         $this->workerProcess = $process;

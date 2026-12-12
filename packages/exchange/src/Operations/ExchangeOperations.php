@@ -322,6 +322,26 @@ final readonly class ExchangeOperations implements DriveExtension
         return $this->processor->process($jobId, $this->activeDrive(), $this->context);
     }
 
+    /** True when cancellation won the race with publication, including a retry of the cancellation. */
+    public function cancel(NodeSnapshot|string|int $document, string $jobId): bool
+    {
+        $drive = $this->activeDrive();
+        $node = $drive->nodes()->find($document);
+        if (($drive->nodes()->abilities($node)->flags[Ability::View->value] ?? false) !== true) {
+            throw PermissionDeniedException::forAbility(Ability::View->value);
+        }
+        $meta = $this->lookup->documentForNode($node->id);
+        $job = $this->jobs->findForActor(
+            $meta['tenant_id'],
+            ExchangeLookup::projectScope($this->context),
+            ExchangeLookup::effectiveSubject($this->context),
+            $meta['id'],
+            $jobId,
+        );
+
+        return $this->jobs->cancel($job->id);
+    }
+
     public function status(NodeSnapshot|string|int $document, string $jobId, bool $includePreview = true): ExchangePreviewData
     {
         $drive = $this->activeDrive();

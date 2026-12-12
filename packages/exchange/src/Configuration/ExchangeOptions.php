@@ -27,6 +27,8 @@ final readonly class ExchangeOptions implements OptionsFactory
      * @param  int<1, max>  $leaseSeconds
      * @param  int<1, max>  $jobRetentionSeconds
      * @param  int<1, max>  $runtimeTimeoutSeconds
+     * @param  int<1, max>  $runtimeResponseBytes
+     * @param  int<1, max>  $nodeHeapMb
      */
     public function __construct(
         public array $formats = ['docx'],
@@ -49,6 +51,8 @@ final readonly class ExchangeOptions implements OptionsFactory
         public int $runtimeTimeoutSeconds = 30,
         public bool $persistentWorker = false,
         public bool $pilotSnapshotOnly = false,
+        public int $runtimeResponseBytes = 50 * 1024 * 1024,
+        public int $nodeHeapMb = 512,
     ) {}
 
     /** @param array<array-key, mixed> $config */
@@ -70,6 +74,8 @@ final readonly class ExchangeOptions implements OptionsFactory
             'node_binary',
             'cli_path',
             'runtime_timeout_seconds',
+            'runtime_response_bytes',
+            'node_heap_mb',
             'persistent_worker',
             'pilot_snapshot_only',
         ], $path);
@@ -169,6 +175,8 @@ final readonly class ExchangeOptions implements OptionsFactory
             runtimeTimeoutSeconds: self::positiveInt($config['runtime_timeout_seconds'] ?? null, 30),
             persistentWorker: $persistentWorker,
             pilotSnapshotOnly: $pilotSnapshotOnly,
+            runtimeResponseBytes: self::positiveInt($config['runtime_response_bytes'] ?? null, 50 * 1024 * 1024),
+            nodeHeapMb: self::positiveInt($config['node_heap_mb'] ?? null, 512),
         );
     }
 

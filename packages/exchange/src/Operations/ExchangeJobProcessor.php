@@ -200,9 +200,11 @@ final readonly class ExchangeJobProcessor
             'position' => $job->sourcePosition ?? $headPosition,
         ];
 
+        $started = hrtime(true);
         $result = $this->runtime->importDocx($bytes, $job->profileId, $marker);
 
         $report = $result->report;
+        $report['timings'] = self::timings($job, 'import_ms', $started);
         $report['blocked'] = $result->blocked || ($report['blocked'] ?? false) === true;
         foreach (is_array($report['diagnostics'] ?? null) ? $report['diagnostics'] : [] as $diagnostic) {
             if (is_array($diagnostic) && (($diagnostic['severity'] ?? null) === 'error'
@@ -309,6 +311,7 @@ final readonly class ExchangeJobProcessor
         ));
         $rawOptions = is_array($snapshotPayload['options'] ?? null) ? self::stringMap($snapshotPayload['options']) : [];
 
+        $started = hrtime(true);
         $result = $this->runtime->exportDocx(
             document: $docMap,
             profileId: $job->profileId,
@@ -320,6 +323,7 @@ final readonly class ExchangeJobProcessor
         );
 
         $report = $result->report;
+        $report['timings'] = self::timings($job, 'render_ms', $started);
         if ($sections === [] && $discussions === [] && $revisions === []) {
             $this->recordLoss(
                 $report,
@@ -341,7 +345,9 @@ final readonly class ExchangeJobProcessor
         if ($job->format === ExchangeFormat::Pdf) {
             $renderer = PdfRenderer::resolve($this->container, $this->options)
                 ?? throw ExchangeException::formatDisabled(ExchangeFormat::Pdf->value);
+            $pdfStarted = hrtime(true);
             $pdf = $renderer->convert($artifactBytes, $artifactSha256, $rawOptions);
+            $report['timings']['pdf_ms'] = (hrtime(true) - $pdfStarted) / 1e6;
             $report['pdf'] = [
                 'converter_version' => $renderer->converterVersion,
                 'template_version' => $renderer->templateVersion,
@@ -422,6 +428,18 @@ final readonly class ExchangeJobProcessor
             $reasons[] = $code.' (document): '.$message;
             $report['blocking_reasons'] = $reasons;
         }
+    }
+
+    /** @return array<string, float> */
+    private static function timings(ExchangeJobData $job, string $phase, int|float $started): array
+    {
+        // The claim updates updated_at. On retry the age also includes prior attempts.
+        $age = (float) $job->updatedAt->format('U.u') - (float) $job->createdAt->format('U.u');
+
+        return [
+            'age_at_claim_ms' => max(0.0, $age * 1000),
+            $phase => (hrtime(true) - $started) / 1e6,
+        ];
     }
 
     private function readBlobBounded(string $blobId, int $maxBytes): string
