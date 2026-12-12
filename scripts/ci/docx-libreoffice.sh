@@ -39,6 +39,11 @@ trap cleanup EXIT
 
 LO_PROFILE="file://$WORK_DIR/lo-profile"
 
+# Keep the editable Writer template in source control and the generated DOCX in the isolated profile.
+soffice --headless --nologo --nodefault --nofirststartwizard \
+  "-env:UserInstallation=$LO_PROFILE" --convert-to "docx:Office Open XML Text" \
+  --outdir "$WORK_DIR" "$ROOT_DIR/tests/corpus/docx/d6-budget-approval.fodt" >/dev/null
+
 # format: filename|profile|min_tables|expected_sections|expect_revisions|min_images|min_footnotes|required_phrases_csv
 CORPUS_CASES=(
   "d1-body-table.docx|standard|1|1|0|0|0|D1 Contract Schedule,Plain clause,Bold merged cell"
@@ -47,11 +52,15 @@ CORPUS_CASES=(
   "d3-discussions-libreoffice.docx|discussions|0|1|0|0|0|Clause prefix,Annotated clause suffix,Active range review target"
   "d4-revisions.docx|revisions|0|1|1|0|0|"
   "d5-rich-layout.docx|revisions|1|1|0|1|1|D5 Rich Layout,Bordered Cell A,Quoted paragraph inside blockquote.,const answer = 42;,Italic formatting proposal"
+  "d6-budget-approval.docx|discussions|1|1|0|0|0|Budget approval,Verify the checkpoint,Approved total,41"
 )
 
 for entry in "${CORPUS_CASES[@]}"; do
   IFS='|' read -r filename profile min_tables expected_sections expect_revisions min_images min_footnotes required_phrases <<< "$entry"
   fixture="$ROOT_DIR/tests/corpus/docx/$filename"
+  if [ "$filename" = "d6-budget-approval.docx" ]; then
+    fixture="$WORK_DIR/$filename"
+  fi
   stem="${filename%.docx}"
 
   if [ ! -f "$fixture" ]; then
@@ -155,6 +164,9 @@ function collectModelStats(model) {
   let insertions = 0
   let deletions = 0
   let images = 0
+  let nestedItems = 0
+  let breaks = 0
+  let anchoredTotals = 0
 
   function walk(node) {
     if (!node) return
@@ -166,6 +178,9 @@ function collectModelStats(model) {
     if (typeof node.text === 'string') texts.push(node.text)
     if (node.type === 'table') tables += 1
     if (node.type === 'image') images += 1
+    if (node.attrs?.list?.level > 0) nestedItems += 1
+    if (node.type === 'hardBreak') breaks += 1
+    if (node.text === '41' && node.commentIds?.some(id => model.discussions.some(thread => thread.id === id))) anchoredTotals += 1
     if (node.revision?.kind === 'insert') insertions += 1
     if (node.revision?.kind === 'delete') deletions += 1
     for (const val of Object.values(node)) {
@@ -182,12 +197,20 @@ function collectModelStats(model) {
     insertions,
     deletions,
     images,
+    nestedItems, breaks, anchoredTotals,
     footnotes: model?.footnotes?.length ?? 0,
   }
 }
 
 const origStats = collectModelStats(origResult.model)
 const loStats = collectModelStats(loResult.model)
+if (loPath.endsWith('/d6-budget-approval.docx')) {
+  for (const key of ['nestedItems', 'breaks', 'anchoredTotals']) {
+    if (origStats[key] !== 1 || loStats[key] !== 1) {
+      throw new Error(`D6 ${key}: expected one before and after the Writer round trip`)
+    }
+  }
+}
 const origText = origStats.text
 const loText = loStats.text
 
@@ -223,4 +246,4 @@ console.log(
 JS
 done
 
-echo "All LibreOffice D1-D5 roundtrip checks passed."
+echo "All LibreOffice D1-D6 roundtrip checks passed."

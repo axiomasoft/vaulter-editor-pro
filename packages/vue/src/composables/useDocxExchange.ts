@@ -34,6 +34,7 @@ export interface UseDocxExchangeReturn {
   polling: Ref<boolean>
   applying: Ref<boolean>
   applyConfirmed: Ref<boolean>
+  previewStale: ComputedRef<boolean>
   applyReceipt: ShallowRef<ApplyExchangeReceipt | null>
   error: ShallowRef<ReviewApiError | Error | null>
   diagnosticsReport: ComputedRef<LossReport | null>
@@ -114,6 +115,8 @@ export function useDocxExchange(options: UseDocxExchangeOptions): UseDocxExchang
   const polling = ref(false)
   const applying = ref(false)
   const applyConfirmed = ref(false)
+  const staleJob = ref<string | null>(null)
+  const previewStale = computed(() => staleJob.value !== null && staleJob.value === job.value?.id)
   const applyReceipt = shallowRef<ApplyExchangeReceipt | null>(null)
   const error = shallowRef<ReviewApiError | Error | null>(null)
 
@@ -132,7 +135,7 @@ export function useDocxExchange(options: UseDocxExchangeOptions): UseDocxExchang
     if (!current || current.kind !== 'import' || current.state !== 'preview_ready') {
       return false
     }
-    if (diagnosticsReport.value?.blocked) {
+    if (previewStale.value || diagnosticsReport.value?.blocked) {
       return false
     }
     return applyConfirmed.value && !applying.value
@@ -321,6 +324,9 @@ export function useDocxExchange(options: UseDocxExchangeOptions): UseDocxExchang
       error.value = err
       throw err
     }
+    if (previewStale.value) {
+      throw new Error('The document has changed. Upload the original file again for a new comparison.')
+    }
     if (!applyConfirmed.value) {
       const err = new Error(
         'Explicit user confirmation is required before applying the imported DOCX preview.',
@@ -363,6 +369,10 @@ export function useDocxExchange(options: UseDocxExchangeOptions): UseDocxExchang
       }
       return receipt
     } catch (caught) {
+      if ((caught as ReviewApiError | null)?.code === 'exchange_stale_preview' && job.value?.id === current.id) {
+        staleJob.value = current.id
+        applyConfirmed.value = false
+      }
       error.value = caught as Error
       throw caught
     } finally {
@@ -415,6 +425,7 @@ export function useDocxExchange(options: UseDocxExchangeOptions): UseDocxExchang
     polling,
     applying,
     applyConfirmed,
+    previewStale,
     applyReceipt,
     error,
     diagnosticsReport,

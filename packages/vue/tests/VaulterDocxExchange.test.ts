@@ -308,5 +308,8 @@ describe('VaulterDocxExchange UI & Reconnect Workflow (10.2)', () => {
 
     expect(staleWrapper.get('[data-error="true"]').text()).toContain('Document head changed')
     expect(staleWrapper.vm.error).toBeInstanceOf(ReviewApiError)
+    expect(staleWrapper.get('[data-preview-stale]').text()).toContain('Upload the original DOCX')
+    expect((staleWrapper.get('[data-control="confirm-apply"]').element as HTMLInputElement).checked).toBe(false)
+    expect((staleWrapper.get('[data-action="apply-import"]').element as HTMLButtonElement).disabled).toBe(true)
   })
 })

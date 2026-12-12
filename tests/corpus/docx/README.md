@@ -1,4 +1,4 @@
-# Synthetic DOCX OOXML Corpus (D1–D5)
+# DOCX and Writer corpus (D1–D6)
 
 Deterministic OOXML and TipTap JSON test corpus for `@vaulter/editor-pro-docx` and `@vaulter/editor-pro-vue`:
 
@@ -8,4 +8,6 @@ Deterministic OOXML and TipTap JSON test corpus for `@vaulter/editor-pro-docx` a
 - **D4 (`d4-revisions.docx` / `d4-revisions.tiptap.json`)**: Tracked insertions (`w:ins`), deletions (`w:del` + `<w:delText xml:space="preserve">`), paired replacement group metadata (`customXml/item1.xml`), `block_join` (`<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>`), and native formatting revision (`w:rPrChange`) loss-report fixture.
 - **D5 (`d5-rich-layout.docx` / `d5-rich-layout.tiptap.json`)**: Embedded image with crop, footnote, table and cell borders and margins, bookmark with an internal link, blockquote, `codeBlock`, nested ordered list, and formatting revision (`w:rPrChange`).
 
-What each class covers and which profile carries it: [docs/concepts/docx-corpus.md](../../../docs/concepts/docx-corpus.md).
+- **D6 (`d6-budget-approval.fodt`)** is an editable Writer approval template written for the pilot. It contains fictitious data, a nested list, a line break and a range comment on the total inside a table. The LibreOffice scenario creates a temporary DOCX and checks the anchor and structure before and after the second conversion.
+
+See [the corpus guide](../../../docs/concepts/docx-corpus.md) for the corresponding profiles.

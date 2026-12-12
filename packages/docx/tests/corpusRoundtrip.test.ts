@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { zipSync, unzipSync } from 'fflate'
+import { browserZipReader } from '../src/zip/browserZip'
 import {
   compareSemanticReports,
   exportDocx,
@@ -27,6 +28,32 @@ import {
 } from '../../../tests/corpus/docx/corpus'
 
 describe('DOCX corpus D1–D5 roundtrip and loss report', () => {
+  it('classifies the same mandatory losses in browser and server previews without quoting the document', async () => {
+    const blank = await exportDocx({ type: 'doc', content: [{ type: 'paragraph' }] })
+    const entries = unzipSync(blank.binary!)
+    entries['word/document.xml'] = new Uint8Array(encodeUtf8(`
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+        <w:p><w:pPr><w:numPr><w:numId w:val="777"/></w:numPr></w:pPr>
+          <w:commentRangeStart w:id="8"/><w:r><w:br w:type="column"/><w:t>Private note</w:t></w:r>
+        </w:p>
+        <w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc></w:tr>
+          <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t>Private total</w:t></w:r></w:p></w:tc></w:tr>
+        </w:tbl>
+      </w:body></w:document>`))
+    const bytes = zipSync(entries)
+    const browser = await importDocx(bytes, { profile: 'discussions', zipReader: browserZipReader })
+    const server = await importDocx(bytes, { profile: 'discussions', zipReader: nodeZipReader })
+    expect(browser.report).toEqual(server.report)
+    expect(server.blocked).toBe(true)
+    expect(server.report.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'list', approval_impact: 'review', example: 'w:numPr' }),
+      expect.objectContaining({ category: 'break', approval_impact: 'review' }),
+      expect.objectContaining({ category: 'table', approval_impact: 'blocked', location: expect.stringContaining('.cell[0]') }),
+      expect.objectContaining({ category: 'comment', approval_impact: 'blocked' }),
+    ]))
+    expect(JSON.stringify(server.report.diagnostics)).not.toContain('Private')
+  })
+
   it('decodes XML character references once and preserves literal CDATA', () => {
     const root = parseXmlPart(
       `<root attr="&lt;&gt;&quot;&apos;&amp;&#38;&#x1F44B;">&amp;lt;&#x3C;&#62;<![CDATA[&amp;]]></root>`,

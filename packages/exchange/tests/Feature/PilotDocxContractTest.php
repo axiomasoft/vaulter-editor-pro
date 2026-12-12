@@ -377,6 +377,10 @@ it('blocks strict-ooxml D4 import with NATIVE_FORMATTING_REVISION_UNSUPPORTED an
 
     $codes = array_values(array_unique(array_column($status->json('data.diagnostics_report.diagnostics') ?? [], 'code')));
     expect($codes)->toContain('NATIVE_FORMATTING_REVISION_UNSUPPORTED');
+    $diagnostics = array_column($status->json('data.diagnostics_report.diagnostics'), null, 'code');
+    expect($diagnostics['NATIVE_FORMATTING_REVISION_UNSUPPORTED'])
+        ->toMatchArray(['category' => 'revision', 'approval_impact' => 'blocked', 'severity' => 'error'])
+        ->toHaveKeys(['example', 'location']);
 
     $this->withHeaders(['Idempotency-Key' => 'strict-apply-1'])
         ->postJson($jobUrl.'/apply', [

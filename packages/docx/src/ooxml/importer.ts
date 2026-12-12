@@ -904,6 +904,10 @@ function parseRunElement(
       })
     } else if (child.localName === 'cr' || child.localName === 'br') {
       const brType = child.localName === 'br' ? getAttr(child, 'w:type', 'type') : null
+      if (brType === 'column') {
+        ctx.diagnostics.warn('COLUMN_BREAK_TO_LINE_BREAK', 'w:br[column]', location, 'degraded',
+          'A column break becomes a line break. Check the following text in the preview.')
+      }
       if (brType !== 'page') {
         out.push({
           type: 'hardBreak',
@@ -1013,6 +1017,13 @@ function parseParagraph(
         start: def.start,
         format: def.format,
       }
+      if (!levelDefinition && level > 0) {
+        ctx.diagnostics.warn('LIST_LEVEL_FALLBACK', `w:ilvl[${level}]`, location, 'degraded',
+          'This nested list level inherits the default numbering format.')
+      }
+    } else if (numId !== 0) {
+      ctx.diagnostics.warn('LIST_NUMBERING_MISSING', 'w:numPr', location, 'dropped',
+        'Numbering is missing. This list item becomes a paragraph.')
     }
   }
   const isQuote = ctx.styles.isQuoteStyle(pStyleId)
@@ -1120,9 +1131,10 @@ function parseParagraph(
   }
 
   // Check if paragraph contains explicit page break(s)
-  const hasExplicitPageBreak = findAllDescendants(pNode, 'br').some(
+  const pageBreaks = findAllDescendants(pNode, 'br').filter(
     (br) => getAttr(br, 'w:type', 'type') === 'page',
   )
+  const hasExplicitPageBreak = pageBreaks.length > 0
 
   const inlines: IntermediateInline[] = []
   for (const { child, location: childLoc } of contentChildren(pNode, `${location}.c`, ctx.diagnostics)) {
@@ -1274,6 +1286,10 @@ function parseParagraph(
   const headingLevel = ctx.styles.headingLevelForStyle(pStyleId, resolvedP)
 
   const hasTextOrInline = inlines.length > 0
+  if (pageBreaks.length > 1 || (hasExplicitPageBreak && hasTextOrInline)) {
+    ctx.diagnostics.warn('PAGE_BREAK_PROJECTED', 'w:br[page]', location, 'projected',
+      'The preview places a single page break after this paragraph. Check pagination.')
+  }
   if (hasExplicitPageBreak && !hasTextOrInline) {
     blocks.push({ type: 'pageBreak', id: null })
   } else {
@@ -1496,6 +1512,11 @@ function parseTable(
       }
 
       if (vMergeVal !== null && vMergeVal !== 'restart') {
+        if (findAllDescendants(tc, 't').some(text => text.text.trim() !== '') ||
+          ['drawing', 'pict', 'delText', 'commentRangeStart', 'commentRangeEnd'].some(name => findAllDescendants(tc, name).length > 0)) {
+          ctx.diagnostics.block('TABLE_MERGE_CONTENT_LOSS', 'w:vMerge', `${location}.row[${r}].cell[${c}]`,
+            'A merged continuation cell contains content. Move it into the first cell before importing.')
+        }
         const origin = openVerticalMerges.get(colCursor)
         if (!origin) {
           ctx.diagnostics.block(
@@ -1940,6 +1961,10 @@ export async function importOoxmlToIntermediate(
   const endnotes = parseNotesPart(entries, 'word/endnotes.xml', 'endnote', ctx)
 
   // Parse comments and reconcile discussion IDs onto anchored inline commentIds.
+  for (const id of ctx.activeCommentWIds) {
+    diagnostics.block('COMMENT_RANGE_UNCLOSED', 'w:commentRangeStart', `word/document.xml#comment:${id}`,
+      'The comment has no range end. Repair the selection in the original document.')
+  }
   const { discussions, discussionIdByWId } = parseCommentsParts(
     entries,
     ctx.anchorOrderWIds,

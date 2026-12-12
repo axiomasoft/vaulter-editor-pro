@@ -205,6 +205,13 @@ final readonly class ExchangeJobProcessor
 
         $report = $result->report;
         $report['blocked'] = $result->blocked || ($report['blocked'] ?? false) === true;
+        foreach (is_array($report['diagnostics'] ?? null) ? $report['diagnostics'] : [] as $diagnostic) {
+            if (is_array($diagnostic) && (($diagnostic['severity'] ?? null) === 'error'
+                || ($diagnostic['action'] ?? null) === 'blocked' || ($diagnostic['approval_impact'] ?? null) === 'blocked')) {
+                $report['blocked'] = true;
+                break;
+            }
+        }
         $normalizedDoc = $this->normalizeTipTapForStore($result->document, $report);
         $sections = $result->sections;
         $discussions = $result->discussions;
@@ -405,6 +412,9 @@ final readonly class ExchangeJobProcessor
             'feature' => $feature,
             'location' => 'document',
             'action' => $action,
+            'category' => $code === 'body_only_export' ? 'layout' : 'unsupported',
+            'approval_impact' => $severity === 'error' ? 'blocked' : 'review',
+            'example' => $code === 'body_only_export' ? 'w:sectPr' : 'TipTap rich-text schema',
             'message' => $message,
         ];
         $report['diagnostics'] = $diagnostics;
