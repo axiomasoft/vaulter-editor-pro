@@ -19,6 +19,7 @@ use Vaulter\EditorPro\Exchange\Errors\ExchangeErrorCode;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
+use Vaulter\Tenancy\RestoreTenantContext;
 
 /**
  * Queued worker executing one DOCX exchange job (`v_document_exchange_jobs`) under lease fencing.
@@ -69,13 +70,7 @@ final class RunDocxExchangeJob implements ShouldBeUnique, ShouldQueue
         ExchangeActorResolver $actorResolver,
         ExchangeJobRepository $jobs,
     ): void {
-        $meta = $jobs->findRawMetadata($this->jobId);
-        if ($meta === null) {
-            return;
-        }
-
-        $state = $meta['state'];
-        if ($state !== ExchangeJobState::Queued->value && $state !== ExchangeJobState::Running->value) {
+        if (! $this->matchesDelivery($jobs)) {
             return;
         }
 
@@ -103,6 +98,22 @@ final class RunDocxExchangeJob implements ShouldBeUnique, ShouldQueue
         $drive->extension(ExchangeOperations::class)->process($this->jobId);
     }
 
+    private function matchesDelivery(ExchangeJobRepository $jobs): bool
+    {
+        $active = RestoreTenantContext::current();
+        if (($active !== null && $active !== $this->tenantId) || $this->driveId !== Str::after($this->projectScope, ':')) {
+            return false;
+        }
+
+        $meta = $jobs->findRawMetadata($this->jobId);
+
+        return $meta !== null
+            && $meta['tenant_id'] === $this->tenantId
+            && $meta['project_scope'] === $this->projectScope
+            && $meta['effective_subject'] === $this->effectiveSubject
+            && in_array($meta['state'], [ExchangeJobState::Queued->value, ExchangeJobState::Running->value], true);
+    }
+
     /**
      * Called by the queue once it gives up on this job (attempts exhausted, timeout, or a sync-driver failure).
      *
@@ -116,6 +127,9 @@ final class RunDocxExchangeJob implements ShouldBeUnique, ShouldQueue
             return;
         }
         $jobs = Container::getInstance()->make(ExchangeJobRepository::class);
+        if (! $this->matchesDelivery($jobs)) {
+            return;
+        }
         $token = $jobs->claimLease($this->jobId, self::TERMINAL_WRITE_LEASE_SECONDS);
         if ($token === null) {
             return;

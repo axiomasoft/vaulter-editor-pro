@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 use Vaulter\Configuration\DatabaseOptions;
@@ -11,6 +12,7 @@ use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
+use Vaulter\EditorPro\Exchange\Contracts\ExchangeActorResolver;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeExportResult;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeImportResult;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
@@ -19,6 +21,7 @@ use Vaulter\EditorPro\Exchange\ExchangeManager;
 use Vaulter\EditorPro\Exchange\Jobs\RunDocxExchangeJob;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Tests\TestCase;
+use Vaulter\Tenancy\RestoreTenantContext;
 
 uses(TestCase::class, DatabaseMigrations::class);
 
@@ -144,4 +147,28 @@ it('keeps a later attempt queued when a fenced worker exhausts its own retries',
     $worker = registerExportJob($this, 'another-worker-retry');
     $worker->failed(ExchangeException::leaseLost());
     expect(app(ExchangeJobRepository::class)->findById($worker->jobId)?->state)->toBe(ExchangeJobState::Queued);
+});
+
+it('ignores stale delivery scopes on execution and terminal failure', function (): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    $worker = registerExportJob($this, 'stale-delivery');
+    $jobs = app(ExchangeJobRepository::class);
+    $actors = Mockery::mock(ExchangeActorResolver::class);
+    $actors->shouldNotReceive('resolve');
+    $verify = static function (RunDocxExchangeJob $delivery) use ($jobs, $actors): void {
+        $delivery->handle(app(Vaulter::class), $actors, $jobs);
+        $delivery->failed(new RuntimeException('abandoned'));
+        expect($jobs->findById($delivery->jobId)?->state)->toBe(ExchangeJobState::Queued);
+    };
+
+    foreach (['tenantId', 'driveId', 'projectScope', 'effectiveSubject'] as $field) {
+        $verify(new RunDocxExchangeJob(
+            $worker->jobId,
+            $field === 'driveId' ? 'other' : $worker->driveId,
+            $field === 'tenantId' ? 'other' : $worker->tenantId,
+            $field === 'projectScope' ? 'other:'.$worker->driveId : $worker->projectScope,
+            $field === 'effectiveSubject' ? 'user:other' : $worker->effectiveSubject,
+        ));
+    }
+    Context::scope(fn () => $verify($worker), [RestoreTenantContext::CONTEXT_KEY => 'another-tenant']);
 });
