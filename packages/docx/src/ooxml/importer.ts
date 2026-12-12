@@ -1513,7 +1513,9 @@ function parseTable(
 
       if (vMergeVal !== null && vMergeVal !== 'restart') {
         if (findAllDescendants(tc, 't').some(text => text.text.trim() !== '') ||
-          ['drawing', 'pict', 'delText', 'commentRangeStart', 'commentRangeEnd'].some(name => findAllDescendants(tc, name).length > 0)) {
+          ['drawing', 'pict', 'delText', 'commentRangeStart', 'commentRangeEnd', 'commentReference',
+            'footnoteReference', 'endnoteReference', 'br', 'cr', 'tab', 'object', 'oleObject', 'tbl', 'sym', 'fldSimple',
+          ].some(name => findAllDescendants(tc, name).length > 0)) {
           ctx.diagnostics.block('TABLE_MERGE_CONTENT_LOSS', 'w:vMerge', `${location}.row[${r}].cell[${c}]`,
             'A merged continuation cell contains content. Move it into the first cell before importing.')
         }

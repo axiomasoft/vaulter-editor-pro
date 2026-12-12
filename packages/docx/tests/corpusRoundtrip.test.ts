@@ -54,6 +54,24 @@ describe('DOCX corpus D1–D5 roundtrip and loss report', () => {
     expect(JSON.stringify(server.report.diagnostics)).not.toContain('Private')
   })
 
+  it.each(['footnoteReference', 'endnoteReference', 'commentReference', 'br', 'object'])(
+    'blocks a continuation cell containing only w:%s',
+    async element => {
+      const blank = await exportDocx({ type: 'doc', content: [{ type: 'paragraph' }] })
+      const entries = unzipSync(blank.binary!)
+      entries['word/document.xml'] = new Uint8Array(encodeUtf8(`
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+          <w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p/></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:${element} w:id="1"/></w:r></w:p></w:tc></w:tr>
+          </w:tbl>
+        </w:body></w:document>`))
+      const result = await importDocx(zipSync(entries))
+      expect(result.report.diagnostics).toContainEqual(expect.objectContaining({
+        code: 'TABLE_MERGE_CONTENT_LOSS', approval_impact: 'blocked',
+      }))
+    },
+  )
+
   it('decodes XML character references once and preserves literal CDATA', () => {
     const root = parseXmlPart(
       `<root attr="&lt;&gt;&quot;&apos;&amp;&#38;&#x1F44B;">&amp;lt;&#x3C;&#62;<![CDATA[&amp;]]></root>`,
