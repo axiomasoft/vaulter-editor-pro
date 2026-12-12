@@ -249,7 +249,7 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             ->where('document_id', $documentId)
             ->whereNull('released_at')
             ->whereNull('expires_at')
-            ->exists();
+            ->sharedLock()->value('revision_id') !== null;
         if ($activeHold) {
             return true;
         }
@@ -258,7 +258,7 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             ->where('revision_id', $revisionId)
             ->where('document_id', $documentId)
             ->whereNull('expires_at')
-            ->exists();
+            ->sharedLock()->value('revision_id') !== null;
     }
 
     /** @return list<RevisionHoldData> */
