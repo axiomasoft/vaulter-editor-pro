@@ -22,10 +22,8 @@ use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
-use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
-use Vaulter\EditorPro\Contracts\PdfExportRequest;
 use Vaulter\EditorPro\Contracts\ResolvedEmbeddedSource;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
@@ -44,6 +42,8 @@ use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReleaseRevisionProtection;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
+use Vaulter\EditorPro\Exchange\Runtime\NodeDocxExchangeRuntime;
+use Vaulter\EditorPro\Exchange\Runtime\PdfRenderer;
 use Vaulter\Idempotency\IdempotentWrite;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\ValueObjects\Cas\BlobScope;
@@ -78,6 +78,13 @@ final readonly class ReleaseOperations implements DriveExtension
         private Container $container,
     ) {}
 
+    /** @return list<string> Formats the host can currently produce. Delivery still checks each release. */
+    public function availableFormats(): array
+    {
+        return array_values(array_filter($this->options->formats, fn (string $format): bool => $format === 'docx'
+            || ($format === 'pdf' && PdfRenderer::resolve($this->container, $this->options) !== null)));
+    }
+
     /** @return list<DocumentReleaseData> */
     public function list(
         NodeSnapshot|string|int $document,
@@ -94,7 +101,8 @@ final readonly class ReleaseOperations implements DriveExtension
 
         $releases = $this->releases->listForDocument($docMeta['id'], $includeRevoked, $includeExpired);
 
-        return array_values(array_filter($releases, fn (DocumentReleaseData $release): bool => $this->canReadSources($release)));
+        return array_values(array_filter($releases, fn (DocumentReleaseData $release): bool =>
+            $this->matchesRecipient($release) && $this->canReadSources($release)));
     }
 
     public function find(NodeSnapshot|string|int $document, string $releaseId): DocumentReleaseData
@@ -109,6 +117,9 @@ final readonly class ReleaseOperations implements DriveExtension
 
         $release = $this->releases->findForDocument($docMeta['id'], $releaseId)
             ?? throw ExchangeException::releaseNotFound($releaseId);
+        if (! $this->matchesRecipient($release)) {
+            throw ExchangeException::releaseNotFound($releaseId);
+        }
         $this->assertSources($release, 'metadata');
 
         return $release;
@@ -119,11 +130,9 @@ final readonly class ReleaseOperations implements DriveExtension
         DocumentRevisionSnapshot|string|int|null $revision = null,
         CreateReleaseInput $input = new CreateReleaseInput,
     ): DocumentReleaseData {
-        if (! in_array($input->format->value, $this->options->formats, true)) {
-            throw ExchangeException::formatDisabled($input->format->value);
-        }
-        if ($input->format === ExchangeFormat::Pdf && ! $this->container->bound(DocumentPdfExporter::class)) {
-            throw ExchangeException::formatDisabled($input->format->value);
+        if ($input->recipientSubject !== null && ($input->expiresAt === null || strlen($input->recipientSubject) > 255
+            || preg_match('/^[^:\x00-\x20]+:[^\x00-\x1f]+$/uD', $input->recipientSubject) !== 1)) {
+            throw ExchangeException::invalidCommand('A named delivery requires the full actor subject and expiry.', 'invalid_recipient');
         }
 
         $profileId = $input->profileId !== null && trim($input->profileId) !== ''
@@ -152,6 +161,7 @@ final readonly class ReleaseOperations implements DriveExtension
                 'profile_id' => $profileId,
                 'title' => $input->title,
                 'approval_id' => $input->approvalId,
+                ...($input->recipientSubject === null ? [] : ['recipient_subject' => $input->recipientSubject]),
                 'expires_at' => $input->expiresAt?->format(\DateTimeImmutable::ATOM),
                 'options' => $input->options,
             ],
@@ -162,6 +172,11 @@ final readonly class ReleaseOperations implements DriveExtension
             new OperationSpec('exchange.releases.create', new ModuleId('exchange')),
             $this->context->operation,
             function () use ($document, $revisionArg, $input, $profileId): DocumentReleaseData {
+                $renderer = $input->format === ExchangeFormat::Pdf ? PdfRenderer::resolve($this->container, $this->options) : null;
+                if (! in_array($input->format->value, $this->options->formats, true)
+                    || ($input->format === ExchangeFormat::Pdf && $renderer === null)) {
+                    throw ExchangeException::formatDisabled($input->format->value);
+                }
                 if ($input->expiresAt !== null && $input->expiresAt->getTimestamp() <= Carbon::now()->getTimestamp()) {
                     throw ExchangeException::invalidCommand('expires_at must be in the future.', 'invalid_expires_at');
                 }
@@ -176,7 +191,7 @@ final readonly class ReleaseOperations implements DriveExtension
                 if (($abilities[Ability::Download->value] ?? false) !== true) {
                     throw PermissionDeniedException::forAbility(Ability::Download->value);
                 }
-                if ($revisionArg === null && ($abilities[Ability::Edit->value] ?? false) !== true) {
+                if (($revisionArg === null || $input->recipientSubject !== null) && ($abilities[Ability::Edit->value] ?? false) !== true) {
                     throw PermissionDeniedException::forAbility(Ability::Edit->value);
                 }
                 $this->assertExportAllowed($nodeSnap->id, $input->format->value);
@@ -289,19 +304,27 @@ final readonly class ReleaseOperations implements DriveExtension
                 if ($exportResult->docxSha256 !== null && ! hash_equals($artifactSha256, $exportResult->docxSha256)) {
                     throw ExchangeException::sourceUnavailable('artifact_digest_mismatch');
                 }
-                if ($input->format === ExchangeFormat::Pdf) {
-                    $pdf = $this->container->make(DocumentPdfExporter::class)->export(new PdfExportRequest(
-                        sourceBytes: $artifactBytes,
-                        sourceFormat: ExchangeFormat::Docx->value,
-                        sourceSha256: $artifactSha256,
-                        options: $runtimeOptions,
-                    ));
+                $docxSha256 = $artifactSha256;
+                $converterVersion = $renderer?->converterVersion;
+                $templateVersion = $renderer?->templateVersion;
+                if ($renderer !== null) {
+                    $pdf = $renderer->convert($artifactBytes, $artifactSha256, $runtimeOptions);
                     $artifactBytes = $pdf->bytes;
                     $artifactSha256 = $pdf->sha256;
+                } elseif ($this->runtime instanceof NodeDocxExchangeRuntime && is_file($this->options->cliPath)) {
+                    $digest = hash_file('sha256', $this->options->cliPath);
+                    if ($digest !== false) {
+                        $converterVersion = 'docx-cli:'.$digest;
+                        $templateVersion = 'builtin:'.$profileId;
+                    }
                 }
 
                 $manifestSha256 = CanonicalJson::sha256Hex([
                     'approval_id' => $input->approvalId,
+                    'recipient_subject' => $input->recipientSubject,
+                    'converter_version' => $converterVersion,
+                    'template_version' => $templateVersion,
+                    'docx_sha256' => $docxSha256,
                     'document_id' => $targetSnap->documentId,
                     'revision_id' => $revisionMeta->id,
                     'content_hash' => $targetSnap->content->contentHash(),
@@ -356,6 +379,10 @@ final readonly class ReleaseOperations implements DriveExtension
                     createdBySubject: ExchangeLookup::effectiveSubject($this->context),
                     expiresAt: $input->expiresAt,
                     sources: $resolvedSources,
+                    recipientSubject: $input->recipientSubject,
+                    converterVersion: $converterVersion,
+                    templateVersion: $templateVersion,
+                    docxSha256: $docxSha256,
                 );
             },
             $idempotency,
@@ -418,6 +445,9 @@ final readonly class ReleaseOperations implements DriveExtension
         $release = $this->releases->findForDocument($docMeta['id'], $releaseId)
             ?? throw ExchangeException::releaseNotFound($releaseId);
 
+        if (! $this->matchesRecipient($release)) {
+            throw ExchangeException::releaseNotFound($releaseId);
+        }
         if ($release->revokedAt !== null) {
             throw ExchangeException::releaseRevoked($releaseId);
         }
@@ -425,6 +455,9 @@ final readonly class ReleaseOperations implements DriveExtension
             throw ExchangeException::releaseNotFound($releaseId);
         }
 
+        if (! in_array($release->format->value, $this->options->formats, true)) {
+            throw ExchangeException::formatDisabled($release->format->value);
+        }
         $this->assertExportAllowed($nodeSnap->id, $release->format->value);
 
         $this->assertSources($release, 'download');
@@ -472,7 +505,19 @@ final readonly class ReleaseOperations implements DriveExtension
             $idempotency,
         );
 
-        return $this->canReadSources($revoked) ? $revoked : $revoked->withoutSources();
+        return $this->matchesRecipient($revoked) && $this->canReadSources($revoked) ? $revoked : $revoked->withoutSources();
+    }
+
+    private function matchesRecipient(DocumentReleaseData $release): bool
+    {
+        if ($release->recipientSubject === null) {
+            return true;
+        }
+        $actor = $this->context->actor->ref();
+
+        return $actor->id !== null && ! str_contains($actor->type, ':')
+            && hash_equals($release->recipientSubject, $actor->type.':'.$actor->id)
+            && $release->expiresAt !== null && $release->expiresAt > Carbon::now()->toImmutable();
     }
 
     private function canReadSources(DocumentReleaseData $release): bool

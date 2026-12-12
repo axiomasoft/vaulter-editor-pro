@@ -72,6 +72,25 @@ with code `unsupported_suggestion` and `meta.reason` set to `open_suggestion_lim
 | GET | `documents/{node}/releases/{release}/file` | `exchange.releases.file` | | Multi-user release download (`ETag` SHA-256) with live source ACL verification |
 | POST | `documents/{node}/releases/{release}/revoke` | `exchange.releases.revoke` | yes | Revoke an immutable release (`reason`) |
 
+For an approved release send `revision_id`, `approval_id`, `format` and an
+`Idempotency-Key`. A named delivery also takes `recipient_subject` and a future
+`expires_at` with a timezone. Build the subject from the receiving actor's
+`ref()` as `$ref->type.':'.$ref->id`. The creating editor needs Download.
+An omitted subject retains the ordinary document and source ACLs. A named
+release additionally requires the exact recipient for list, show and download.
+The restriction covers the release endpoints. A grant to read the live document
+also allows the recipient to read later drafts via Documents. For an audience
+that must never see draft B, keep drafts in a separate restricted document.
+Grant access to the published document and its sources separately. Set
+`VaulterReleaseList`'s `canRevoke` to false for read-only recipients.
+
+A release records `docx_sha256` for the conversion input and `artifact_sha256`
+for the delivered file. PDF releases also record `converter_version` and
+`template_version`. Older rows can have null values. Preserve the release ID
+returned to the issuing editor for later revocation. A new revision needs its
+own delivery. Wrong recipients and expired named deliveries return 404.
+A revoked release stops serving bytes, including to the original recipient.
+
 Register body: `kind` (`import` or `export`, required), `format` (`docx` or `pdf`), `profile_id`,
 `request_key`, and for an import the source as a multipart `file`, `docx_b64` or
 `source_blob_id`. `request_key` identifies the job; when it is omitted the `Idempotency-Key`

@@ -24,5 +24,6 @@ final readonly class CreateReleaseInput
         public ?string $approvalId = null,
         public ?DateTimeImmutable $expiresAt = null,
         public array $options = [],
+        public ?string $recipientSubject = null,
     ) {}
 }

@@ -114,6 +114,7 @@ describe('WP-E4: reviewClient holds/approvals/releases, VaulterPageBreak & UI co
 
     const alert = wrapper.get('[role="alert"]')
     expect(alert.attributes('data-error-code')).toBe('exchange_source_access_denied')
+    expect(wrapper.find('[data-source-node="wb-1"]').exists()).toBe(false)
     expect(wrapper.emitted('error')).toBeTruthy()
     wrapper.unmount()
   })
@@ -133,14 +134,20 @@ describe('WP-E4: reviewClient holds/approvals/releases, VaulterPageBreak & UI co
       },
     })
 
+    expect(wrapper.find('[data-control="format"] option[value="pdf"]').exists()).toBe(false)
+    await wrapper.setProps({ availableFormats: ['docx', 'pdf'] })
+    await wrapper.get('[data-control="format"]').setValue('pdf')
     await wrapper.get('[data-action="publish-release"]').trigger('click')
     await flushPromises()
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/vaulter/v1/documents/doc-1/releases')
     const sentBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))
-    expect(sentBody).toMatchObject({ revision_id: 'rev-1', approval_id: 'appr-1', profile_id: 'discussions' })
+    expect(sentBody).toMatchObject({ revision_id: 'rev-1', approval_id: 'appr-1', format: 'pdf', profile_id: 'discussions' })
     expect(wrapper.emitted('released')?.[0]?.[0]).toEqual(rel)
+    await wrapper.setProps({ availableFormats: ['docx'] })
+    expect(wrapper.find('[data-format-unavailable]').exists()).toBe(true)
+    expect(wrapper.get('[data-action="publish-release"]').attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
 

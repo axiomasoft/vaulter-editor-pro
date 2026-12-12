@@ -18,8 +18,6 @@ use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
-use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
-use Vaulter\EditorPro\Contracts\PdfExportRequest;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
@@ -32,6 +30,7 @@ use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
+use Vaulter\EditorPro\Exchange\Runtime\PdfRenderer;
 use Vaulter\EditorPro\Exchange\Security\DocxZipArchiveGuard;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\Data\Snapshots\BlobSnapshot;
@@ -340,20 +339,16 @@ final readonly class ExchangeJobProcessor
         $artifactBytes = $result->docxBytes;
         $artifactSha256 = $result->docxSha256 ?? hash('sha256', $result->docxBytes);
         if ($job->format === ExchangeFormat::Pdf) {
-            if (! $this->container->bound(DocumentPdfExporter::class)) {
-                throw ExchangeException::formatDisabled(ExchangeFormat::Pdf->value);
-            }
-            $pdf = $this->container->make(DocumentPdfExporter::class)->export(new PdfExportRequest(
-                sourceBytes: $artifactBytes,
-                sourceFormat: ExchangeFormat::Docx->value,
-                sourceSha256: $artifactSha256,
-                options: $rawOptions,
-            ));
+            $renderer = PdfRenderer::resolve($this->container, $this->options)
+                ?? throw ExchangeException::formatDisabled(ExchangeFormat::Pdf->value);
+            $pdf = $renderer->convert($artifactBytes, $artifactSha256, $rawOptions);
+            $report['pdf'] = [
+                'converter_version' => $renderer->converterVersion,
+                'template_version' => $renderer->templateVersion,
+                'docx_sha256' => $artifactSha256,
+            ] + $pdf->diagnostics;
             $artifactBytes = $pdf->bytes;
             $artifactSha256 = $pdf->sha256;
-            if ($pdf->diagnostics !== []) {
-                $report['pdf'] = $pdf->diagnostics;
-            }
         }
 
         // Commit immutable output artifact to Media BEFORE pinning & updating v_document_exchange_jobs.

@@ -24,6 +24,9 @@ const props = withDefaults(
     currentPosition?: number | null
     sourceRevisionId?: string | null
     approvalId?: string | null
+    availableFormats?: readonly ExchangeFormat[]
+    recipientSubject?: string | null
+    expiresAt?: string | null
     mode?: 'exchange' | 'release'
     autoReconnect?: boolean
   }>(),
@@ -37,6 +40,9 @@ const props = withDefaults(
     currentPosition: null,
     sourceRevisionId: null,
     approvalId: null,
+    availableFormats: () => ['docx'] as ExchangeFormat[],
+    recipientSubject: null,
+    expiresAt: null,
     mode: 'exchange',
     autoReconnect: true,
   },
@@ -53,6 +59,7 @@ const emit = defineEmits<{
 
 const selectedFile = ref<File | null>(null)
 const selectedFormat = ref<ExchangeFormat>('docx')
+const formatOffered = computed(() => props.availableFormats.includes(selectedFormat.value))
 const publishedRelease = shallowRef<DocumentRelease | null>(null)
 const releaseError = shallowRef<Error | null>(null)
 const publishingRelease = ref(false)
@@ -138,6 +145,8 @@ async function handleExport(): Promise<ExchangeJob | null> {
 const releasePayload = computed(() => ({
   revision_id: props.sourceRevisionId,
   approval_id: props.approvalId,
+  ...(props.recipientSubject !== null ? { recipient_subject: props.recipientSubject } : {}),
+  ...(props.expiresAt ? { expires_at: props.expiresAt } : {}),
   format: selectedFormat.value,
   profile_id: profile.value,
 }))
@@ -152,7 +161,7 @@ watch(releaseRequest, request => {
 
 async function handlePublishRelease(): Promise<DocumentRelease | null> {
   const releasesApi = activeClient.exchange.releases
-  if (!releasesApi || publishingRelease.value) {
+  if (!releasesApi || publishingRelease.value || !formatOffered.value) {
     return null
   }
   const request = releaseRequest.value
@@ -282,8 +291,8 @@ defineExpose({
       <label v-if="mode === 'release'" class="vaulter-docx-exchange__field">
         <span>Format</span>
         <select v-model="selectedFormat" data-control="format" :disabled="publishingRelease">
-          <option value="docx">DOCX</option>
-          <option value="pdf">PDF</option>
+          <option v-if="availableFormats.includes('docx')" value="docx">DOCX</option>
+          <option v-if="availableFormats.includes('pdf')" value="pdf">PDF</option>
         </select>
       </label>
 
@@ -311,7 +320,7 @@ defineExpose({
         v-if="mode === 'release'"
         type="button"
         data-action="publish-release"
-        :disabled="publishingRelease"
+        :disabled="publishingRelease || !formatOffered"
         @click="handlePublishRelease"
       >
         {{ publishingRelease ? 'Publishing…' : retryRelease ? 'Retry same release request' : 'Publish Release' }}
@@ -328,6 +337,9 @@ defineExpose({
       </button>
     </header>
 
+    <p v-if="mode === 'release' && !formatOffered" role="status" data-format-unavailable>
+      This format is unavailable. Select another available format to start a new release.
+    </p>
     <p
       v-if="activeError"
       class="vaulter-docx-exchange__error"

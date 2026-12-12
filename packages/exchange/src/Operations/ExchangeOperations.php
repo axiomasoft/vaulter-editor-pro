@@ -37,7 +37,6 @@ use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
-use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeImportInput;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeReceiptData;
@@ -58,6 +57,7 @@ use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
+use Vaulter\EditorPro\Exchange\Runtime\PdfRenderer;
 use Vaulter\Idempotency\IdempotentWrite;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\Exceptions\Cas\BlobUnavailableException;
@@ -108,7 +108,7 @@ final readonly class ExchangeOperations implements DriveExtension
             throw ExchangeException::formatDisabled($input->format->value);
         }
         if ($input->format === ExchangeFormat::Pdf
-            && ($input->kind !== ExchangeJobKind::Export || ! $this->container->bound(DocumentPdfExporter::class))) {
+            && ($input->kind !== ExchangeJobKind::Export || PdfRenderer::resolve($this->container, $this->options) === null)) {
             throw ExchangeException::formatDisabled($input->format->value);
         }
 
@@ -402,6 +402,9 @@ final readonly class ExchangeOperations implements DriveExtension
         }
         if ($job->state !== ExchangeJobState::Completed || $job->outputBlobId === null) {
             throw ExchangeException::jobNotReady($job->state->value);
+        }
+        if (! in_array($job->format->value, $this->options->formats, true)) {
+            throw ExchangeException::formatDisabled($job->format->value);
         }
         $this->assertExportAllowed($nodeSnap->id, $job->format->value);
 

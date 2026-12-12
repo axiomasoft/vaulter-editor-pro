@@ -19,6 +19,7 @@ use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
 use Vaulter\EditorPro\Contracts\PdfExportRequest;
 use Vaulter\EditorPro\Contracts\PdfExportResult;
 use Vaulter\EditorPro\Contracts\ResolvedEmbeddedSource;
+use Vaulter\EditorPro\Contracts\VerifiedDocumentPdfExporter;
 use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
 use Vaulter\EditorPro\Exchange\Data\RegisterExchangeJobInput;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
@@ -32,6 +33,7 @@ use Vaulter\EditorPro\Review\Data\RecordApprovalOutcomeInput;
 use Vaulter\EditorPro\Review\Enums\ApprovalState;
 use Vaulter\EditorPro\Review\ReviewManager;
 use Vaulter\Media\Contracts\Cas\BlobStore;
+use Vaulter\ValueObjects\Access\Actor;
 
 uses(TestCase::class, DatabaseMigrations::class);
 
@@ -261,7 +263,52 @@ it('creates verifiable DOCX releases with frozen workbook sources, multi-user AC
     expect(collect($docs->revisions($reportNode)->items)->pluck('id')->all())->not->toContain($rev1->id);
 });
 
-it('supports ExchangeFormat::Pdf via DocumentPdfExporter SPI and fails cleanly when unbound', function (): void {
+it('limits a named delivery to one identity and one release even with equivalent document grants', function (): void {
+    $storage = AccessTestHelpers::storage();
+    $owner = AccessTestHelpers::user(1);
+    $recipient = AccessTestHelpers::user(2);
+    $other = AccessTestHelpers::user(3);
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $docs = app(DocumentsManager::class)->in($drive);
+    $node = $docs->create('Delivery');
+    $revision = $docs->snapshot($node, 'Approved');
+    foreach ([2, 3] as $user) {
+        AccessTestHelpers::grant($node, RoleRegistry::READER, scope: GrantScope::Item, subjectId: $user);
+    }
+    $deadline = new DateTimeImmutable('+10 minutes');
+    $url = "api/vaulter/v1/documents/{$node->id}/releases";
+    $issue = function ($user, DocumentRevisionSnapshot $revision, string $key) use ($owner, $url, $deadline): string {
+        $ref = Actor::user($user)->ref();
+
+        return $this->actingAs($owner)->postJson($url, [
+            'revision_id' => $revision->id,
+            'recipient_subject' => $ref->type.':'.$ref->id,
+            'expires_at' => $deadline->format(DateTimeImmutable::ATOM),
+        ], ['Idempotency-Key' => $key])->assertCreated()->json('data.id');
+    };
+    $first = $issue($recipient, $revision, 'recipient-a');
+    $docs->update($node, ['type' => 'doc', 'content' => [[
+        'type' => 'paragraph', 'attrs' => ['blockId' => 'replacement'], 'content' => [['type' => 'text', 'text' => 'New offer']],
+    ]]], $revision->stateVersion);
+    $second = $issue($other, $docs->snapshot($node, 'Second offer'), 'recipient-b');
+    $this->actingAs($recipient);
+    $this->getJson($url)->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('data.0.id', $first)
+        ->assertJsonPath('data.0.revision_id', $revision->id);
+    $this->get($url.'/'.$first.'/file')->assertOk()->streamedContent();
+    $this->getJson($url.'/'.$second.'/file')->assertNotFound();
+    $this->actingAs($other)->getJson($url.'/'.$first)->assertNotFound();
+    $this->getJson($url.'/'.$first.'/file')->assertNotFound();
+    try {
+        Carbon::setTestNow(Carbon::instance($deadline));
+        $this->actingAs($recipient)->getJson($url.'/'.$first.'/file')->assertNotFound();
+        $this->getJson($url)->assertOk()->assertJsonCount(0, 'data');
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+it('supports ExchangeFormat::Pdf via a verified DocumentPdfExporter SPI and fails cleanly when unbound', function (): void {
     config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
     config()->set('vaulter-editor-pro-exchange.formats', ['docx', 'pdf']);
 
@@ -294,25 +341,54 @@ it('supports ExchangeFormat::Pdf via DocumentPdfExporter SPI and fails cleanly w
         format: ExchangeFormat::Pdf,
     )))->toThrow(ExchangeException::class);
 
-    // Bind fake DocumentPdfExporter SPI.
+    $releases = $exchange->releases($ownerDrive);
+    expect($releases->availableFormats())->toBe(['docx']);
+    app()->instance(DocumentPdfExporter::class, new class implements DocumentPdfExporter
+    {
+        public function export(PdfExportRequest $request): PdfExportResult
+        {
+            throw new LogicException('An unqualified adapter must never run.');
+        }
+    });
+    expect($releases->availableFormats())->toBe(['docx']);
+
+    // Bind a qualified test adapter.
     $pdfBytes = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n";
     $pdfSha = hash('sha256', $pdfBytes);
-    app()->instance(DocumentPdfExporter::class, new class($pdfBytes, $pdfSha) implements DocumentPdfExporter
+    $adapter = new class($pdfBytes, $pdfSha) implements VerifiedDocumentPdfExporter
     {
+        public bool $truncate = false;
+
         public function __construct(
             private readonly string $pdfBytes,
             private readonly string $pdfSha,
         ) {}
 
+        public function converterVersion(): string
+        {
+            return 'test-pdf/1';
+        }
+
+        public function templateVersion(): string
+        {
+            return 'test-template/2';
+        }
+
         public function export(PdfExportRequest $request): PdfExportResult
         {
             expect($request->sourceFormat)->toBe('docx')
-                ->and($request->sourceBytes)->not->toBe('');
+                ->and(hash('sha256', $request->sourceBytes))->toBe($request->sourceSha256);
+
+            if ($this->truncate) {
+                return new PdfExportResult('%PDF-1.4', hash('sha256', '%PDF-1.4'));
+            }
 
             return new PdfExportResult($this->pdfBytes, $this->pdfSha, pageCount: 1, diagnostics: ['engine' => 'test-pdf']);
         }
-    });
+    };
+    app()->instance(DocumentPdfExporter::class, $adapter);
 
+    expect($releases->availableFormats())->toBe(['docx', 'pdf']);
     // PDF exchange job succeeds and downloads with application/pdf.
     $job = $exchange->forDrive($ownerDrive)->register($doc, new RegisterExchangeJobInput(
         requestKey: 'pdf-job-ok',
@@ -336,12 +412,20 @@ it('supports ExchangeFormat::Pdf via DocumentPdfExporter SPI and fails cleanly w
         ])
         ->assertCreated()
         ->assertJsonPath('data.format', 'pdf')
+        ->assertJsonPath('data.converter_version', 'test-pdf/1')
+        ->assertJsonPath('data.template_version', 'test-template/2')
+        ->assertJsonPath('data.docx_sha256', static fn ($value) => is_string($value) && strlen($value) === 64)
         ->assertJsonPath('data.artifact_sha256', $pdfSha);
 
     $dlRel = $this->get("api/vaulter/v1/documents/{$doc->id}/releases/{$relRes->json('data.id')}/file")->assertOk();
     expect($dlRel->headers->get('Content-Type'))->toBe('application/pdf')
         ->and($dlRel->headers->get('ETag'))->toBe('"'.$pdfSha.'"')
         ->and($dlRel->streamedContent())->toBe($pdfBytes);
+
+    $adapter->truncate = true;
+    expect(fn () => $releases->create($doc, $rev, new CreateReleaseInput(format: ExchangeFormat::Pdf)))
+        ->toThrow(ExchangeException::class)
+        ->and($releases->list($doc))->toHaveCount(1);
 
     Carbon::setTestNow(Carbon::instance($expiresAt)->addMinutes(2));
     try {

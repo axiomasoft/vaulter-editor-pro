@@ -40,6 +40,10 @@ final readonly class DocumentReleaseData
         public ?string $revokedBySubject = null,
         public ?string $revokeReason = null,
         public array $sources = [],
+        public ?string $recipientSubject = null,
+        public ?string $converterVersion = null,
+        public ?string $templateVersion = null,
+        public ?string $docxSha256 = null,
     ) {}
 
     /** A document editor may withdraw a release after losing access to its sources. */

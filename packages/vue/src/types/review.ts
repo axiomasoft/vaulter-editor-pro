@@ -548,9 +548,14 @@ export interface DocumentRelease {
   revoked_by_subject: string | null
   revoke_reason: string | null
   sources: DocumentReleaseSource[]
+  recipient_subject?: string | null
+  converter_version?: string | null
+  template_version?: string | null
+  docx_sha256?: string | null
 }
 
 export interface CreateReleasePayload {
+  recipient_subject?: string
   revision_id?: string | null
   format?: ExchangeFormat
   profile_id?: string | null

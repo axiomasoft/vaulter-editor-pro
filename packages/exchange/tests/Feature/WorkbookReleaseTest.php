@@ -12,9 +12,14 @@ use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
+use Vaulter\EditorPro\Contracts\PdfExportRequest;
+use Vaulter\EditorPro\Contracts\PdfExportResult;
+use Vaulter\EditorPro\Contracts\VerifiedDocumentPdfExporter;
 use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Events\ReleaseSourceDenied;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
@@ -39,6 +44,7 @@ if (! class_exists(WorkbookReviewSource::class)) {
 }
 
 beforeEach(function (): void {
+    config()->set('vaulter-editor-pro-exchange.formats', ['docx', 'pdf']);
     config()->set('vaulter-documents.revisions.limit', 1);
     $storage = AccessTestHelpers::storage();
     AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
@@ -154,6 +160,51 @@ it('keeps the approved 41 through new text and a live 44 until both retention re
         unlink($path);
     }
     $this->releases->revoke($this->text, $second->id);
+
+    // Verify the exact input delivered to the host converter, independently of its PDF engine.
+    expect($this->releases->availableFormats())->toBe(['docx']);
+    $renderer = new class implements VerifiedDocumentPdfExporter
+    {
+        public string $inputDigest = '';
+
+        public function converterVersion(): string
+        {
+            return 'test-pdf/1';
+        }
+
+        public function templateVersion(): string
+        {
+            return 'budget/1';
+        }
+
+        public function export(PdfExportRequest $request): PdfExportResult
+        {
+            $path = tempnam(sys_get_temp_dir(), 'budget-pdf-');
+            try {
+                file_put_contents($path, $request->sourceBytes);
+                $this->inputDigest = hash('sha256', $request->sourceBytes);
+                $zip = new ZipArchive;
+                expect($zip->open($path))->toBeTrue();
+                $xml = $zip->getFromName('word/document.xml');
+                $zip->close();
+                expect($xml)->toContain('>41<')->not->toContain('>44<', 'Later draft', 'Pending');
+            } finally {
+                unlink($path);
+            }
+            $bytes = "%PDF-1.4\n% Budget: 41\n%%EOF\n";
+
+            return new PdfExportResult($bytes, hash('sha256', $bytes));
+        }
+    };
+    app()->instance(DocumentPdfExporter::class, $renderer);
+    $pdf = $this->releases->create($this->text, $this->revision, new CreateReleaseInput(
+        format: ExchangeFormat::Pdf, approvalId: $binding->id,
+    ));
+    expect($pdf->revisionId)->toBe($release->revisionId)
+        ->and($pdf->sources[0]->valueSha256)->toBe($release->sources[0]->valueSha256)
+        ->and($pdf->docxSha256)->toBe($renderer->inputDigest);
+    $this->releases->revoke($this->text, $pdf->id);
+    expect(fn () => $this->releases->download($this->text, $pdf->id))->toThrow(ExchangeException::class);
 
     $prune = function (): void {
         $this->docs->snapshot($this->book, 'Another revision');

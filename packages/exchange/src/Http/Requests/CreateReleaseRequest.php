@@ -31,6 +31,7 @@ final class CreateReleaseRequest extends FormRequest
             'title' => ['nullable', 'string', 'max:255'],
             'approval_id' => ['nullable', 'uuid'],
             'expires_at' => ['nullable', 'date'],
+            'recipient_subject' => ['sometimes', 'required', 'string', 'max:255'],
             'options' => ['sometimes', 'array'],
         ];
     }
@@ -53,6 +54,7 @@ final class CreateReleaseRequest extends FormRequest
         $rawTitle = $this->input('title');
         $rawApproval = $this->input('approval_id');
         $rawExpires = $this->input('expires_at');
+        $recipient = $this->input('recipient_subject');
         $rawOpts = $this->input('options', []);
         $options = [];
         if (is_array($rawOpts)) {
@@ -68,6 +70,7 @@ final class CreateReleaseRequest extends FormRequest
             approvalId: is_string($rawApproval) && trim($rawApproval) !== '' ? trim($rawApproval) : null,
             expiresAt: is_string($rawExpires) && trim($rawExpires) !== '' ? new DateTimeImmutable($rawExpires) : null,
             options: $options,
+            recipientSubject: is_string($recipient) ? $recipient : null,
         );
     }
 }

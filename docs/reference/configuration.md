@@ -51,3 +51,31 @@ reported by `php artisan packman:config:validate` and `php artisan vaulter:docto
 The exchange section is read leniently: a missing or invalid value (a non-positive number, an
 empty string) falls back to its default instead of failing validation, and `formats` and
 `profiles` are trimmed and de-duplicated. Check a published file against this table.
+
+## PDF qualification and delivery
+
+The host enables `pdf` in `vaulter-editor-pro-exchange.formats` and binds
+`Vaulter\EditorPro\Contracts\DocumentPdfExporter` to an implementation of
+`Vaulter\EditorPro\Contracts\VerifiedDocumentPdfExporter`. Implement
+`converterVersion()` and `templateVersion()` with immutable identifiers up to
+128 bytes. Return an empty version to suspend new conversions. A binding that
+only implements the original interface stays unavailable until qualified.
+
+Qualify each converter, font set and template together. Render the approved
+budget fixture from the [workflow guide](../guides/workflow-approvals.md)
+after the live total has changed to 44. Inspect the PDF in a separate reader
+and compare the table layout and total 41 with the DOCX from the same
+revision. Repeat after any renderer change. Exchange checks the source and
+output checksums, file envelope, byte limit and version stability. The host
+remains responsible for the rendered content.
+
+Pass `$exchange->releases($drive)->availableFormats()` to the
+`availableFormats` prop of `VaulterDocxExchange` in release mode. It defaults
+to DOCX. New PDF jobs and releases return `exchange_format_disabled` when the
+adapter is unavailable. Already generated files need no converter. Remove
+`pdf` from the configuration to suspend PDF release downloads, or revoke a
+specific release. Its associated approval stays in Review.
+
+Apply the exchange delivery migration before enabling named delivery. Drain
+older workers and HTTP instances that cannot enforce the recipient field.
+Revoke named releases before rolling back their schema or application code.

@@ -59,6 +59,10 @@ final readonly class DocumentReleaseRepository
         string $createdBySubject,
         ?DateTimeImmutable $expiresAt,
         array $sources,
+        ?string $recipientSubject = null,
+        ?string $converterVersion = null,
+        ?string $templateVersion = null,
+        ?string $docxSha256 = null,
     ): DocumentReleaseData {
         /** @var DocumentReleaseData $created */
         $created = $this->database->transaction(function () use (
@@ -79,6 +83,10 @@ final readonly class DocumentReleaseRepository
             $createdBySubject,
             $expiresAt,
             $sources,
+            $recipientSubject,
+            $converterVersion,
+            $templateVersion,
+            $docxSha256,
         ): DocumentReleaseData {
             $conn = $this->lookup->connection();
             $releasesTable = $this->lookup->table('document_releases');
@@ -110,6 +118,10 @@ final readonly class DocumentReleaseRepository
                 'source_position' => $sourcePosition,
                 'source_manifest_sha256' => $sourceManifestSha256,
                 'created_by_subject' => $createdBySubject,
+                'recipient_subject' => $recipientSubject,
+                'converter_version' => $converterVersion,
+                'template_version' => $templateVersion,
+                'docx_sha256' => $docxSha256,
                 'created_at' => $nowDb,
                 'expires_at' => $expiresDb,
                 'revoked_at' => null,
@@ -350,6 +362,10 @@ final readonly class DocumentReleaseRepository
             revokedBySubject: is_string($row->revoked_by_subject ?? null) ? $row->revoked_by_subject : null,
             revokeReason: is_string($row->revoke_reason ?? null) ? $row->revoke_reason : null,
             sources: array_values($sources),
+            recipientSubject: is_string($row->recipient_subject ?? null) ? $row->recipient_subject : null,
+            converterVersion: is_string($row->converter_version ?? null) ? $row->converter_version : null,
+            templateVersion: is_string($row->template_version ?? null) ? $row->template_version : null,
+            docxSha256: is_string($row->docx_sha256 ?? null) ? $row->docx_sha256 : null,
         );
     }
 
