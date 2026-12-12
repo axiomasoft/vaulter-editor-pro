@@ -57,8 +57,10 @@ test.describe('COMMENTS', () => {
       await expect(pageA.locator('[data-testid="collab-editor"]')).toContainText('Prefix added by peer')
 
       // Context A reanchors onto second paragraph
+      await pageA.locator('.vaulter-range-comments__body').first().click()
       await pageA.locator('[data-testid="select-second-paragraph"]').click()
       await pageA.locator('[data-testid="confirm-reanchor"]').click()
+      await expect(pageA.locator('.vaulter-range-comments__quote')).toHaveText('Second paragraph')
 
       // Context A resolves thread; Context B reflects resolved state live
       await pageA.locator('[data-action="resolve"]').first().click()
@@ -81,4 +83,45 @@ test.describe('COMMENTS', () => {
       await Promise.all([ctxA.close().catch(() => {}), ctxB.close().catch(() => {})])
     }
   })
+})
+
+test('removing a Unicode quote does not move it to the identical paragraph until its author chooses', async ({ browser }) => {
+  const base = process.env.E2E_BASE_URL
+  const setup = await fetch(base + '/e2e/setup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: { type: 'doc', content: ['blk_1', 'blk_2'].map(blockId => ({
+      type: 'paragraph', attrs: { blockId }, content: [{ type: 'text', text: 'Team 👩‍💻 review' }],
+    })) } }),
+  })
+  expect(setup.ok).toBe(true)
+  const { node_id: id } = await setup.json()
+  const author = await browser.newPage()
+  const peer = await browser.newPage()
+  try {
+    await Promise.all([author, peer].map(async (page, index) => {
+      await page.goto(base + '/?mode=comments&node=' + id + '&user=' + (index ? 3 : 1))
+      await expect(page.getByTestId('collab-status')).toHaveAttribute('data-status', 'connected:writable')
+      await expect(page.getByTestId('collab-editor')).toContainText('Team 👩‍💻 review')
+    }))
+    await author.getByTestId('select-unicode').click()
+    await author.locator('.vaulter-range-comments__create-input').fill('Review the role')
+    await author.locator('[data-action=create]').press('Enter')
+    const thread = author.locator('.vaulter-range-comments__thread')
+    await expect(thread).toHaveAttribute('data-actuality', 'current')
+    await peer.getByTestId('select-unicode').click()
+    await peer.getByTestId('delete-selection').click()
+    await expect(thread).toHaveAttribute('data-actuality', 'detached')
+    await expect(thread.locator('blockquote')).toHaveText('👩‍💻')
+    await thread.locator('[data-action=reanchor]').press('Enter')
+    await expect(author.getByTestId('confirm-reanchor')).toBeDisabled()
+    await author.getByTestId('select-unicode-peer').click()
+    await author.getByTestId('confirm-reanchor').press('Enter')
+    await expect(thread).toHaveAttribute('data-actuality', 'current')
+    const response = await fetch(base + '/api/vaulter/v1/review/nodes/' + id + '/comments', {
+      headers: { Accept: 'application/json', 'X-E2E-User': '1' },
+    })
+    expect((await response.json()).data[0].anchor).toMatchObject({ block_id: 'blk_2', quote_text: '👩‍💻' })
+  } finally {
+    await Promise.all([author.close(), peer.close()])
+  }
 })

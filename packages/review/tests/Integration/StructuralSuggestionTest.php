@@ -596,6 +596,31 @@ it('rejects unsupported structures before mutation and exposes HTTP capabilities
     expect($reviewMgr->list($node->id))->toHaveCount(2);
 });
 
+it('preserves the split and adjacent paragraph in either order with a preceding insertion', function (bool $splitFirst): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $review = app(ReviewManager::class)->suggestions($drive);
+    $node = $docs->create('Split order', 'vaulter/rich-text', makeStructuralRichDoc());
+    $split = $review->save($node->id, new StructuralSuggestionInput(
+        (string) Str::uuid7(), (string) Str::uuid7(), 0, 1, 2, 'block_split', 'p_1', [],
+        ['offset_utf16' => 6, 'split_kind' => 'structural', 'new_block_id' => 'right'],
+    ));
+    $insert = $review->save($node->id, new TextSuggestionInput(
+        (string) Str::uuid7(), (string) Str::uuid7(), 0, 1, 2, 'p_1', 0, 0, '', '👩‍💻 ',
+    ));
+    foreach ($splitFirst ? [$split, $insert] : [$insert, $split] as $pending) {
+        $fresh = $review->find($node->id, $pending->id);
+        $review->accept($node->id, $fresh->id, 0, $fresh->version);
+    }
+    $blocks = docArray($docs, $node)['content'];
+    expect(implode('', array_column($blocks[1]['content'], 'text')))->toBe('👩‍💻 Alpha ')
+        ->and($blocks[2]['attrs']['blockId'])->toBe('right')
+        ->and(implode('', array_column($blocks[2]['content'], 'text')))->toBe('Beta')
+        ->and($blocks[3])->toBe(makeStructuralRichDoc()['content'][2]);
+})->with([true, false]);
+
 it('rebases a pending block split after accepting a shorter replacement before it', function (array $selector): void {
     $storage = AccessTestHelpers::storage();
     AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);

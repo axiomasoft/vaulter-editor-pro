@@ -18,6 +18,7 @@ use Vaulter\EditorPro\Review\Data\AddAnchoredCommentInput;
 use Vaulter\EditorPro\Review\Data\CommentAnchorInput;
 use Vaulter\EditorPro\Review\Enums\AnchorState;
 use Vaulter\EditorPro\Review\Enums\CommentFilterStatus;
+use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\Enums\SelectorKind;
 use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
 use Vaulter\EditorPro\Review\Exceptions\InvalidCommentStateException;
@@ -313,6 +314,14 @@ it('enforces CAS on resolve, reopen, and reanchor races plus HTTP preconditions 
     $this->postJson($firstAnchorUrl, $firstAnchor, ['If-Match' => $resolvedPlain->etag])
         ->assertOk()
         ->assertJsonPath('data.anchor.quote_text', 'hello');
+
+    $currentAnchor = $review->comments($driveAuthor)->find($doc, $plain->comment->id)->anchor;
+    $this->postJson($firstAnchorUrl, ['quote_text' => 'world'] + $firstAnchor, ['If-Match' => $currentAnchor->etag])
+        ->assertStatus(412);
+    $events = app(VaulterDatabase::class)->connection()->table(app(DatabaseOptions::class)->table('outbox'))
+        ->where('type', ReviewEventType::CommentReanchored->value);
+    expect($events->count())->toBe(2)
+        ->and($review->comments($driveAuthor)->find($doc, $plain->comment->id)->anchor->version)->toBe($currentAnchor->version);
 });
 
 it('rolls back the delegated comment if the generation changes after the preliminary lookup', function (): void {

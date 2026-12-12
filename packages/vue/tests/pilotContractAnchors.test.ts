@@ -75,3 +75,32 @@ it('resolves yjs_relative in its own generation and marks it stale after restore
     ydoc.destroy()
   }
 })
+
+it('selects the inner paragraph and keeps whole characters at the UTF-16 window edges', () => {
+  const padding = 'a'.repeat(23)
+  const editor = new Editor({
+    extensions: [StarterKit, BlockId],
+    content: { type: 'doc', content: [{ type: 'bulletList', content: [{ type: 'listItem', content: [
+      { type: 'paragraph', attrs: { blockId: 'outer' }, content: [{ type: 'text', text: 'X' }] },
+      { type: 'bulletList', content: [{ type: 'listItem', content: [
+        { type: 'paragraph', attrs: { blockId: 'inner' }, content: [
+          { type: 'text', text: '😀' + padding + 'X' + padding + '😀' }, { type: 'hardBreak' }, { type: 'text', text: 'X' },
+        ] },
+      ] }] },
+    ] }] }] },
+  })
+  try {
+    let pos = 0
+    const doc = editor.state.doc
+    doc.descendants((node, at) => { if (node.attrs.blockId === 'inner') pos = at + 1 })
+    expect(pos).toBeGreaterThan(0)
+    expect(extractSnapshotSelectionRange(doc, pos, pos + 1)).toBeNull()
+    const hit = extractSnapshotSelectionRange(doc, pos + 25, pos + 26)!
+    expect(hit).toMatchObject({ blockId: 'inner', quoteText: 'X', prefix: padding, suffix: padding })
+    expect(resolveSnapshotUtf16Anchor(doc, buildSnapshotUtf16Payload(hit), 'X')).toMatchObject({ from: pos + 25, to: pos + 26 })
+    const afterBreak = extractSnapshotSelectionRange(doc, pos + 52, pos + 53)!
+    expect(afterBreak).toMatchObject({ blockId: 'inner', fromUtf16: 52, quoteText: 'X' })
+  } finally {
+    editor.destroy()
+  }
+})

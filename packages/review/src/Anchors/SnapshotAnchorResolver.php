@@ -101,7 +101,8 @@ final readonly class SnapshotAnchorResolver
             return $this->sameText($anchor, $oldText, $from, $to);
         }
 
-        $hunks = $this->editHunks($this->toUtf16Units($oldText), $this->toUtf16Units($newText), 0);
+        $newUnits = $this->toUtf16Units($newText);
+        $hunks = $this->editHunks($this->toUtf16Units($oldText), $newUnits, 0);
 
         $newFrom = $this->mapThroughHunks($from, $hunks, false);
         $newTo = $this->mapThroughHunks($to, $hunks, true);
@@ -116,8 +117,9 @@ final readonly class SnapshotAnchorResolver
             return $this->detach($anchor);
         }
 
-        $newLen = self::utf16Length($newText);
-        if ($newTo > $newLen) {
+        // Two different emoji can share a high surrogate. Such a partial match is
+        // never a surviving quote and must not be persisted as a replacement glyph.
+        if ($newTo > count($newUnits) || self::insidePair($newUnits, $newFrom) || self::insidePair($newUnits, $newTo)) {
             return $this->detach($anchor);
         }
 
@@ -126,9 +128,13 @@ final readonly class SnapshotAnchorResolver
             return $this->detach($anchor);
         }
 
-        $prefixStart = max(0, $newFrom - self::CONTEXT_UTF16_LEN);
-        $prefix = self::utf16Substr($newText, $prefixStart, $newFrom - $prefixStart);
-        $suffix = self::utf16Substr($newText, $newTo, self::CONTEXT_UTF16_LEN);
+        // A common prefix alone cannot distinguish the two copies in "word word" → "word".
+        if ($newQuote === $anchor->quoteText && substr_count($oldText, $newQuote) > 1
+            && substr_count($newText, $newQuote) < substr_count($oldText, $newQuote)) {
+            return $this->detach($anchor);
+        }
+
+        [$prefix, $suffix] = self::context($newUnits, $newFrom, $newTo);
 
         $updatedPayload = [
             'schema' => 1,
@@ -461,12 +467,37 @@ final readonly class SnapshotAnchorResolver
         );
     }
 
+    /** @param list<string> $units */
+    private static function insidePair(array $units, int $offset): bool
+    {
+        return isset($units[$offset]) && (ord($units[$offset][0]) & 0xFC) === 0xDC;
+    }
+
+    /**
+     * @param list<string> $units
+     * @return array{string, string}
+     */
+    private static function context(array $units, int $from, int $to): array
+    {
+        $start = max(0, $from - self::CONTEXT_UTF16_LEN);
+        $end = min(count($units), $to + self::CONTEXT_UTF16_LEN);
+        if (self::insidePair($units, $start)) {
+            $start++;
+        }
+        if (self::insidePair($units, $end)) {
+            $end--;
+        }
+
+        return [
+            mb_convert_encoding(implode('', array_slice($units, $start, $from - $start)), 'UTF-8', 'UTF-16BE'),
+            mb_convert_encoding(implode('', array_slice($units, $to, $end - $to)), 'UTF-8', 'UTF-16BE'),
+        ];
+    }
+
     private function remapToOffset(CommentAnchorData $anchor, string $text, int $from, int $quoteLen): SnapshotResolutionResult
     {
         $to = $from + $quoteLen;
-        $prefixStart = max(0, $from - self::CONTEXT_UTF16_LEN);
-        $prefix = self::utf16Substr($text, $prefixStart, $from - $prefixStart);
-        $suffix = self::utf16Substr($text, $to, self::CONTEXT_UTF16_LEN);
+        [$prefix, $suffix] = self::context($this->toUtf16Units($text), $from, $to);
 
         $payload = [
             'schema' => 1,

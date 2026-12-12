@@ -82,3 +82,18 @@ and optionally `expected_generation` / `expected_position`. A DOCX import that w
 Job states: `queued` → `running` → `preview_ready` (import) or `completed` (export) →
 `applied` (import, after apply); any of them may end in `failed` with `error_code` and
 `diagnostics_report`.
+
+## Reattaching comments
+
+A deleted or ambiguous quote stays visible as detached in the authorized thread.
+Use the `requestReanchor` event from `VaulterRangeComments` to remember the chosen
+thread and its anchor ETag. Clear any old selection. Ask the author to select a new
+range, preview the quote, then call `reanchor(comment.id, selection, comment.anchor.etag)`
+on confirmation. For snapshots select one text block using `extractSnapshotSelectionRange`.
+A hard break counts as one UTF-16 unit. An emoji may occupy several units.
+A stale range or tag returns 412. Reload the comment and let the author select again.
+The outbox records `review.comment.reanchored` with the block and anchor version.
+No quote or comment text is included. For live Yjs comments supply the current
+`doc`, `ydoc`, `fragment` and binding `mapping` in the actuality context.
+Decide a pending insertion before splitting inside it. The editor reports
+`split_inside_pending_insert` through the unsupported edit callback.

@@ -10,6 +10,11 @@ import type * as Y from 'yjs'
 
 const CONTEXT_CHARS = 24
 
+function insidePair(text: string, offset: number): boolean {
+  const unit = text.charCodeAt(offset)
+  return unit >= 0xDC00 && unit <= 0xDFFF
+}
+
 export interface BlockRangeHit {
   blockId: string
   blockFrom: number
@@ -36,7 +41,9 @@ export function extractSnapshotSelectionRange(
       return false
     }
     const blockId = node.attrs?.blockId
-    if (typeof blockId !== 'string' || blockId === '') {
+    // Container IDs (list items, table cells) may enclose several paragraphs.
+    // The UTF-16 selector is local to exactly one text block.
+    if (!node.isTextblock || typeof blockId !== 'string' || blockId === '') {
       return true
     }
     const contentStart = pos + 1
@@ -45,16 +52,18 @@ export function extractSnapshotSelectionRange(
       const fullText = node.textBetween(0, node.content.size, '\n', '\n')
       const fromUtf16 = node.textBetween(0, from - contentStart, '\n', '\n').length
       const toUtf16 = node.textBetween(0, to - contentStart, '\n', '\n').length
-      if (toUtf16 <= fromUtf16) {
+      if (toUtf16 <= fromUtf16 || insidePair(fullText, fromUtf16) || insidePair(fullText, toUtf16)) {
         return false
       }
+      const start = Math.max(0, fromUtf16 - CONTEXT_CHARS)
+      const end = toUtf16 + CONTEXT_CHARS
       matched = {
         blockId,
         blockFrom: contentStart,
         fromUtf16,
         toUtf16,
-        prefix: fullText.slice(Math.max(0, fromUtf16 - CONTEXT_CHARS), fromUtf16),
-        suffix: fullText.slice(toUtf16, toUtf16 + CONTEXT_CHARS),
+        prefix: fullText.slice(insidePair(fullText, start) ? start + 1 : start, fromUtf16),
+        suffix: fullText.slice(toUtf16, insidePair(fullText, end) ? end - 1 : end),
         quoteText: fullText.slice(fromUtf16, toUtf16),
       }
       return false
@@ -85,7 +94,7 @@ function findBlockById(
     if (found !== null) {
       return false
     }
-    if (node.attrs?.blockId === blockId) {
+    if (node.isTextblock && node.attrs?.blockId === blockId) {
       found = {
         node,
         contentPos: pos + 1,

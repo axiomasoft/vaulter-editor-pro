@@ -85,10 +85,14 @@ const lastExchangeErrorCode = ref('')
 
 const actualityContext = computed(() => {
   void docTick.value
+  const ydoc = providerRef.value?.document
+  const binding = editor.value && ySyncPluginKey.getState(editor.value.state)?.binding
   return {
     currentGeneration: currentGeneration.value,
-    ydoc: providerRef.value?.document,
-    tiptapDoc: editor.value?.state.doc,
+    ydoc,
+    fragment: ydoc?.getXmlFragment('default'),
+    mapping: binding?.mapping,
+    doc: editor.value?.state.doc,
   }
 })
 
@@ -128,13 +132,15 @@ function buildAnchorFromSelection(ed: Editor, from: number, to: number) {
   }
 }
 
-function selectPhrase(phrase: string) {
+function selectPhrase(phrase: string, block?: string) {
   const ed = editor.value
   if (!ed) return
+  selectionAnchor.value = undefined
   let foundFrom = -1
   let foundTo = -1
-  ed.state.doc.descendants((node, pos) => {
+  ed.state.doc.descendants((node, pos, parent) => {
     if (foundFrom >= 0 || !node.isText || !node.text) return
+    if (block && parent?.attrs.blockId !== block) return
     const idx = node.text.indexOf(phrase)
     if (idx >= 0) {
       foundFrom = pos + idx
@@ -150,13 +156,13 @@ function selectPhrase(phrase: string) {
 function prependTextToFirstParagraph(prefix: string) {
   const ed = editor.value
   if (!ed) return
-  let insertPos = 1
+  let insertPos: number | undefined
   ed.state.doc.descendants((node, pos) => {
-    if (insertPos === 1 && node.isText) {
+    if (insertPos === undefined && node.isText) {
       insertPos = pos
     }
   })
-  ed.chain().focus().insertContentAt(insertPos, prefix).run()
+  if (insertPos !== undefined) ed.chain().focus().insertContentAt(insertPos, prefix).run()
 }
 
 async function initCommentsMode() {
@@ -351,7 +357,7 @@ function handleLocalExported(payload: { bytes: Uint8Array }) {
 }
 
 async function confirmReanchor() {
-  const targetId = pendingReanchorId.value ?? commentsRef.value?.comments?.[0]?.id
+  const targetId = pendingReanchorId.value
   if (!targetId || !selectionAnchor.value || !commentsRef.value) return
   await commentsRef.value.reanchor(targetId, selectionAnchor.value as never)
   pendingReanchorId.value = null
@@ -388,8 +394,11 @@ onBeforeUnmount(() => {
         <div style="margin-bottom: 8px; display: flex; gap: 8px;">
           <button data-testid="select-target-phrase" type="button" @click="selectPhrase('target clause')">Select Target</button>
           <button data-testid="select-second-paragraph" type="button" @click="selectPhrase('Second paragraph')">Select Second</button>
+          <button data-testid="select-unicode" type="button" @click="selectPhrase('👩‍💻', 'blk_1')">Select first emoji</button>
+          <button data-testid="select-unicode-peer" type="button" @click="selectPhrase('👩‍💻', 'blk_2')">Select second emoji</button>
+          <button data-testid="delete-selection" type="button" @click="editor?.commands.deleteSelection()">Delete selection</button>
           <button data-testid="prepend-prefix" type="button" @click="prependTextToFirstParagraph('Prefix added by peer ')">Prepend Prefix</button>
-          <button data-testid="confirm-reanchor" type="button" @click="confirmReanchor">Confirm Reanchor</button>
+          <button data-testid="confirm-reanchor" type="button" :disabled="!pendingReanchorId || !selectionAnchor" @click="confirmReanchor">Confirm Reanchor</button>
         </div>
         <EditorContent v-if="editor" :editor="editor" data-testid="collab-editor" />
       </div>
@@ -403,7 +412,8 @@ onBeforeUnmount(() => {
         @reopened="overlay.invalidateOverlay('comments')"
         @replied="overlay.invalidateOverlay('comments')"
         @created="overlay.invalidateOverlay('comments')"
-        @request-reanchor="(c) => { pendingReanchorId = c.id }"
+        @request-reanchor="(c) => { pendingReanchorId = c.id; selectionAnchor = undefined }"
+        @select-comment="(item) => { pendingReanchorId = item.root.id; selectionAnchor = undefined }"
       />
     </section>
 
