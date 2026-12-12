@@ -31,6 +31,29 @@ function recoveryAnchor(int $from, string $quote, string $prefix = '', string $s
     );
 }
 
+it('preserves the original quote for manual recovery when an edit leaves an ambiguous prefix', function (string $quote, string $before, string $after): void {
+    $result = (new SnapshotAnchorResolver)->resolveBlockEdit(recoveryAnchor(0, $quote), $before, $after);
+    expect($result->state)->toBe(AnchorState::Detached)
+        ->and($result->quoteText)->toBe($quote);
+})->with([
+    ['😀', '😀 example', '😃 example'],
+    ['👩‍💻', '👩‍💻 👩‍💻', '👩‍💻'],
+    ['aaa', 'aaaa', 'aaa'],
+]);
+
+it('cannot reanchor a literal question mark to either half of an emoji', function (): void {
+    expect(SnapshotAnchorResolver::utf16Substr('😀?', 0, 1))->toBe('')
+        ->and(SnapshotAnchorResolver::utf16Substr('😀?', 1, 1))->toBe('')
+        ->and(SnapshotAnchorResolver::utf16Substr('😀?', 2, 1))->toBe('?');
+});
+
+it('keeps complete characters at the edges of a UTF-16 context window', function (): void {
+    $padding = str_repeat('a', 23);
+    $result = (new SnapshotAnchorResolver)->resolveBlock(recoveryAnchor(0, 'X'), '😀'.$padding.'X'.$padding.'😀');
+    expect($result->selectorPayload['prefix'])->toBe($padding)
+        ->and($result->selectorPayload['suffix'])->toBe($padding);
+});
+
 it('keeps an anchor whose quote is still at its offsets', function (): void {
     $result = (new SnapshotAnchorResolver)->resolveBlock(recoveryAnchor(4, 'within'), 'Pay within 15 days');
 

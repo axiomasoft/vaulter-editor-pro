@@ -103,6 +103,19 @@ it('accepts a replacement group once, rebases independent edits, and preserves o
         ->toBe([['type' => 'bold']]);
 });
 
+it('replaces across a mark boundary once and preserves the surrounding runs and block identity', function (): void {
+    $edit = $this->first->save($this->node->id, reviewTextEdit(3, 8, 'red b', 'gold'));
+    $this->first->accept($this->node->id, $edit->id, 0, $edit->version);
+    $paragraph = $this->docs->content($this->node)->content->toArray()['content'][0];
+    expect($paragraph['attrs']['blockId'])->toBe('review_block')
+        ->and($paragraph['content'])->toEqual([
+            ['type' => 'text', 'text' => '🦊 ', 'marks' => [['type' => 'bold']]],
+            ['type' => 'text', 'text' => 'gold', 'marks' => [['type' => 'bold']]],
+            ['type' => 'text', 'text' => 'lue'],
+        ])
+        ->and($this->first->find($this->node->id, $edit->id)->state)->toBe('accepted');
+});
+
 it('cascades nested rejection, protects proposal decisions, and reauthorizes repeat calls', function (): void {
     $parent = $this->first->save($this->node->id, reviewTextEdit(6, 6, '', ' bag'));
     $child = $this->second->save($this->node->id, reviewTextEdit(1, 3, 'ba', 'ru', parentId: $parent->id));

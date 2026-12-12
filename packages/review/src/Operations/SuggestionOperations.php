@@ -30,7 +30,6 @@ use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Exceptions\Nodes\InvalidCursorException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
-use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorResolver;
 use Vaulter\EditorPro\Review\Contracts\PendingSuggestionReservations;
 use Vaulter\EditorPro\Review\Data\ReviewCapabilitiesData;
 use Vaulter\EditorPro\Review\Data\StructuralSuggestionInput;
@@ -49,6 +48,7 @@ use Vaulter\EditorPro\Review\Suggestions\SnapshotStructuralEdit;
 use Vaulter\EditorPro\Review\Suggestions\SnapshotTextEdit;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionJournalBridge;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionOverlapDetector;
+use Vaulter\EditorPro\Review\Suggestions\SuggestionPlan;
 use Vaulter\EditorPro\Review\Support\ContentProtectionGuard;
 use Vaulter\EditorPro\Review\Support\OfficeSuggestionVisibility;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
@@ -228,6 +228,7 @@ final readonly class SuggestionOperations implements DriveExtension
             committedPosition: $s->committedPosition,
             generationChanged: true,
             officePhase: $s->officePhase,
+            officeEvidence: $s->officeEvidence,
         );
     }
 
@@ -774,12 +775,13 @@ final readonly class SuggestionOperations implements DriveExtension
                             throw new SuggestionConflictException('The journal suggestion base position is stale.');
                         }
                     }
-                    $applied = $this->prepareSelection($selected, $meta->schemaVersion, $settledDoc);
+                    $plan = new SuggestionPlan($selected, $this->overlapDetector);
+                    $applied = $plan->apply($meta->schemaVersion, $settledDoc, $this->structuralEditor);
                     if ($structural && $applied !== null) {
                         $destroyed = $applied['destroyedBlockIds'];
                         $effects[] = ['effect' => 'replace_review_document', 'expected' => $settledDoc, 'replacement' => $applied['doc']];
                     } else {
-                        $effects = $this->buildAtomicEffects($selected);
+                        $effects = $plan->textEffects();
                     }
                 }
 
@@ -869,44 +871,6 @@ final readonly class SuggestionOperations implements DriveExtension
         );
 
         return $outcome;
-    }
-
-    /**
-     * @param  array<string, TextSuggestion>  $selected
-     * @param  array<string, mixed>|null  $settledDoc
-     * @return ($settledDoc is null ? null : array{doc: array<string, mixed>, destroyedBlockIds: list<string>})
-     */
-    private function prepareSelection(array $selected, int $schemaVersion, ?array $settledDoc): ?array
-    {
-        $sorted = array_values($selected);
-        foreach ($sorted as $row) {
-            if ($row->conflicted || $row->parentId !== null || $row->schemaVersion !== $schemaVersion) {
-                throw new SuggestionConflictException('Refresh the target or resolve its conflict or parent before accepting.');
-            }
-        }
-
-        $count = count($sorted);
-        for ($i = 0; $i < $count; $i++) {
-            for ($j = $i + 1; $j < $count; $j++) {
-                if ($this->overlapDetector->overlaps($sorted[$i], $sorted[$j], doc: $settledDoc)) {
-                    throw new SuggestionConflictException('A decision cannot accept overlapping edits together.');
-                }
-            }
-        }
-
-        if ($settledDoc === null) {
-            return null;
-        }
-
-        $doc = $settledDoc;
-        $destroyed = [];
-        foreach ($this->orderedSelection($selected) as $row) {
-            $applied = $this->structuralEditor->apply($doc, $row);
-            $doc = $applied['doc'];
-            $destroyed = [...$destroyed, ...$applied['destroyedBlockIds']];
-        }
-
-        return ['doc' => $doc, 'destroyedBlockIds' => array_values(array_unique($destroyed))];
     }
 
     private function syncPendingJournalState(string $nodeId, string $documentId, int $generation): void
@@ -1073,11 +1037,11 @@ final readonly class SuggestionOperations implements DriveExtension
             }
             $newPosition = $toSeq ?? max(array_map(static fn (TextSuggestion $r): int => $r->basePosition, $selected));
             $submittedBase = reset($selected)->basePosition;
-            $ordered = $this->orderedSelection($selected);
+            $plan = new SuggestionPlan($selected, $this->overlapDetector);
             foreach ($others as $other) {
                 if ($other->proposalId === null && $other->state === 'open' && ($other->basePosition === $baseSeq
                     || ($baseSeq === 0 && $other->basePosition === $submittedBase))) {
-                    $this->rebaseAfterAccept($query, $other, $ordered, $newPosition, $destroyed);
+                    $this->rebaseAfterAccept($query, $other, $plan, $newPosition, $destroyed);
                 }
             }
 
@@ -1345,74 +1309,40 @@ final readonly class SuggestionOperations implements DriveExtension
         }
 
         $baseDoc = $state->content->toArray();
-        $applied = $this->prepareSelection($selected, $state->schemaVersion, $baseDoc);
+        $plan = new SuggestionPlan($selected, $this->overlapDetector);
+        $applied = $plan->apply($state->schemaVersion, $baseDoc, $this->structuralEditor);
         $codec = $this->types->get($state->type)->codec();
         $result = $locked->replace($codec->decode($applied['doc'], $state->schemaVersion), $state->position);
-        $ordered = $this->orderedSelection($selected);
         $destroyedBlockIds = $applied['destroyedBlockIds'];
 
         foreach ($others as $row) {
             if ($row->state === 'open' && $row->basePosition === $state->position && $row->schemaVersion === $state->schemaVersion) {
-                $this->rebaseAfterAccept($query, $row, $ordered, $result->position, $destroyedBlockIds, $baseDoc);
+                $this->rebaseAfterAccept($query, $row, $plan, $result->position, $destroyedBlockIds, $baseDoc);
             }
         }
     }
 
     /**
-     * @param  list<TextSuggestion>  $selected
      * @param  list<string>  $destroyedBlockIds
      * @param  array<string, mixed>|null  $doc
      */
-    private function rebaseAfterAccept(Builder $query, TextSuggestion $row, array $selected, int $position, array $destroyedBlockIds, ?array $doc = null): void
+    private function rebaseAfterAccept(Builder $query, TextSuggestion $row, SuggestionPlan $plan, int $position, array $destroyedBlockIds, ?array $doc = null): void
     {
-        $isSplit = $row->kind === SuggestionKind::BlockSplit->value;
-        $baseFrom = $isSplit ? SnapshotStructuralEdit::blockSplitOffset($row->payload, $row->from) : $row->from;
-        $from = $baseFrom;
-        $to = $isSplit ? $from : $row->to;
-        $parent = $row->parentId;
-        $conflicted = $row->conflicted;
-        $conflictReason = $row->conflictReason;
-        $conflictWithId = $row->conflictWithId;
-
-        foreach ($selected as $edit) {
-            if ($parent === $edit->id && $edit->targetBlockId === $row->targetBlockId) {
-                $parent = null;
-                $from += $edit->from;
-                $to += $edit->from;
-
-                continue;
-            }
-            if ($parent === null && ! $conflicted) {
-                if ($this->overlapDetector->overlaps($row, $edit, $destroyedBlockIds, $doc)) {
-                    $conflicted = true;
-                    $conflictReason = 'overlap_conflict';
-                    $conflictWithId = $edit->id;
-                } elseif ($this->hasTextRange($row) && ! $edit->isStructural()
-                    && $edit->targetBlockId === $row->targetBlockId && $edit->to <= $baseFrom) {
-                    $shift = SnapshotAnchorResolver::utf16Length($edit->after) - ($edit->to - $edit->from);
-                    $from += $shift;
-                    $to += $shift;
-                }
-            }
-        }
-
-        $extra = $row->isStructural() ? $row->targetSelector : [];
+        $change = $plan->rebase($row, $destroyedBlockIds, $doc);
         $values = [
             'base_position' => $position,
             'target_selector' => SuggestionRepository::selector(
-                $from,
-                $to,
-                $parent,
-                $conflicted,
-                $extra,
-                $conflictReason,
-                $conflictWithId,
+                $change['from'],
+                $change['to'],
+                $change['parent'],
+                $change['conflicted'],
+                $row->isStructural() ? $row->targetSelector : [],
+                $change['conflictReason'],
+                $change['conflictWithId'],
             ),
         ];
-        if ($isSplit && $from !== $baseFrom && isset($row->payload['offset_utf16'])) {
-            $payload = $row->payload;
-            $payload['offset_utf16'] = $from;
-            $values['payload'] = json_encode($payload, JSON_THROW_ON_ERROR);
+        if ($change['payload'] !== null) {
+            $values['payload'] = json_encode($change['payload'], JSON_THROW_ON_ERROR);
         }
 
         $this->suggestions->update($query, $row, $values);
@@ -1502,43 +1432,6 @@ final readonly class SuggestionOperations implements DriveExtension
     }
 
     /**
-     * @param  array<string, TextSuggestion>  $selected
-     * @return list<array<string, mixed>>
-     */
-    private function buildAtomicEffects(array $selected): array
-    {
-        $effects = [];
-        foreach ($this->orderedSelection($selected) as $row) {
-            $effects[] = [
-                'effect' => 'replace_exact',
-                'block_id' => $row->targetBlockId,
-                'expected' => $row->before,
-                'replacement' => $row->after,
-                'from_utf16' => $row->from,
-                'to_utf16' => $row->to,
-            ];
-        }
-
-        return $effects;
-    }
-
-    /**
-     * @param  array<string, TextSuggestion>  $selected
-     * @return list<TextSuggestion>
-     */
-    private function orderedSelection(array $selected): array
-    {
-        $ordered = array_values($selected);
-        usort($ordered, static function (TextSuggestion $a, TextSuggestion $b): int {
-            $blockOrder = $a->targetBlockId <=> $b->targetBlockId;
-
-            return $blockOrder !== 0 ? $blockOrder : ([$b->from, $b->to] <=> [$a->from, $a->to]);
-        });
-
-        return $ordered;
-    }
-
-    /**
      * @template T
      *
      * @param  Closure(): T  $attempt
@@ -1559,14 +1452,6 @@ final readonly class SuggestionOperations implements DriveExtension
 
             throw SuggestionConflictException::because('Retry after the journal head has been projected.', 'projection_behind');
         }
-    }
-
-    private function hasTextRange(TextSuggestion $row): bool
-    {
-        return ! $row->isStructural()
-            || $row->kind === SuggestionKind::BlockSplit->value
-            || $row->kind === SuggestionKind::MarkChange->value
-            || ($row->kind === SuggestionKind::AttrChange->value && ($row->payload['node_type'] ?? null) === 'link');
     }
 
     /**

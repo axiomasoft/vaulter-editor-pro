@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import type { DocxProfileId, LossReport } from '@vaulter/editor-pro-docx/browser'
 import { ReviewApiError, useReviewClient, type ReviewClient } from '../api/reviewClient'
 import { useDocxExchange } from '../composables/useDocxExchange'
@@ -24,6 +24,9 @@ const props = withDefaults(
     currentPosition?: number | null
     sourceRevisionId?: string | null
     approvalId?: string | null
+    availableFormats?: readonly ExchangeFormat[]
+    recipientSubject?: string | null
+    expiresAt?: string | null
     mode?: 'exchange' | 'release'
     autoReconnect?: boolean
   }>(),
@@ -37,6 +40,9 @@ const props = withDefaults(
     currentPosition: null,
     sourceRevisionId: null,
     approvalId: null,
+    availableFormats: () => ['docx'] as ExchangeFormat[],
+    recipientSubject: null,
+    expiresAt: null,
     mode: 'exchange',
     autoReconnect: true,
   },
@@ -53,6 +59,7 @@ const emit = defineEmits<{
 
 const selectedFile = ref<File | null>(null)
 const selectedFormat = ref<ExchangeFormat>('docx')
+const formatOffered = computed(() => props.availableFormats.includes(selectedFormat.value))
 const publishedRelease = shallowRef<DocumentRelease | null>(null)
 const releaseError = shallowRef<Error | null>(null)
 const publishingRelease = ref(false)
@@ -66,6 +73,7 @@ const {
   polling,
   applying,
   applyConfirmed,
+  previewStale,
   applyReceipt,
   error,
   diagnosticsReport,
@@ -134,28 +142,45 @@ async function handleExport(): Promise<ExchangeJob | null> {
   }
 }
 
+const releasePayload = computed(() => ({
+  revision_id: props.sourceRevisionId,
+  approval_id: props.approvalId,
+  ...(props.recipientSubject !== null ? { recipient_subject: props.recipientSubject } : {}),
+  ...(props.expiresAt ? { expires_at: props.expiresAt } : {}),
+  format: selectedFormat.value,
+  profile_id: profile.value,
+}))
+const releaseRequest = computed(() => JSON.stringify([props.nodeId, releasePayload.value]))
+const pendingReleases = new Map<string, string>()
+const retryRelease = ref(false)
+watch(releaseRequest, request => {
+  publishedRelease.value = null
+  releaseError.value = null
+  retryRelease.value = pendingReleases.has(request)
+})
+
 async function handlePublishRelease(): Promise<DocumentRelease | null> {
   const releasesApi = activeClient.exchange.releases
-  if (!releasesApi) {
+  if (!releasesApi || publishingRelease.value || !formatOffered.value) {
     return null
   }
+  const request = releaseRequest.value
+  const key = pendingReleases.get(request) ?? makeExchangeOpaqueKey('rel')
+  pendingReleases.set(request, key)
   publishingRelease.value = true
   releaseError.value = null
+  publishedRelease.value = null
   try {
-    const release = await releasesApi.create(
-      props.nodeId,
-      {
-        revision_id: props.sourceRevisionId,
-        approval_id: props.approvalId,
-        format: selectedFormat.value,
-        profile_id: profile.value,
-      },
-      makeExchangeOpaqueKey('rel'),
-    )
+    const release = await releasesApi.create(props.nodeId, releasePayload.value, key)
+    pendingReleases.delete(request)
+    if (releaseRequest.value !== request) return null
+    retryRelease.value = false
     publishedRelease.value = release
     emit('released', release)
     return release
   } catch (caught) {
+    if (releaseRequest.value !== request) return null
+    retryRelease.value = true
     releaseError.value = caught instanceof Error ? caught : new Error(String(caught))
     emit('error', caught)
     return null
@@ -266,8 +291,8 @@ defineExpose({
       <label v-if="mode === 'release'" class="vaulter-docx-exchange__field">
         <span>Format</span>
         <select v-model="selectedFormat" data-control="format" :disabled="publishingRelease">
-          <option value="docx">DOCX</option>
-          <option value="pdf">PDF</option>
+          <option v-if="availableFormats.includes('docx')" value="docx">DOCX</option>
+          <option v-if="availableFormats.includes('pdf')" value="pdf">PDF</option>
         </select>
       </label>
 
@@ -295,10 +320,10 @@ defineExpose({
         v-if="mode === 'release'"
         type="button"
         data-action="publish-release"
-        :disabled="publishingRelease"
+        :disabled="publishingRelease || !formatOffered"
         @click="handlePublishRelease"
       >
-        {{ publishingRelease ? 'Publishing…' : 'Publish Release' }}
+        {{ publishingRelease ? 'Publishing…' : retryRelease ? 'Retry same release request' : 'Publish Release' }}
       </button>
 
       <button
@@ -312,6 +337,9 @@ defineExpose({
       </button>
     </header>
 
+    <p v-if="mode === 'release' && !formatOffered" role="status" data-format-unavailable>
+      This format is unavailable. Select another available format to start a new release.
+    </p>
     <p
       v-if="activeError"
       class="vaulter-docx-exchange__error"
@@ -355,8 +383,14 @@ defineExpose({
             :key="`${diag.code}-${index}`"
             :data-diagnostic-code="diag.code"
             :data-severity="diag.severity"
+            :data-category="diag.category"
+            :data-approval-impact="diag.approval_impact"
           >
-            [{{ diag.severity }}] {{ diag.code }} ({{ diag.feature }}): {{ diag.message }}
+            <strong>{{ diag.category ?? diag.feature }} · {{ diag.severity }}</strong>
+            <code>{{ diag.location }}</code> — {{ diag.message }}
+            <span v-if="diag.approval_impact === 'blocked'">Import and approval blocked.</span>
+            <span v-else-if="diag.approval_impact === 'review'">Review before approval.</span>
+            <small>{{ diag.example ?? diag.feature }} · {{ diag.code }}</small>
           </li>
         </ul>
       </div>
@@ -369,12 +403,15 @@ defineExpose({
         v-if="job.kind === 'import' && job.state === 'preview_ready'"
         class="vaulter-docx-exchange__apply"
       >
+        <p v-if="previewStale" role="alert" data-preview-stale>
+          The document changed. Upload the original DOCX again to compare it with the latest version.
+        </p>
         <label class="vaulter-docx-exchange__confirm">
           <input
             v-model="applyConfirmed"
             type="checkbox"
             data-control="confirm-apply"
-            :disabled="applying || Boolean(diagnosticsReport?.blocked)"
+            :disabled="applying || previewStale || Boolean(diagnosticsReport?.blocked)"
           />
           <span>Confirm replacing the current document head with this DOCX preview.</span>
         </label>

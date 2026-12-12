@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use LogicException;
 use Packman\Attributes\Internal;
 use Vaulter\EditorPro\Review\Data\TextSuggestion;
+use Vaulter\EditorPro\Review\Support\OfficeEvidence;
 use Vaulter\Idempotency\ReceiptCodec;
 use Vaulter\Idempotency\ResourceRef;
 
@@ -99,6 +100,8 @@ final readonly class SuggestionReceiptCodec implements ReceiptCodec
             journalCommandId: $this->optionalString($fields['journalCommandId'] ?? null),
             journalState: $this->optionalString($fields['journalState'] ?? null),
             committedPosition: is_int($position) ? $position : null,
+            officePhase: $this->optionalString($fields['officePhase'] ?? null),
+            officeEvidence: OfficeEvidence::read($fields['officeEvidence'] ?? null),
         );
     }
 

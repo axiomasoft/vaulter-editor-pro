@@ -26,5 +26,8 @@ final readonly class OfficeMirrorState
         public ?MirrorTextTarget $target,
         public ?string $reason = null,
         public ?string $legacyAuthorSubject = null,
+        public ?string $executorSubject = null,
+        public ?string $decisionId = null,
+        public ?string $commandId = null,
     ) {}
 }

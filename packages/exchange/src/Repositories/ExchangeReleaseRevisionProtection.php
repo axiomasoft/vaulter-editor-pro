@@ -15,6 +15,8 @@ use Vaulter\Support\Identity;
 #[Internal]
 final readonly class ExchangeReleaseRevisionProtection implements RevisionPruneProtection
 {
+    public const string WORKBOOK = 'sheets.workbook_revision';
+
     public function __construct(private ExchangeLookup $lookup) {}
 
     /** @return list<string> */
@@ -23,15 +25,26 @@ final readonly class ExchangeReleaseRevisionProtection implements RevisionPruneP
         $conn = $this->lookup->connection();
         $now = $this->lookup->dbNow($conn);
 
-        return array_values(array_map(
-            Identity::stringify(...),
-            $conn->table($this->lookup->table('document_releases'))
-                ->where('document_id', $documentId)
-                ->whereNull('revoked_at')
-                ->where(static fn (Builder $q): Builder => $q->whereNull('expires_at')->orWhere('expires_at', '>', $now))
-                ->distinct()
-                ->pluck('revision_id')
-                ->all(),
-        ));
+        $active = $conn->table($this->lookup->table('document_releases').' as h')
+            ->whereNull('h.revoked_at')
+            ->where(static fn (Builder $q): Builder => $q->whereNull('h.expires_at')->orWhere('h.expires_at', '>', $now));
+        // A prune can have read its first snapshot before it waited for the document lock.
+        if (in_array($conn->getDriverName(), ['mysql', 'mariadb'], true)) {
+            $active->sharedLock();
+        }
+        $ids = (clone $active)->where('h.document_id', $documentId)->pluck('h.revision_id')->all();
+        $node = $conn->table($this->lookup->table('documents'))
+            ->where('id', $documentId)->where('type', 'vaulter/spreadsheet')->value('node_id');
+        if ($node !== null) {
+            $sources = $active
+                ->join($this->lookup->table('document_release_sources').' as s', 's.release_id', '=', 'h.id')
+                ->where('s.source_kind', self::WORKBOOK)
+                ->where('s.source_node_id', Identity::stringify($node))
+                ->whereNotNull('s.source_revision_id')
+                ->pluck('s.source_revision_id');
+            $ids = [...$ids, ...$sources];
+        }
+
+        return array_values(array_unique(array_map(Identity::stringify(...), $ids)));
     }
 }

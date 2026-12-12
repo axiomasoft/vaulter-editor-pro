@@ -10,6 +10,7 @@ const TableAlignExt = Extension.create({
   name: 'testTableCellAlign',
   addGlobalAttributes() {
     return [
+      { types: ['tableRow', 'listItem', 'table', 'bulletList'], attributes: { blockId: { default: null } } },
       {
         types: ['tableCell', 'tableHeader'],
         attributes: {
@@ -28,6 +29,50 @@ const schema = getSchema([
 ])
 
 describe('Two-stage structural diff (prosemirror-changeset + MarkAwareEncoder + attr_change)', () => {
+  it('never pairs a deleted repeat with a new one or misattributes a duplicate ID', () => {
+    const doc = (...ids: Array<string | null>) => schema.nodeFromJSON({
+      type: 'doc',
+      content: ids.map(blockId => ({ type: 'paragraph', attrs: { blockId }, content: [{ type: 'text', text: 'Repeated' }] })),
+    })
+    expect(computeStructuralDiff(doc('old', 'keep'), doc('keep', 'new')).alignments
+      .filter(a => a.kind === 'matched').map(a => a.blockId)).toEqual(['keep'])
+    expect(computeStructuralDiff(doc('bad', 'bad'), doc('bad')).alignments.some(a => a.kind === 'matched')).toBe(false)
+    expect(computeStructuralDiff(doc(null, null), doc(null)).alignments.some(a => a.kind === 'matched')).toBe(false)
+    expect(computeStructuralDiff(doc(null, null), doc(null, null)).hasChanges).toBe(false)
+  })
+
+  it('bounds legacy alignment while preserving the exact locations of unique blocks', () => {
+    const doc = (edit: boolean) => schema.nodeFromJSON({
+      type: 'doc',
+      content: Array.from({ length: 2000 }, (_, i) => ({
+        type: 'paragraph', content: [{ type: 'text', text: edit && i === 700 ? 'Rewritten' : 'Clause ' + i }],
+      })),
+    })
+    const first = vi.fn()
+    const result = computeStructuralDiff(doc(false), doc(true), first)
+    expect(first).toHaveBeenCalledOnce()
+    expect(result.alignments.filter(a => a.kind === 'matched')).toHaveLength(1999)
+    expect(result.inlineSpans.map(span => span.text)).toEqual(['Clause 700', 'Rewritten'])
+  })
+
+  it.each(['table', 'bulletList'])('shows position changes when %s children move intact', type => {
+    const doc = (...ids: string[]) => schema.nodeFromJSON({
+      type: 'doc', content: [{ type, attrs: { blockId: 'parent' }, content: ids.map(blockId => {
+        const paragraph = { type: 'paragraph', content: [{ type: 'text', text: blockId }] }
+        return type === 'table'
+          ? { type: 'tableRow', attrs: { blockId }, content: [{ type: 'tableCell', content: [paragraph] }] }
+          : { type: 'listItem', attrs: { blockId }, content: [paragraph] }
+      }) }],
+    })
+    const from = doc('a', 'b')
+    const to = doc('b', 'a')
+    const diff = computeStructuralDiff(from, to)
+    expect(diff.hasChanges).toBe(true)
+    expect(diff.attrChanges).toHaveLength(2)
+    expect(diff.attrChanges[0]).toMatchObject({ blockId: 'b', attr: 'position', oldValue: 2, newValue: 1 })
+    expect(to.nodeAt(diff.attrChanges[0].fromB)?.attrs.blockId).toBe('b')
+  })
+
   it('does not treat one shared word as the same paragraph', () => {
     const docA = schema.nodeFromJSON({
       type: 'doc',

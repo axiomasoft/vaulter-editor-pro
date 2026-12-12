@@ -111,3 +111,68 @@
 | Markdown Import/Export | Встроенный тип `vaulter/markdown` + OSS `@tiptap/markdown` | Фаза `01` (`vaulter`) |
 | OSS Utilities (`UniqueID`, `TableOfContents`, `DragHandle`, `FileHandler`, `FindAndReplace`, `TextStyleKit`, `Collaboration`, `CollaborationCaret`, `Emoji`, `Mathematics`, `Details`, `InvisibleCharacters`) | **Переиспользование OSS `@tiptap/*`** (не переписывать с нуля; при необходимости проверять schema parity и привязку к `blockId`/Media ACL) | `vaulter` / `vaulter-collaboration` |
 | **Отложено в P2 (вне фаз `00–10`, отдельные будущие расширения):** Pages / PageKit / PagesTableKit / PageBreak, Composable Docs (Content Protection / Slots / Variables), Diagrams, Whiteboard, legacy DOC / PDF / ODT / EPUB export, Paste Handler | Явно исключены из текущего объёма `00–10`; подключаются как независимые расширения по отдельному продуктовому заказу и никогда не попадают в базовый `vaulter` | Backlog P2 |
+
+### Решение по группе предложений
+
+`SuggestionPlan` проверяет группу в порядке запроса. Для применения он сортирует
+правки внутри блока справа налево по исходным смещениям UTF-16. Тот же порядок
+используется для пересчёта открытых предложений и для эффектов `replace_exact`.
+Права, версия, транзакция, идентификатор команды и запись результата остаются
+в `SuggestionOperations`.
+
+В режиме snapshot одна транзакция сохраняет дерево и общую квитанцию группы.
+При замене через несколько участков форматирования новый текст наследует метки
+первого затронутого участка. В режиме journal регистрация ещё не подтверждает
+замену. Дождитесь решения Hub и прочитайте предложение повторно. У принятой
+группы общая квитанция журнала. Для сравнения двух режимов подходят однозначные
+непустые цитаты в пределах одного участка форматирования. Hub может отказать
+для повторяющейся цитаты или нескольких участков, даже если локальная проверка
+смещений прошла. После отказа заново прочитайте состояние группы.
+
+## Comparing and converting large documents
+
+Stable block IDs own their matches. Within unchanged legacy sequences the
+comparison preserves order. When IDs are missing and the sequence changed,
+ambiguous repeats appear as deletions and insertions. The fallback LCS table
+has a 262,144-cell limit. Above it only unique exact signatures with matching
+text can pair. Preserving IDs on tables, rows and list items allows the viewer
+to show intact moves. The `measured` event from `VaulterHistoryCompare`
+reports elapsed milliseconds to the first detected difference, completion of
+the comparison and synchronous DOM construction. Browser painting follows.
+
+For a manual profile on an isolated machine with the workspace installed and
+the DOCX package built, use `node scripts/office-profile.mjs`. Each of six
+groups uses a fresh Node process, one warmup, then 20 samples by default
+(`OFFICE_SAMPLES`). The output includes nearest-rank p95 for first detected
+difference, complete comparison including parsing, DOCX render and import.
+Peak RSS includes the process and warmup. The fixture has 50, 500 or 2,000
+blocks including tables, repeated paragraphs and embedded images. Each group
+changes 1% or 30% of top-level paragraphs rounded to the closest whole
+paragraph with a minimum of one. Check the actual counts. A changed location
+after comparison or DOCX round trip stops the run.
+
+For a queue measurement, record only the group size, percentage and
+`diagnostics_report.timings.age_at_claim_ms` from first-attempt jobs.
+Set `OFFICE_CLAIMS` to a JSONL file with rows like
+`{"blocks":500,"percent":30,"age_at_claim_ms":143}`. No samples gives
+`queue_ms: null`. Age at claim measures creation to the current lease using DB
+timestamp precision. On retries it includes earlier work. The separate
+`import_ms`, `render_ms` and optional `pdf_ms` job timings measure calls to the
+converters. Compare identical worker counts, Node versions, process modes and
+resource budgets before changing defaults.
+
+A host can call `$exchange->forDrive($drive)->cancel($node, $jobId)` as the
+original actor. True means the queued or running job has been cancelled,
+including a repeat. False means a terminal state or ready preview already
+won. An accepted cancellation clears the lease and records `failed` with
+`exchange_cancelled`. A running converter may finish but cannot publish its
+artifact. An interrupted converter failure returns the same job to the queue.
+Retry that job after correcting the runtime. A deliberately cancelled job
+requires a new request key.
+
+The bridge removes input and output files in a finally block. Use a private
+per-worker temporary directory, removed by the supervisor after the PHP
+worker exits, to cover an uncatchable kill of PHP itself. A hard kill after
+Media commit leaves an unpinned orphan for Media garbage collection. Keep
+the worker lease longer than conversion plus upload, schedule lease recovery,
+and reserve capacity for both the PHP and Node processes.

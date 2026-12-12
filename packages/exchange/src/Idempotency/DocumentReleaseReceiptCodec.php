@@ -50,6 +50,10 @@ final readonly class DocumentReleaseReceiptCodec implements ReceiptCodec
                 'hold_id' => $result->holdId,
                 'approval_id' => $result->approvalId,
                 'title' => $result->title,
+                'recipient_subject' => $result->recipientSubject,
+                'converter_version' => $result->converterVersion,
+                'template_version' => $result->templateVersion,
+                'docx_sha256' => $result->docxSha256,
                 'format' => $result->format->value,
                 'profile_id' => $result->profileId,
                 'artifact_blob_id' => $result->artifactBlobId,
@@ -142,6 +146,10 @@ final readonly class DocumentReleaseReceiptCodec implements ReceiptCodec
             revokedBySubject: is_string($r['revoked_by_subject'] ?? null) ? $r['revoked_by_subject'] : null,
             revokeReason: is_string($r['revoke_reason'] ?? null) ? $r['revoke_reason'] : null,
             sources: $sources,
+            recipientSubject: is_string($r['recipient_subject'] ?? null) ? $r['recipient_subject'] : null,
+            converterVersion: is_string($r['converter_version'] ?? null) ? $r['converter_version'] : null,
+            templateVersion: is_string($r['template_version'] ?? null) ? $r['template_version'] : null,
+            docxSha256: is_string($r['docx_sha256'] ?? null) ? $r['docx_sha256'] : null,
         );
     }
 

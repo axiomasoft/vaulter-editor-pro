@@ -13,11 +13,15 @@ use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Data\AcquireHoldInput;
 use Vaulter\EditorPro\Review\Data\AddAnchoredCommentInput;
+use Vaulter\EditorPro\Review\Data\ApprovalSourceInput;
+use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
 use Vaulter\EditorPro\Review\Data\CommentAnchorInput;
 use Vaulter\EditorPro\Review\Enums\HoldReason;
 use Vaulter\EditorPro\Review\Enums\PinReason;
 use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\Enums\SelectorKind;
+use Vaulter\EditorPro\Review\Exceptions\RevisionApprovalConflictException;
+use Vaulter\EditorPro\Review\Repositories\RevisionHoldRepository;
 use Vaulter\EditorPro\Review\ReviewManager;
 
 function holdDocContent(string $text, string $blockId = 'blk_hold'): array
@@ -35,6 +39,62 @@ function holdDocContent(string $text, string $blockId = 'blk_hold'): array
         ],
     ];
 }
+
+it('releases each reason once and filters a restored document by the retention deadline, independently of due time', function (): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $node = $docs->create('Retention');
+    $revision = $docs->snapshot($node, 'For review');
+    $review = app(ReviewManager::class);
+    $holds = $review->holds($drive);
+    $until = new DateTimeImmutable('+1 hour');
+    $assignment = new BindRevisionApprovalInput('workflows', 'A', 'user:1', dueAt: new DateTimeImmutable('+1 minute'), retainUntil: $until);
+    $bound = $review->approvals($drive)->bind($node, $revision, $assignment);
+    $protected = fn () => app(RevisionHoldRepository::class)->protectedRevisionIds($revision->documentId);
+    $ids = [];
+    foreach ([HoldReason::ExchangeSource, HoldReason::ReleasedReport] as $reason) {
+        $ids[] = $holds->acquire($node, $revision, new AcquireHoldInput($reason, 'host', $reason->value, $until))->id;
+    }
+
+    expect($holds->list($node))->toHaveCount(3);
+    foreach ($ids as $id) {
+        expect($holds->release($node, $id))->toBeTrue()
+            ->and($holds->release($node, $id))->toBeFalse()
+            ->and($protected())->toContain($revision->id);
+    }
+    expect(DB::table(app(DatabaseOptions::class)->table('outbox'))->where('type', ReviewEventType::HoldReleased->value)->count())->toBe(2);
+    try {
+        Carbon::setTestNow(Carbon::instance($until)->subSecond());
+        $docs->restore($node, $revision);
+        expect($protected())->toBe([$revision->id])
+            ->and($holds->list($node)[0]->id)->toBe($bound->holdId)
+            ->and($docs->content($node, $revision)->revision?->keepForever)->toBeFalse();
+        Carbon::setTestNow(Carbon::instance($until));
+        expect($protected())->toBe([])
+            ->and($holds->list($node))->toBe([]);
+        expect(fn () => $review->approvals($drive)->bind($node, $revision, $assignment))->toThrow(RevisionApprovalConflictException::class);
+    } finally {
+        Carbon::setTestNow();
+    }
+});
+
+it('refuses the whole binding when the companion revision belongs to another type', function (): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $node = $docs->create('Report');
+    $revision = $docs->snapshot($node);
+    $review = app(ReviewManager::class);
+    $input = new BindRevisionApprovalInput('workflows', 'B', 'user:1', sources: [
+        new ApprovalSourceInput('sheets.workbook_revision', $node->id, $revision->id, ['sheet_id' => 'X'], ['value' => 41], hash('sha256', '41')),
+    ]);
+    expect(fn () => $review->approvals($drive)->bind($node, $revision, $input))->toThrow(RevisionApprovalConflictException::class);
+    expect($review->holds($drive)->list($node))->toBe([])
+        ->and($review->approvals($drive)->list($node))->toBe([]);
+});
 
 it('supports concurrent multi-reason holds on one revision and preserves retention until last indefinite hold releases', function (): void {
     config()->set('vaulter-documents.revisions.limit', 1);

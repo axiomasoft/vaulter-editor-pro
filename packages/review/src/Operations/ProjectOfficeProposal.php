@@ -37,6 +37,7 @@ use Vaulter\EditorPro\Review\Exceptions\UnsupportedSuggestionException;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 use Vaulter\EditorPro\Review\Repositories\SuggestionRepository;
 use Vaulter\EditorPro\Review\Suggestions\SnapshotTextEdit;
+use Vaulter\EditorPro\Review\Support\OfficeEvidence;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
 
 /**
@@ -106,8 +107,21 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
             }
             $previous = MirrorPhase::from($row->phase);
             if ($event->sourceVersion === (int) $row->last_source_version) {
-                return hash_equals($row->event_hash, $this->eventHash($event))
-                    ? MirrorResult::AlreadyApplied : MirrorResult::IdentityMismatch;
+                if (! hash_equals($row->event_hash, $this->eventHash($event))) {
+                    return MirrorResult::IdentityMismatch;
+                }
+                if ($row->suggestion_id === null) {
+                    return $this->recoverHistory($conn, $query, $row, $event, $editContext)
+                        ? MirrorResult::Projected : MirrorResult::AlreadyApplied;
+                }
+                // Mixed adapter versions may omit facts learned earlier. Never
+                // clear evidence on replay or accept conflicting identifiers.
+                if (($event->executorSubject !== null || $event->decisionId !== null || $event->commandId !== null)
+                    && ! $this->advance($conn, $row->suggestion_id, $event, replay: true)) {
+                    return MirrorResult::IdentityMismatch;
+                }
+
+                return MirrorResult::AlreadyApplied;
             }
             if ($event->sourceVersion < (int) $row->last_source_version) {
                 return $event->phase->terminal() && ! hash_equals($row->event_hash, $this->eventHash($event))
@@ -117,15 +131,43 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
                 return MirrorResult::IdentityMismatch;
             }
 
-            if ($row->suggestion_id !== null && $event->phase->terminal()) {
-                if (! $this->close($conn, $row->suggestion_id, $event)) {
+            if ($row->suggestion_id !== null) {
+                if (! $this->advance($conn, $row->suggestion_id, $event)) {
                     return MirrorResult::IdentityMismatch;
                 }
+            } elseif ($this->recoverHistory($conn, $query, $row, $event, $editContext)) {
+                return MirrorResult::Projected;
             }
             $query->update($this->version($event) + ['target_hash' => $row->target_hash ?? $this->targetHash($event)]);
 
             return MirrorResult::from($row->result);
         });
+    }
+
+    /**
+     * A terminal record needs no open reservation. Never replay a document write,
+     * reopen a closed decision or bypass the legacy attachment checks.
+     *
+     * @param  BindingRow  $row
+     */
+    private function recoverHistory(Connection $conn, Builder $binding, stdClass $row, OfficeMirrorState $event, ?DriveContext $context): bool
+    {
+        if ($context === null || $row->legacy_status !== null || $event->target === null
+            || ! in_array($event->phase, [MirrorPhase::Committed, MirrorPhase::Declined], true)
+            || $this->legacyCandidates($conn, $event)->exists()) {
+            return false;
+        }
+        $id = $this->materialize($conn, $event, $context);
+        if ($id === null) {
+            return false;
+        }
+        $binding->update($this->version($event) + [
+            'suggestion_id' => $id,
+            'result' => MirrorResult::Projected->value,
+            'target_hash' => $this->targetHash($event),
+        ]);
+
+        return true;
     }
 
     public function scanLegacyProposals(string $tenantId, ?string $cursor, int $limit): LegacyMirrorPage
@@ -206,12 +248,17 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
                 return LegacyAttachResult::ScopeMismatch;
             }
             if ($binding !== null) {
-                $query->update(['suggestion_id' => $key->suggestionId, 'result' => MirrorResult::Projected->value, 'legacy_status' => null]);
+                $query->update([
+                    'suggestion_id' => $key->suggestionId,
+                    'result' => MirrorResult::Projected->value,
+                    'legacy_status' => null,
+                    'target_hash' => $this->targetHash($event),
+                ]);
             } elseif (! $this->insertBinding($conn, $event, $key->suggestionId, MirrorResult::Projected)) {
                 return LegacyAttachResult::ScopeMismatch;
             }
-            if ($event->phase->terminal()) {
-                $this->close($conn, $key->suggestionId, $event);
+            if (! $this->advance($conn, $key->suggestionId, $event)) {
+                throw new SuggestionConflictException('A linked proposal changed during reconciliation.');
             }
 
             return LegacyAttachResult::Attached;
@@ -260,6 +307,12 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
 
     private function valid(OfficeMirrorState $event): bool
     {
+        foreach ([$event->executorSubject, $event->decisionId, $event->commandId] as $identifier) {
+            if ($identifier !== null && ! OfficeEvidence::validIdentifier($identifier)) {
+                return false;
+            }
+        }
+
         return $event->sourceVersion > 0 && Str::isUuid($event->proposalId) && $this->lookup->fitsTenantKey($event->tenantId)
             && $this->lookup->fitsKey($event->documentId) && $this->lookup->fitsKey($event->resourceId)
             && preg_match('/\A[0-9a-f]{64}\z/', $event->planDigest) === 1
@@ -302,6 +355,8 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
 
     private function eventHash(OfficeMirrorState $event): string
     {
+        // Keep the original v1 identity. The optional evidence is compared
+        // separately against the linked suggestion under the same row locks.
         return hash('sha256', json_encode([
             $event->phase->value, $event->initiatorSubject, $event->decidedBySubject,
             $event->decidedAt?->getTimestamp(), $event->occurredAt->getTimestamp(), $event->receiptId,
@@ -368,6 +423,7 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
             'schema_version' => $event->schemaVersion,
             'base_position' => $event->basePosition,
             'author_subject' => $event->initiatorSubject,
+            'provenance_json' => SuggestionRepository::encodeProvenance(['office' => OfficeEvidence::fromEvent($event)]),
             'kind' => $input->kind,
             'target_block_id' => $target->blockId,
             'target_selector' => SuggestionRepository::selector($input->from, $input->to, null, false),
@@ -397,15 +453,27 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
             && ($state === $desiredState || ($state === 'rejected' && $desiredState === 'superseded' && $receiptId === null));
     }
 
-    private function close(Connection $conn, string $id, OfficeMirrorState $event): bool
+    private function advance(Connection $conn, string $id, OfficeMirrorState $event, bool $replay = false): bool
     {
         $query = $this->suggestions->query($conn)->where('id', $id)->where('proposal_id', $event->proposalId);
-        $row = $query->lockForUpdate()->first(['state', 'receipt_id']);
+        $row = $query->lockForUpdate()->first(['state', 'receipt_id', 'provenance_json']);
         if ($row === null || ! is_string($row->state) || ($row->receipt_id !== null && ! is_string($row->receipt_id))) {
             return false;
         }
 
-        $values = $this->decision($event);
+        $provenance = SuggestionRepository::provenance($row->provenance_json ?? null) ?? [];
+        $prior = OfficeEvidence::read($provenance['office'] ?? null);
+        $facts = OfficeEvidence::fromEvent($event);
+        foreach (['decision_id', 'command_id', 'reviewer_subject', 'executor_subject'] as $field) {
+            if (isset($prior[$field], $facts[$field]) && $prior[$field] !== $facts[$field]) {
+                return false;
+            }
+        }
+        if ($replay && array_diff_key($facts, $prior) === []) {
+            return true;
+        }
+        $provenance['office'] = $facts + $prior;
+        $values = $this->decision($event) + ['provenance_json' => SuggestionRepository::encodeProvenance($provenance)];
         if ($row->state === $values['state'] && $row->receipt_id === $values['receipt_id']) {
             // Normalize a legacy transition to the authoritative decision timestamp.
             $query->update($values);

@@ -36,14 +36,14 @@ const unsupported = ref('')
 const sentUpdates = ref(0)
 const saveStatus = ref('')
 const saving = ref(false)
-let draftBase: { generation: number; position: number; schema: number } | null = null
+const draftBase = shallowRef<{ generation: number; position: number; schema: number } | null>(null)
 let content: TipTapDocumentJson | null = null
 let replaying = false
 let refreshTimer: ReturnType<typeof setTimeout> | undefined
 let refreshing = false
 
 const canOutdent = computed(() => capabilities.value?.supported_kinds.includes('list_change') === true
-  && capabilities.value.list_operations.includes('outdent_item') && draftBase !== null
+  && capabilities.value.list_operations.includes('outdent_item') && draftBase.value !== null
   && typeof draft.value?.commands.liftListItem === 'function' && !saving.value)
 
 function outdent(): boolean {
@@ -55,8 +55,8 @@ function workspaceLink(proposalId: string) {
 }
 
 async function save(suggestions: readonly (TrackedStructuralSuggestion | TrackedTextSuggestion)[]) {
-  if (!draftBase || saving.value || replaying || !suggestions.length) return
-  const base = draftBase
+  if (!draftBase.value || saving.value || replaying || !suggestions.length) return
+  const base = draftBase.value
   saving.value = true
   saveStatus.value = 'saving'
   await nextTick()
@@ -102,7 +102,7 @@ function makeDraft() {
   return new Editor({
     content: content ?? undefined,
     extensions: [...schema(), VaulterTrackedChanges.configure({
-      enabled: () => replaying || (!saving.value && !!draftBase),
+      enabled: () => replaying || (!saving.value && !!draftBase.value),
       author: () => 'pilot-reviewer',
       capabilities: () => capabilities.value ?? DEFAULT_REVIEW_CAPABILITIES,
       createId: uuidV4,
@@ -110,7 +110,7 @@ function makeDraft() {
       onStructuralSuggestions: suggestions => void save(suggestions),
       onUnsupportedEdit: (_transaction, reason) => { unsupported.value = reason ?? 'unsupported_edit' },
     })],
-    editable: draftBase !== null,
+    editable: draftBase.value !== null,
   })
 }
 
@@ -159,8 +159,9 @@ async function refresh() {
     const position = allowed.draft_base
     capabilities.value = allowed
     generation.value = data.collab_epoch
+    await nextTick()
     content = data.content
-    draftBase = allowed.write_mode === 'journal'
+    draftBase.value = allowed.write_mode === 'journal'
       ? position?.generation === data.collab_epoch && position.state_version === data.state_version && position.position > 0
         ? { generation: position.generation, position: position.position, schema: data.schema_version }
         : null
@@ -169,7 +170,7 @@ async function refresh() {
     preview.value ??= new Editor({ content, extensions: schema(), editable: false })
     await panel.value?.list()
     renderProjection(projection.value)
-    status.value = draftBase ? 'ready' : 'awaiting-checkpoint'
+    status.value = draftBase.value ? 'ready' : 'awaiting-checkpoint'
   } catch (error) {
     status.value = String(error)
   } finally {
@@ -196,7 +197,7 @@ watch(connected, value => {
   } else {
     clearTimeout(refreshTimer)
     capabilities.value = null
-    draftBase = null
+    draftBase.value = null
     draft.value?.setEditable(false)
   }
 })
@@ -232,12 +233,14 @@ onBeforeUnmount(() => {
       <EditorContent v-if="projection === 'review'" :editor="draft" data-testid="pilot-review-editor" />
       <EditorContent v-else :editor="preview" data-testid="pilot-review-preview" />
       <VaulterTrackedChangesPanel
+        :key="JSON.stringify([params.get('user'), nodeId, generation])"
         ref="panel"
+        :capabilities="capabilities ?? undefined"
         :node-id="nodeId"
         :generation="generation"
         :client-options="{ client: review }"
         :auto-load="false"
-        :proposal-url="workspaceLink"
+        :proposal-url="params.get('assistant') === 'off' ? undefined : workspaceLink"
         @projection-change="renderProjection"
         @accepted="refresh"
         @rejected="refresh"

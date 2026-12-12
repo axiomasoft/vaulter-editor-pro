@@ -24,6 +24,7 @@ final class BindApprovalRequest extends VaulterFormRequest
             'anchor_block_id' => ['nullable', 'string', 'max:255'],
             'anchor_comment_id' => ['nullable', 'string', 'max:64'],
             'due_at' => ['nullable', 'date'],
+            'retain_until' => ['nullable', 'date'],
             'source_version' => ['sometimes', 'integer', 'min:1'],
             'sources' => ['sometimes', 'array', 'max:64'],
             'sources.*.source_kind' => ['required', 'string', 'max:48'],
@@ -38,6 +39,7 @@ final class BindApprovalRequest extends VaulterFormRequest
     public function toData(): BindRevisionApprovalInput
     {
         $rawDue = $this->input('due_at');
+        $rawRetention = $this->input('retain_until');
         $rawBlock = $this->input('anchor_block_id');
         $rawComment = $this->input('anchor_comment_id');
         $rawVersion = $this->input('source_version', 1);
@@ -77,6 +79,7 @@ final class BindApprovalRequest extends VaulterFormRequest
             dueAt: is_string($rawDue) && $rawDue !== '' ? new DateTimeImmutable($rawDue) : null,
             sourceVersion: is_numeric($rawVersion) ? (int) $rawVersion : 1,
             sources: $sources,
+            retainUntil: is_string($rawRetention) && $rawRetention !== '' ? new DateTimeImmutable($rawRetention) : null,
         );
     }
 }

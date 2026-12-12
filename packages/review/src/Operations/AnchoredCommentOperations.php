@@ -33,6 +33,7 @@ use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Anchors\SelectorValidator;
 use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorReconciler;
+use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorResolver;
 use Vaulter\EditorPro\Review\Data\AcquireHoldInput;
 use Vaulter\EditorPro\Review\Data\AddAnchoredCommentInput;
 use Vaulter\EditorPro\Review\Data\AnchoredCommentData;
@@ -42,6 +43,7 @@ use Vaulter\EditorPro\Review\Enums\AnchorState;
 use Vaulter\EditorPro\Review\Enums\CommentFilterStatus;
 use Vaulter\EditorPro\Review\Enums\HoldReason;
 use Vaulter\EditorPro\Review\Enums\ReviewEventType;
+use Vaulter\EditorPro\Review\Enums\SelectorKind;
 use Vaulter\EditorPro\Review\Exceptions\InvalidCommentStateException;
 use Vaulter\EditorPro\Review\Idempotency\AnchoredCommentReceiptCodec;
 use Vaulter\EditorPro\Review\Idempotency\ReviewCommentReplayAuthorizer;
@@ -682,6 +684,20 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                     throw InvalidCommentStateException::staleGeneration($input->generation, $doc['collab_epoch']);
                 }
 
+                // Manual snapshot selection is exact. Automatic recovery here could
+                // silently attach a stale choice to another occurrence of the quote.
+                if ($input->selectorKind === SelectorKind::SnapshotUtf16) {
+                    $current = $this->documents->in($drive)->content($nodeSnapshot->id);
+                    $text = (new SnapshotAnchorResolver)->findBlockTextById($current->content->toArray(), $input->blockId);
+                    $from = $normalizedPayload['from_utf16'];
+                    $to = $normalizedPayload['to_utf16'];
+                    if ($text === null || ! is_int($from) || ! is_int($to) || $to > SnapshotAnchorResolver::utf16Length($text)
+                        || $to - $from !== SnapshotAnchorResolver::utf16Length($input->quoteText)
+                        || SnapshotAnchorResolver::utf16Substr($text, $from, $to - $from) !== $input->quoteText) {
+                        throw StaleWriteException::of('documents.comment', $commentId);
+                    }
+                }
+
                 $existingAnchor = $this->anchors->findByComment($commentId);
                 if ($existingAnchor === null) {
                     $commentVersion = is_numeric($row->version ?? null) ? (int) $row->version : 0;
@@ -728,6 +744,16 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                             ownerRef: $commentId,
                         ),
                     );
+                }
+
+                if ($this->container !== null && $this->container->bound(ReviewEventEmitter::class)) {
+                    $this->container->make(ReviewEventEmitter::class)->emit($this->context, ReviewEventType::CommentReanchored, $nodeSnapshot->id, [
+                        'comment_id' => $commentId,
+                        'block_id' => $anchor->blockId,
+                        'generation' => $anchor->generation,
+                        'selector_kind' => $anchor->selectorKind->value,
+                        'anchor_version' => $anchor->version,
+                    ]);
                 }
 
                 $commentSnapshot = $this->find($nodeSnapshot->id, $commentId)->comment;

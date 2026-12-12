@@ -163,3 +163,33 @@ test('replays legacy lift as an unwrap on the new server and displays the saved 
     paragraphs: Array.from(item.querySelectorAll(':scope > p'), p => p.textContent),
   })))).toEqual(matrix.legacy_saved_lift.expected_list_items)
 })
+
+
+test('declining a proposal leaves text intact and permits a manual change with the assistant disabled', async ({ page, request }) => {
+  const node = await seed(request)
+  await open(page, node)
+  const before = await head(request, node)
+  const endpoint = fixture() + '/pilot-review/' + node + '/proposal'
+  const prepared = await request.post(endpoint)
+  expect(prepared.ok()).toBe(true)
+  const proposal = await prepared.json()
+  await page.getByTestId('review-refresh').click()
+  const row = rows(page).filter({ has: page.locator('[data-proposal-id="' + proposal.proposal_id + '"]') })
+  await expect(row).toContainText('Awaiting proposal decision')
+  // The host's decision handler invokes ProposalMirrorPort outside the editor.
+  const reply = await request.post(endpoint, { data: { declined: true, proposal_id: proposal.proposal_id } })
+  expect((await reply.json()).result).toBe('projected')
+  await page.goto(process.env.E2E_BASE_URL + '/pilot-review.html?assistant=off&node=' + node + '&user=3')
+  await expect(page.getByTestId('pilot-review-status')).toHaveText('ready')
+  await expect(row).toContainText('Proposal declined')
+  await expect(row.getByRole('link')).toHaveCount(0)
+  await expect(row.locator('del')).toHaveText('15')
+  await expect(row.locator('ins')).toHaveText('30')
+  await expect(page.getByTestId('pilot-review-editor').locator('[data-block-id="p42"]')).toHaveText(anchor.text)
+  expect(await head(request, node)).toEqual(before)
+  await saveOutdent(page)
+  await rows(page).locator('.vaulter-tracked-changes__accept').click()
+  await expect.poll(async () => (await head(request, node)).head).toBe(before.head + 1)
+  await expect.poll(() => documentList(request, node)).toMatchObject(list(matrix.proposed_list))
+  await expect(row).toHaveCount(1)
+})

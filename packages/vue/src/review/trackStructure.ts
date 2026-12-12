@@ -869,6 +869,12 @@ export function trackStructure(
       }
 
       const localPmOffset = step.from - $pos.start()
+      // Both sides of a cursor inside an unaccepted insert collapse to one
+      // canonical position. Splitting it would move part of a peer's change.
+      const left = $pos.nodeBefore?.marks.map(suggestionMarker).find(m => m?.kind === 'insert')
+      if (left && $pos.nodeAfter?.marks.some(m => suggestionMarker(m)?.suggestionId === left.suggestionId)) {
+        return { status: 'unsupported', reason: 'split_inside_pending_insert' }
+      }
       const fullOrigLen = blockTextLength(parentBlock, true)
       // Calculate logical offset excluding unaccepted inserts before localPmOffset
       let splitOffset = 0

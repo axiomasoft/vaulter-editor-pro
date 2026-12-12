@@ -6,6 +6,7 @@ import { Packer } from 'docx'
 import { strFromU8, unzipSync, zipSync, strToU8 } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
 import { exportDocx } from '../src/node'
+import { cliLines } from '../src/cliLines'
 import { handleExchangeCliRequest } from '../src/cli'
 import { CORPUS_D1, CORPUS_D4 } from '../../../tests/corpus/docx/corpus'
 
@@ -243,4 +244,17 @@ describe('@vaulter/editor-pro-docx exchange CLI bridge', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+})
+
+
+it('preserves UTF-8 split across pipe writes and limits each request by byte length', async () => {
+  const text = 'Сумма 41 📊'
+  const bytes = Buffer.from(text + '\n' + text + '\n')
+  async function* chunks() {
+    for (const byte of bytes) yield Uint8Array.of(byte)
+  }
+  const lines: string[] = []
+  for await (const line of cliLines(chunks(), Buffer.byteLength(text))) lines.push(line)
+  expect(lines).toEqual([text, text])
+  await expect(cliLines(chunks(), Buffer.byteLength(text) - 1).next()).rejects.toThrow(RangeError)
 })

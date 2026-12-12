@@ -239,7 +239,7 @@ describe('VaulterHistoryCompare (REVIEW-HISTORY)', () => {
 
     await wrapper.get('[data-layout-option="side-by-side"]').trigger('click')
     expect(wrapper.attributes('data-layout')).toBe('side-by-side')
-    expect(wrapper.find('[data-pane="base"]').exists()).toBe(true)
+    expect(wrapper.get('[data-pane="base"]').text()).toBe('Before')
     expect(wrapper.find('[data-pane="target"]').exists()).toBe(true)
 
     await wrapper.get('[data-revision-id="rev-1"] [data-action="unpin"]').trigger('click')

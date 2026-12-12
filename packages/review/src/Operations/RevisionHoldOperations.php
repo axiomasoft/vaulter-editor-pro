@@ -6,7 +6,6 @@ namespace Vaulter\EditorPro\Review\Operations;
 
 use DateTimeImmutable;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Support\Carbon;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
 use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
@@ -77,8 +76,8 @@ final readonly class RevisionHoldOperations implements DriveExtension
         DocumentRevisionSnapshot|string|int $revision,
         AcquireHoldInput $input,
     ): RevisionHoldData {
-        if ($input->expiresAt !== null && $input->expiresAt <= Carbon::now()->toImmutable()) {
-            throw InvalidAnchorSelectorException::because('expires_at must be strictly after held_at.', 'invalid_expires_at');
+        if (strtolower(trim($input->ownerType)) === 'review.approval') {
+            throw InvalidAnchorSelectorException::because('Assignment holds belong to the approval binding.', 'invalid_owner_type');
         }
         if (trim($input->ownerType) === '' || strlen($input->ownerType) > 64) {
             throw InvalidAnchorSelectorException::because('owner_type must be 1..64 bytes.', 'invalid_owner_type');
@@ -203,11 +202,14 @@ final readonly class RevisionHoldOperations implements DriveExtension
 
                 $released = $this->holds->release($holdId, $docRow['id'], $this->actorSubject());
                 if ($released === null) {
+                    if ($this->holds->wasReleased($holdId, $docRow['id'])) {
+                        return false;
+                    }
                     throw RevisionHoldNotFoundException::forHold($node->id, $holdId);
                 }
 
                 $releasedRetentionFlag = false;
-                if ($releaseRetention && ! $this->holds->hasIndefiniteActiveRetention($released->revisionId, $docRow['id'])) {
+                if ($releaseRetention && $released->expiresAt === null && ! $this->holds->hasIndefiniteActiveRetention($released->revisionId, $docRow['id'])) {
                     $docOps->setRetention($node->id, $released->revisionId, keepForever: false);
                     $releasedRetentionFlag = true;
                 }

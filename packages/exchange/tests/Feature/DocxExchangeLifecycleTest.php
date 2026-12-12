@@ -26,9 +26,12 @@ use Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeImportInput;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeImportResult;
+use Vaulter\EditorPro\Exchange\Data\RegisterExchangeJobInput;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
+use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
 use Vaulter\EditorPro\Exchange\Runtime\NodeDocxExchangeRuntime;
@@ -1313,3 +1316,115 @@ it('resumes the MySQL exchange table migration without losing existing jobs', fu
         ->and($conn->table($name)->where('request_key', 'migration-case')->value('id'))->toBe($job)
         ->and($conn->table($name)->where('request_key', 'MIGRATION-CASE')->exists())->toBeFalse();
 })->group('engine:mysql');
+
+it('cleans the partial converter file and publishes one complete artifact on retry', function (): void {
+    $directory = sys_get_temp_dir().'/editor-converter-'.bin2hex(random_bytes(12));
+    mkdir($directory, 0700);
+    $script = $directory.'/convert.mjs';
+    $receipt = $directory.'/path';
+    try {
+        $cli = dirname(__DIR__, 3).'/docx/dist/cli.js';
+        file_put_contents($script, <<<'JS'
+            import { readFileSync, writeFileSync } from 'node:fs'
+            const output = JSON.parse(readFileSync(0, 'utf8')).output_path
+            writeFileSync(output, 'partial output')
+            writeFileSync(new URL('./path', import.meta.url), output)
+            process.exitCode = 1
+            JS);
+        config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+        config()->set('vaulter-editor-pro-exchange.cli_path', $script);
+        $storage = AccessTestHelpers::storage();
+        AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+        $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+        $doc = app(DocumentsManager::class)->in($drive)->create('Retry', 'vaulter/rich-text', sampleRichDocument());
+        $ops = app(ExchangeManager::class)->forDrive($drive);
+        $job = $ops->register($doc, new RegisterExchangeJobInput('conversion-interrupted', ExchangeJobKind::Export))['job'];
+        expect(fn () => $ops->process($job->id))->toThrow(ExchangeException::class);
+        $temporary = file_get_contents($receipt);
+        expect($temporary)->toBeString()->not->toBe('')
+            ->and(file_exists($temporary))->toBeFalse()
+            ->and($ops->status($doc, $job->id)->job->state)->toBe(ExchangeJobState::Queued)
+            ->and(fn () => $ops->download($doc, $job->id))->toThrow(ExchangeException::class);
+
+        file_put_contents($script, "import { pathToFileURL } from 'node:url'\nprocess.argv[1] = ".json_encode($cli, JSON_THROW_ON_ERROR)
+            ."\nawait import(pathToFileURL(process.argv[1]))\n");
+        $completed = $ops->process($job->id);
+        expect($completed?->state)->toBe(ExchangeJobState::Completed)
+            ->and($completed->diagnosticsReport['timings']['render_ms'])->toBeGreaterThanOrEqual(0)
+            ->and($completed->diagnosticsReport['timings']['age_at_claim_ms'])->toBeGreaterThanOrEqual(0)
+            ->and($ops->process($job->id)?->outputBlobId)->toBe($completed->outputBlobId)
+            ->and($ops->cancel($doc, $job->id))->toBeFalse()
+            ->and(app(BlobPins::class)->countByOwner()[ExchangeJobRepository::OUTPUT_PIN_OWNER])->toBe(1);
+        $file = $ops->download($doc, $job->id);
+        try {
+            expect(fread($file->stream, 2))->toBe('PK');
+        } finally {
+            fclose($file->stream);
+        }
+    } finally {
+        @unlink($receipt);
+        @unlink($script);
+        @rmdir($directory);
+    }
+});
+
+it('fences a cancelled worker after a blob commit and never links its bytes', function (): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $doc = app(DocumentsManager::class)->in($drive)->create('Stop', 'vaulter/rich-text', sampleRichDocument());
+    $ops = app(ExchangeManager::class)->forDrive($drive);
+    $job = $ops->register($doc, new RegisterExchangeJobInput('cancel-before-link', ExchangeJobKind::Export))['job'];
+    app()->instance(BeforeArtifactLinkHook::class, new class($ops, $doc->id) implements BeforeArtifactLinkHook
+    {
+        public function __construct(private ExchangeOperations $ops, private string $document) {}
+
+        public function beforeLinkArtifact(string $jobId, BlobSnapshot $committedArtifact): void
+        {
+            expect($this->ops->cancel($this->document, $jobId))->toBeTrue();
+        }
+    });
+    expect(fn () => $ops->process($job->id))->toThrow(ExchangeException::class, 'lease')
+        ->and($ops->cancel($doc, $job->id))->toBeTrue()
+        ->and($ops->process($job->id)?->errorCode)->toBe('exchange_cancelled')
+        ->and($ops->status($doc, $job->id)->job->outputBlobId)->toBeNull()
+        ->and(fn () => $ops->download($doc, $job->id))->toThrow(ExchangeException::class)
+        ->and(app(BlobPins::class)->countByOwner()[ExchangeJobRepository::OUTPUT_PIN_OWNER] ?? 0)->toBe(0);
+});
+
+it('bounds converter response memory in each worker mode', function (bool $persistent): void {
+    $runtime = new NodeDocxExchangeRuntime(new ExchangeOptions(
+        cliPath: dirname(__DIR__, 3).'/docx/dist/cli.js', persistentWorker: $persistent, runtimeResponseBytes: 64,
+    ));
+    try {
+        $runtime->exportDocx(sampleRichDocument(), 'standard');
+        $this->fail('An oversized response must be rejected before JSON decoding.');
+    } catch (ExchangeException $error) {
+        expect($error->problemDetails()['reason'])->toBe('runtime_response_bytes');
+    } finally {
+        $runtime->shutdown();
+    }
+})->with([true, false]);
+
+it('limits the time to write a large request to a persistent converter ignoring stdin and TERM', function (): void {
+    $directory = sys_get_temp_dir().'/editor-timeout-'.bin2hex(random_bytes(12));
+    mkdir($directory, 0700);
+    $script = $directory.'/stuck.mjs';
+    file_put_contents($script, "process.on('SIGTERM', () => {})\nsetTimeout(() => process.exit(1), 8000)\n");
+    $runtime = new NodeDocxExchangeRuntime(new ExchangeOptions(
+        cliPath: $script, runtimeTimeoutSeconds: 1, persistentWorker: true,
+    ));
+    try {
+        $started = hrtime(true);
+        $runtime->exportDocx(sampleRichDocument(str_repeat('📚', 500000)), 'standard');
+        $this->fail('A stalled request must expire.');
+    } catch (ExchangeException $error) {
+        expect($error->problemDetails()['reason'])->toBe('process_timeout')
+            ->and((hrtime(true) - $started) / 1e9)->toBeLessThan(6);
+    } finally {
+        $runtime->shutdown();
+        @unlink($script);
+        @rmdir($directory);
+    }
+});

@@ -323,6 +323,15 @@ export interface DocumentSuggestion {
   group_id: string
   proposal_id: string | null
   office_phase?: 'prepared' | 'approved' | 'committed' | 'declined' | 'expired' | 'conflict' | 'unavailable'
+  office_evidence?: {
+    source_version: number
+    plan_digest: string
+    initiator_subject?: string
+    reviewer_subject?: string
+    executor_subject?: string
+    decision_id?: string
+    command_id?: string
+  }
   document_id: string
   generation: number
   base_position: number
@@ -450,7 +459,8 @@ export interface AcquireHoldPayload {
   content_sha256?: string | null
 }
 
-export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'expired'
+// Keep 'expired' readable for legacy hosts. Review uses 'cancelled' for a withdrawn assignment.
+export type ApprovalState = 'pending' | 'approved' | 'rejected' | 'cancelled' | 'expired'
 
 export interface ApprovalSource {
   id: string
@@ -547,9 +557,14 @@ export interface DocumentRelease {
   revoked_by_subject: string | null
   revoke_reason: string | null
   sources: DocumentReleaseSource[]
+  recipient_subject?: string | null
+  converter_version?: string | null
+  template_version?: string | null
+  docx_sha256?: string | null
 }
 
 export interface CreateReleasePayload {
+  recipient_subject?: string
   revision_id?: string | null
   format?: ExchangeFormat
   profile_id?: string | null

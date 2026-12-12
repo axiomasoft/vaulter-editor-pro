@@ -29,6 +29,8 @@ export interface BlockAlignment {
   fromPosB: number | null
   toPosB: number | null
   moved: boolean
+  /** One-based positions for an actual reordering among surviving siblings. */
+  move?: { from: number; to: number }
 }
 
 export interface InlineDiffSpan {
@@ -207,6 +209,18 @@ function signatureSimilarity(a: AlignItem, b: AlignItem): boolean {
   return prefix >= 24 && prefix / Math.max(ta.length, tb.length) >= 0.5
 }
 
+function uniqueItems(items: AlignItem[], key: 'blockId' | 'signature'): Map<string, AlignItem | null> {
+  const index = new Map<string, AlignItem | null>()
+  for (const item of items) {
+    const value = item[key]
+    if (value !== null) index.set(value, index.has(value) ? null : item)
+  }
+  return index
+}
+
+// Keep the fallback table within 1 MiB even on pasted documents with no block IDs.
+const MAX_LCS_CELLS = 262_144
+
 function alignSequence(
   itemsA: AlignItem[],
   itemsB: AlignItem[],
@@ -216,18 +230,14 @@ function alignSequence(
   const pairs: Array<{ a: AlignItem; b: AlignItem; moved: boolean }> = []
 
   // Stage 1a: Exact attrs.blockId matching (tracks moves across positions too).
-  const byIdB = new Map<string, AlignItem>()
-  for (const b of itemsB) {
-    if (b.blockId !== null && !byIdB.has(b.blockId)) {
-      byIdB.set(b.blockId, b)
-    }
-  }
-
+  const unchanged = itemsA.length === itemsB.length && itemsA.every((a, i) => a.node.eq(itemsB[i].node))
+  const byIdA = uniqueItems(itemsA, 'blockId')
+  const byIdB = uniqueItems(itemsB, 'blockId')
   for (const a of itemsA) {
-    if (a.blockId === null) {
+    if (a.blockId === null || (!unchanged && byIdA.get(a.blockId) !== a)) {
       continue
     }
-    const b = byIdB.get(a.blockId)
+    const b = unchanged ? itemsB[a.index] : byIdB.get(a.blockId)
     if (b && !matchedB.has(b.index)) {
       matchedA.add(a.index)
       matchedB.add(b.index)
@@ -235,11 +245,26 @@ function alignSequence(
     }
   }
 
-  // Stage 1b: LCS fallback for unmatched nodes (without blockId or replaced blockIds).
-  const remA = itemsA.filter((item) => !matchedA.has(item.index))
-  const remB = itemsB.filter((item) => !matchedB.has(item.index))
+  // Distinct IDs cannot be paired on text alone. In legacy documents,
+  // ambiguous repeated runs are deletions/insertions after a sequence change.
+  const legacyA = itemsA.filter(item => item.blockId === null)
+  const legacyB = itemsB.filter(item => item.blockId === null)
+  const sameOrder = legacyA.length === legacyB.length && legacyA.every((a, i) =>
+    a.index === legacyB[i].index && a.signature === legacyB[i].signature && a.text === legacyB[i].text)
+  const uniqueA = uniqueItems(legacyA, 'signature')
+  const uniqueB = uniqueItems(legacyB, 'signature')
+  const remA = legacyA.filter(a => uniqueA.get(a.signature) === a && uniqueB.get(a.signature) !== null)
+  const remB = legacyB.filter(b => uniqueB.get(b.signature) === b && uniqueA.get(b.signature) !== null)
 
-  if (remA.length > 0 && remB.length > 0) {
+  if (sameOrder || (remA.length + 1) * (remB.length + 1) > MAX_LCS_CELLS) {
+    for (const a of sameOrder ? legacyA : remA) {
+      const b = sameOrder ? itemsB[a.index] : uniqueB.get(a.signature)
+      if (!b || b.text !== a.text) continue
+      matchedA.add(a.index)
+      matchedB.add(b.index)
+      pairs.push({ a, b, moved: a.index !== b.index })
+    }
+  } else if (remA.length > 0 && remB.length > 0) {
     const n = remA.length
     const m = remB.length
     // One flat (n+1) x (m+1) table: a nested number[][] costs an array object per row.
@@ -271,13 +296,15 @@ function alignSequence(
     }
   }
 
+  const sourceOrder = new Map(pairs.slice().sort((x, y) => x.a.index - y.a.index)
+    .map((pair, i) => [pair.a.index, i] as const))
   pairs.sort((p1, p2) => p1.b.index - p2.b.index)
 
   const alignments: BlockAlignment[] = []
   let cursorA = 0
   let cursorB = 0
 
-  for (const pair of pairs) {
+  for (const [order, pair] of pairs.entries()) {
     while (cursorA < pair.a.index) {
       const a = itemsA[cursorA]
       if (!matchedA.has(a.index)) {
@@ -323,6 +350,8 @@ function alignSequence(
       fromPosB: pair.b.pos,
       toPosB: pair.b.pos + pair.b.node.nodeSize,
       moved: pair.moved,
+      ...(pair.moved && sourceOrder.get(pair.a.index) !== order
+        ? { move: { from: pair.a.index + 1, to: pair.b.index + 1 } } : {}),
     })
 
     if (pair.a.index === cursorA) {
@@ -513,6 +542,7 @@ function diffAlignedBlockWithChangeSet(
   attrsOut: AttrChangeEntry[],
   parent?: ProseMirrorNode,
 ): void {
+  if (blockA.eq(blockB)) return
   // If container holds nested alignable children (listItem/tableRow), diff own attrs once then align children recursively.
   if (
     blockA.type.name === blockB.type.name
@@ -522,6 +552,18 @@ function diffAlignedBlockWithChangeSet(
     const childAlignments = alignSequence(collectAlignItems(blockA), collectAlignItems(blockB))
     for (const sub of childAlignments) {
       if (sub.kind === 'matched' && sub.fromNode && sub.toNode && sub.fromPosA !== null && sub.fromPosB !== null) {
+        if (sub.move) {
+          const target = offsetB + 1 + sub.fromPosB
+          attrsOut.push({
+            nodeType: sub.toNode.type.name,
+            blockId: sub.blockId,
+            attr: 'position',
+            oldValue: sub.move.from,
+            newValue: sub.move.to,
+            fromB: target,
+            toB: target + sub.toNode.nodeSize,
+          })
+        }
         diffAlignedBlockWithChangeSet(
           schema,
           sub.fromNode,
@@ -644,6 +686,7 @@ function diffAlignedBlockWithChangeSet(
 export function computeStructuralDiff(
   fromDoc: ProseMirrorNode,
   toDoc: ProseMirrorNode,
+  onFirstChange?: () => void,
 ): StructuralDiffResult {
   const schema = toDoc.type.schema
   const itemsA = collectAlignItems(fromDoc)
@@ -655,6 +698,13 @@ export function computeStructuralDiff(
 
   for (const item of alignments) {
     if (item.kind === 'matched' && item.fromNode && item.toNode && item.fromPosA !== null && item.fromPosB !== null) {
+      if (item.move) {
+        attrChanges.push({
+          nodeType: item.toNode.type.name, blockId: item.blockId, attr: 'position',
+          oldValue: item.move.from, newValue: item.move.to,
+          fromB: item.fromPosB, toB: item.fromPosB + item.toNode.nodeSize,
+        })
+      }
       diffAlignedBlockWithChangeSet(
         schema,
         item.fromNode,
@@ -686,6 +736,10 @@ export function computeStructuralDiff(
         marksBefore: collectMarksInRange(item.fromNode, 0, item.fromNode.content.size),
         marksAfter: [],
       })
+    }
+    if (onFirstChange && (item.moved || inlineSpans.length > 0 || attrChanges.length > 0)) {
+      onFirstChange()
+      onFirstChange = undefined
     }
   }
 

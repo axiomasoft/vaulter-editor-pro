@@ -2,6 +2,7 @@ import {
   ref,
   shallowRef,
   toValue,
+  watch,
   type MaybeRefOrGetter,
   type Ref,
   type ShallowRef,
@@ -43,6 +44,17 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
   const revoking = ref(false)
   const error = shallowRef<ReviewApiError | Error | null>(null)
   const sourceAccessDenied = ref(false)
+  let listVersion = 0
+  function invalidateList() {
+    ++listVersion
+    loading.value = false
+  }
+  watch(() => toValue(options.nodeId), () => {
+    invalidateList()
+    releases.value = []
+    error.value = null
+    sourceAccessDenied.value = false
+  })
 
   function api() {
     const rel = client.exchange.releases
@@ -52,25 +64,35 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
     return rel
   }
 
-  function recordError(caught: unknown): never {
+  function recordError(caught: unknown, node: string): never {
+    if (node !== toValue(options.nodeId)) throw caught
     const err = caught instanceof Error ? caught : new Error(String(caught))
     error.value = err
     sourceAccessDenied.value = err instanceof ReviewApiError && err.code === 'exchange_source_access_denied'
+    if (err instanceof ReviewApiError && (sourceAccessDenied.value || [401, 403, 404, 410].includes(err.status)
+      || err.code === 'exchange_release_revoked')) {
+      invalidateList()
+      releases.value = []
+    }
     throw err
   }
 
   async function refresh(query?: { include_revoked?: boolean; include_expired?: boolean }): Promise<DocumentRelease[]> {
+    const version = ++listVersion
     loading.value = true
     error.value = null
     sourceAccessDenied.value = false
+    const node = toValue(options.nodeId)
     try {
-      const items = await api().list(toValue(options.nodeId), query)
+      const items = await api().list(node, query)
+      if (version !== listVersion || node !== toValue(options.nodeId)) return []
       releases.value = items
       return items
     } catch (caught) {
-      return recordError(caught)
+      if (version !== listVersion) return []
+      return recordError(caught, node)
     } finally {
-      loading.value = false
+      if (version === listVersion) loading.value = false
     }
   }
 
@@ -78,16 +100,20 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
     creating.value = true
     error.value = null
     sourceAccessDenied.value = false
+    const node = toValue(options.nodeId)
     try {
       const created = await api().create(
-        toValue(options.nodeId),
+        node,
         input,
         idempotencyKey ?? makeReleaseKey('rel-create'),
       )
-      releases.value = [created, ...releases.value.filter((r) => r.id !== created.id)]
+      if (node !== toValue(options.nodeId)) throw new Error('The active document changed. Refresh its releases.')
+      invalidateList()
+      // Only the recipient's list can confirm that a named delivery belongs here.
+      if (!created.recipient_subject) releases.value = [created, ...releases.value.filter((r) => r.id !== created.id)]
       return created
     } catch (caught) {
-      return recordError(caught)
+      return recordError(caught, node)
     } finally {
       creating.value = false
     }
@@ -96,10 +122,13 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
   async function download(releaseId: string): Promise<Blob> {
     error.value = null
     sourceAccessDenied.value = false
+    const node = toValue(options.nodeId)
     try {
-      return await api().download(toValue(options.nodeId), releaseId)
+      const blob = await api().download(node, releaseId)
+      if (node !== toValue(options.nodeId)) throw new Error('The active document changed. Refresh its releases.')
+      return blob
     } catch (caught) {
-      return recordError(caught)
+      return recordError(caught, node)
     }
   }
 
@@ -107,17 +136,20 @@ export function useDocumentReleases(options: UseDocumentReleasesOptions): UseDoc
     revoking.value = true
     error.value = null
     sourceAccessDenied.value = false
+    const node = toValue(options.nodeId)
     try {
       const updated = await api().revoke(
-        toValue(options.nodeId),
+        node,
         releaseId,
         reason ? { reason } : {},
         idempotencyKey ?? makeReleaseKey('rel-revoke'),
       )
+      if (node !== toValue(options.nodeId)) throw new Error('The active document changed. Refresh its releases.')
+      invalidateList()
       releases.value = releases.value.map((r) => (r.id === updated.id ? updated : r))
       return updated
     } catch (caught) {
-      return recordError(caught)
+      return recordError(caught, node)
     } finally {
       revoking.value = false
     }

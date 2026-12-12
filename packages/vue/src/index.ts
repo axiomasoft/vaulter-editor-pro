@@ -5,6 +5,7 @@ export type * from './types/review'
 export {
   createReviewClient,
   provideReviewClient,
+  recordApprovalOutcome,
   ReviewApiError,
   useReviewClient,
   vaulterReviewClientKey,

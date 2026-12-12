@@ -19,11 +19,31 @@ export class DocxProfileBlockedError extends Error {
   }
 }
 
+function category(item: LossDiagnostic): NonNullable<LossDiagnostic['category']> {
+  const name = `${item.code} ${item.feature}`.toLowerCase()
+  if (/comment|discussion/.test(name)) return 'comment'
+  if (/table|gridspan|vmerge/.test(name)) return 'table'
+  if (/list|numbering/.test(name)) return 'list'
+  if (/break/.test(name)) return 'break'
+  if (/revision|replacement_group/.test(name)) return 'revision'
+  if (/workbook/.test(name)) return 'source'
+  if (/section|layout|image/.test(name)) return 'layout'
+  return 'unsupported'
+}
+
 export class LossReportBuilder {
   private readonly items: LossDiagnostic[] = []
 
   add(diagnostic: LossDiagnostic): void {
-    this.items.push(diagnostic)
+    const blocked = diagnostic.severity === 'error' || diagnostic.action === 'blocked'
+    this.items.push({
+      ...diagnostic,
+      severity: blocked ? 'error' : diagnostic.severity,
+      category: diagnostic.category ?? category(diagnostic),
+      approval_impact: blocked ? 'blocked' : diagnostic.severity === 'warning' ? 'review' : 'none',
+      // Describe an OOXML construct without copying document text or reviewer names.
+      example: diagnostic.example ?? diagnostic.feature,
+    })
   }
 
   info(
@@ -60,7 +80,7 @@ export class LossReportBuilder {
 
   merge(diagnostics: readonly LossDiagnostic[]): void {
     for (const item of diagnostics) {
-      this.items.push(item)
+      this.add(item)
     }
   }
 

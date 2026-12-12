@@ -7,11 +7,13 @@ namespace Vaulter\EditorPro\Review\Repositories;
 use Carbon\CarbonImmutable;
 use DateTimeImmutable;
 use DateTimeInterface;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use stdClass;
 use Vaulter\Database\VaulterDatabase;
+use Vaulter\EditorPro\Review\Contracts\ApprovedReleaseLookup;
 use Vaulter\EditorPro\Review\Data\ApprovalSourceData;
 use Vaulter\EditorPro\Review\Data\ApprovalSourceInput;
 use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
@@ -26,7 +28,7 @@ use Vaulter\Support\Identity;
  * Persistence repository for `v_document_revision_approvals` and `v_document_revision_approval_sources`.
  */
 #[Internal]
-final readonly class RevisionApprovalRepository
+final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
 {
     public function __construct(
         private VaulterDatabase $database,
@@ -160,21 +162,21 @@ final readonly class RevisionApprovalRepository
         return $this->hydrate($inserted);
     }
 
+    /** @return array{approval: RevisionApprovalData, changed: bool} */
     public function recordOutcome(
         int|string $documentId,
         string|int $nodeId,
         string $approvalId,
         RecordApprovalOutcomeInput $input,
         string $decidedBySubject,
-    ): RevisionApprovalData {
-        /** @var RevisionApprovalData $result */
-        $result = $this->database->transaction(function () use (
+    ): array {
+        return $this->database->transaction(function () use (
             $documentId,
             $nodeId,
             $approvalId,
             $input,
             $decidedBySubject,
-        ): RevisionApprovalData {
+        ): array {
             $conn = $this->lookup->connection();
             $table = $this->lookup->table('document_revision_approvals');
             $row = $conn->table($table)
@@ -192,7 +194,16 @@ final readonly class RevisionApprovalRepository
             $currentState = ApprovalState::from(self::str($row->state ?? null, ApprovalState::Pending->value));
 
             if ($input->sourceVersion === $currentVersion && hash_equals($currentHash, $input->eventHash)) {
-                return $this->hydrate($row);
+                $current = $this->hydrate($row);
+                if ($current->state !== $input->state || $current->decisionNote !== $input->decisionNote
+                    || ($input->assigneeSubject !== null && $input->assigneeSubject !== '' && $current->assigneeSubject !== $input->assigneeSubject)) {
+                    throw RevisionApprovalConflictException::because(
+                        'Outcome fields differ from the recorded workflow event.',
+                        'approval_event_conflict',
+                    );
+                }
+
+                return ['approval' => $current, 'changed' => false];
             }
             if ($input->sourceVersion <= $currentVersion) {
                 throw RevisionApprovalConflictException::because(
@@ -229,10 +240,8 @@ final readonly class RevisionApprovalRepository
                 throw RevisionApprovalNotFoundException::forApproval($nodeId, $approvalId);
             }
 
-            return $this->hydrate($updated);
+            return ['approval' => $this->hydrate($updated), 'changed' => true];
         });
-
-        return $result;
     }
 
     /** @return list<RevisionApprovalData> */
@@ -265,6 +274,41 @@ final readonly class RevisionApprovalRepository
             ->where('external_system', $externalSystem)
             ->where('external_assignment_id', $externalAssignmentId)
             ->first();
+
+        return $row instanceof stdClass ? $this->hydrate($row) : null;
+    }
+
+    /** @param array<mixed> $frozen */
+    public function matchesFrozenSource(ApprovalSourceInput $source, array $frozen): bool
+    {
+        return hash_equals(self::hashCanonical(get_object_vars($source)), self::hashCanonical($frozen));
+    }
+
+    /** Read the exact decision and active assignment hold. Lock only in the release commit transaction. */
+    public function approvedForRelease(
+        string $approvalId,
+        string $documentId,
+        string $revisionId,
+        ?string $contentHash,
+        bool $lock,
+    ): ?RevisionApprovalData {
+        if (! Str::isUuid($approvalId)) {
+            return null;
+        }
+        $query = $this->lookup->connection()
+            ->table($this->lookup->table('document_revision_approvals').' as a')
+            ->join($this->lookup->table('document_revision_holds').' as h', 'a.hold_id', '=', 'h.id')
+            ->where('a.id', $approvalId)->where('a.document_id', $documentId)->where('a.revision_id', $revisionId)
+            ->where('a.state', ApprovalState::Approved->value)
+            ->where('h.document_id', $documentId)->where('h.revision_id', $revisionId)
+            ->where('h.owner_type', 'review.approval')->where('h.content_sha256', $contentHash)
+            ->whereNull('h.released_at')
+            ->where(fn (Builder $q) => $q->whereNull('h.expires_at')->orWhere('h.expires_at', '>', $this->lookup->dbNow()))
+            ->select('a.*');
+        if ($lock) {
+            $query->sharedLock();
+        }
+        $row = $query->first();
 
         return $row instanceof stdClass ? $this->hydrate($row) : null;
     }
@@ -346,7 +390,7 @@ final readonly class RevisionApprovalRepository
             return DateTimeImmutable::createFromInterface($value);
         }
         if (is_string($value) && $value !== '') {
-            return CarbonImmutable::parse($value)->toDateTimeImmutable();
+            return CarbonImmutable::parse($value, 'UTC')->toDateTimeImmutable();
         }
 
         return null;

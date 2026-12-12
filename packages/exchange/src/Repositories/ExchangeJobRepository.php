@@ -149,6 +149,7 @@ final readonly class ExchangeJobRepository
         }
 
         $row = $this->table()
+            ->useWritePdo()
             ->where([
                 'id' => $jobId,
                 'tenant_id' => $tenantId,
@@ -364,6 +365,24 @@ final readonly class ExchangeJobRepository
 
             return $this->toData($fresh);
         });
+    }
+
+    public function cancel(string $jobId): bool
+    {
+        $now = $this->lookup->dbNow($this->lookup->connection());
+        $cancelled = $this->table()->where('id', $jobId)
+            ->whereIn('state', [ExchangeJobState::Queued->value, ExchangeJobState::Running->value])
+            ->update([
+                'state' => ExchangeJobState::Failed->value,
+                'error_code' => 'exchange_cancelled',
+                'lease_token' => null,
+                'lease_until' => null,
+                'updated_at' => $now,
+                'finished_at' => $now,
+            ]);
+
+        return $cancelled === 1 || $this->table()->useWritePdo()->where('id', $jobId)
+            ->where('error_code', 'exchange_cancelled')->exists();
     }
 
     public function releaseLeaseToQueued(string $jobId, string $leaseToken): void

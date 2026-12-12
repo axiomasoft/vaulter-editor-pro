@@ -17,6 +17,7 @@ use Vaulter\EditorPro\Review\Enums\SuggestionKind;
 use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
 use Vaulter\EditorPro\Review\Exceptions\UnsupportedSuggestionException;
 use Vaulter\EditorPro\Review\Operations\SuggestionOperations;
+use Vaulter\EditorPro\Review\Support\OfficeEvidence;
 
 #[Internal]
 final readonly class SuggestionRepository
@@ -96,7 +97,7 @@ final readonly class SuggestionRepository
     }
 
     /** @return array<string, mixed>|null */
-    private static function provenance(mixed $raw): ?array
+    public static function provenance(mixed $raw): ?array
     {
         if (! is_string($raw) || $raw === '') {
             return null;
@@ -233,6 +234,7 @@ final readonly class SuggestionRepository
             journalState: $journalState,
             committedPosition: $committedPosition,
             officePhase: $values['office_phase'] ?? null,
+            officeEvidence: isset($values['office_phase']) ? OfficeEvidence::read($provenance['office'] ?? null) : [],
         );
     }
 

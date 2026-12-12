@@ -593,3 +593,16 @@ it('blocks a multi-item outdent without changing the document', () => {
   expect(onStructuralSuggestions).not.toHaveBeenCalled()
   expect(editor.state.doc.eq(before)).toBe(true)
 })
+
+it('requires a decision before splitting inside another author’s pending insertion', () => {
+  let author = 'alice'
+  const { editor, onUnsupportedEdit, onStructuralSuggestions } = openStructuralEditor({ author: () => author })
+  editor.commands.insertContentAt(2, 'extra')
+  const before = editor.state.doc
+  author = 'bob'
+  editor.commands.setTextSelection(4)
+  editor.commands.splitBlock()
+  expect(editor.state.doc.eq(before)).toBe(true)
+  expect(onUnsupportedEdit).toHaveBeenCalled()
+  expect(onStructuralSuggestions).not.toHaveBeenCalled()
+})

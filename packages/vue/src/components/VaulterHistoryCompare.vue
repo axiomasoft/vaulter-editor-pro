@@ -28,6 +28,7 @@ const props = withDefaults(
     pins?: RevisionPin[]
     holds?: RevisionHold[]
     approvals?: RevisionApproval[]
+    approvalConflictId?: string | null
     focusBlockId?: string | null
     initialLayout?: CompareLayout
   }>(),
@@ -47,6 +48,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   compared: [result: StructuralDiffResult]
+  measured: [timings: { compareMs: number; firstChangeMs: number | null; renderMs: number }]
   layoutChange: [layout: CompareLayout]
   pin: [revisionId: string]
   unpin: [revisionId: string]
@@ -59,7 +61,7 @@ const ReviewBlockId = Extension.create({
   name: 'reviewBlockId',
   addGlobalAttributes() {
     return [{
-      types: ['paragraph', 'heading'],
+      types: ['paragraph', 'heading', 'table', 'tableRow', 'bulletList', 'orderedList', 'listItem', 'image'],
       attributes: {
         blockId: {
           default: null,
@@ -340,19 +342,23 @@ function renderIsolatedView(): void {
     return
   }
 
+  const started = performance.now()
   const schema = createIsolatedSchema(props.extensions)
   const sanitizedFrom = sanitizeTipTapNode(props.fromContent) as Record<string, unknown>
   const parsedFrom = schema.nodeFromJSON(sanitizedFrom)
   const effectiveToJson = props.mode === 'compare' && props.toContent !== null ? props.toContent : props.fromContent
-  const sanitizedTo = sanitizeTipTapNode(effectiveToJson) as Record<string, unknown>
-  const parsedTo = schema.nodeFromJSON(sanitizedTo)
+  const parsedTo = effectiveToJson === props.fromContent
+    ? parsedFrom
+    : schema.nodeFromJSON(sanitizeTipTapNode(effectiveToJson) as Record<string, unknown>)
 
   fromDoc.value = parsedFrom
   toDoc.value = parsedTo
 
-  const computedDiff = props.mode === 'compare' && props.toContent !== null
-    ? computeStructuralDiff(parsedFrom, parsedTo)
-    : computeStructuralDiff(parsedFrom, parsedFrom)
+  let firstChangeMs: number | null = null
+  const computedDiff = computeStructuralDiff(parsedFrom, parsedTo, () => {
+    firstChangeMs = performance.now() - started
+  })
+  const compared = performance.now()
 
   diffResult.value = computedDiff
 
@@ -402,6 +408,7 @@ function renderIsolatedView(): void {
     fromView.value = null
   }
 
+  emit('measured', { compareMs: compared - started, firstChangeMs, renderMs: performance.now() - compared })
   emit('compared', computedDiff)
   scrollToFocusedBlock()
 }
@@ -410,12 +417,14 @@ onMounted(() => {
   renderIsolatedView()
 })
 
+watch(() => props.focusBlockId, scrollToFocusedBlock, { flush: 'post' })
 watch(
-  () => [props.fromContent, props.toContent, props.mode, layout.value, props.focusBlockId],
+  () => [props.fromContent, props.toContent, props.mode, layout.value, props.extensions],
   () => {
     renderIsolatedView()
   },
-  { deep: false },
+  // The base pane is conditional. Wait for its mount before constructing the read-only view.
+  { deep: false, flush: 'post' },
 )
 
 onBeforeUnmount(() => {
@@ -503,6 +512,11 @@ defineExpose({
               :data-approval-state="appr.state"
             >
               {{ appr.external_system }}: {{ appr.state }}
+              <span v-if="approvalConflictId === appr.id" role="status">
+                <slot name="approvalConflict" :approval="appr">
+                  The assignment changed. Your decision was not applied. The current state is {{ appr.state }}.
+                </slot>
+              </span>
             </span>
             <button type="button" data-action="select-revision" @click="emit('selectRevision', rev.id)">
               Compare

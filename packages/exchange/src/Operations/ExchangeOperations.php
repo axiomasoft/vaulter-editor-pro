@@ -37,7 +37,6 @@ use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
-use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeImportInput;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeReceiptData;
@@ -58,6 +57,7 @@ use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
+use Vaulter\EditorPro\Exchange\Runtime\PdfRenderer;
 use Vaulter\Idempotency\IdempotentWrite;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\Exceptions\Cas\BlobUnavailableException;
@@ -108,7 +108,7 @@ final readonly class ExchangeOperations implements DriveExtension
             throw ExchangeException::formatDisabled($input->format->value);
         }
         if ($input->format === ExchangeFormat::Pdf
-            && ($input->kind !== ExchangeJobKind::Export || ! $this->container->bound(DocumentPdfExporter::class))) {
+            && ($input->kind !== ExchangeJobKind::Export || PdfRenderer::resolve($this->container, $this->options) === null)) {
             throw ExchangeException::formatDisabled($input->format->value);
         }
 
@@ -322,6 +322,26 @@ final readonly class ExchangeOperations implements DriveExtension
         return $this->processor->process($jobId, $this->activeDrive(), $this->context);
     }
 
+    /** True when cancellation won the race with publication, including a retry of the cancellation. */
+    public function cancel(NodeSnapshot|string|int $document, string $jobId): bool
+    {
+        $drive = $this->activeDrive();
+        $node = $drive->nodes()->find($document);
+        if (($drive->nodes()->abilities($node)->flags[Ability::View->value] ?? false) !== true) {
+            throw PermissionDeniedException::forAbility(Ability::View->value);
+        }
+        $meta = $this->lookup->documentForNode($node->id);
+        $job = $this->jobs->findForActor(
+            $meta['tenant_id'],
+            ExchangeLookup::projectScope($this->context),
+            ExchangeLookup::effectiveSubject($this->context),
+            $meta['id'],
+            $jobId,
+        );
+
+        return $this->jobs->cancel($job->id);
+    }
+
     public function status(NodeSnapshot|string|int $document, string $jobId, bool $includePreview = true): ExchangePreviewData
     {
         $drive = $this->activeDrive();
@@ -377,10 +397,46 @@ final readonly class ExchangeOperations implements DriveExtension
 
     public function download(NodeSnapshot|string|int $document, string $jobId): ExchangeDownloadData
     {
+        $nodeId = $document instanceof NodeSnapshot ? $document->id : $document;
+        [$job, $blobId] = $this->authorizeDownload($nodeId, $jobId);
+        $stream = $this->blobs->read($blobId);
+        if (! is_resource($stream)) {
+            throw ExchangeException::sourceUnavailable('output_blob_missing');
+        }
+        try {
+            [$current, $currentBlob, $name] = $this->authorizeDownload($nodeId, $jobId);
+            if ($currentBlob !== $blobId || $current->sourceBlobId !== $job->sourceBlobId) {
+                throw ExchangeException::sourceUnavailable('job_changed');
+            }
+        } catch (Throwable $error) {
+            fclose($stream);
+
+            throw $error;
+        }
+
+        $baseName = pathinfo($name, PATHINFO_FILENAME);
+        $cleaned = preg_replace('/[^A-Za-z0-9._-]+/', '-', $baseName);
+        $safeBase = is_string($cleaned) && $cleaned !== '' ? $cleaned : 'document';
+        $sha = is_string($job->diagnosticsReport['output_sha256'] ?? null) ? $job->diagnosticsReport['output_sha256'] : null;
+
+        $mimeType = $job->format === ExchangeFormat::Pdf ? 'application/pdf' : self::DOCX_MIME;
+
+        return new ExchangeDownloadData(
+            stream: $stream,
+            filename: $safeBase.'.'.$job->format->value,
+            mimeType: $mimeType,
+            sha256: $sha,
+        );
+    }
+
+    /** @return array{ExchangeJobData, string, string} */
+    private function authorizeDownload(string|int $document, string $jobId): array
+    {
         $drive = $this->activeDrive();
         $nodeSnap = $drive->nodes()->find($document);
         $abilities = $drive->nodes()->abilities($nodeSnap)->flags;
-        if (($abilities[Ability::Download->value] ?? false) !== true) {
+        if ($nodeSnap->trashedAt !== null || ($abilities[Ability::View->value] ?? false) !== true
+            || ($abilities[Ability::Download->value] ?? false) !== true) {
             throw PermissionDeniedException::forAbility(Ability::Download->value);
         }
 
@@ -395,7 +451,7 @@ final readonly class ExchangeOperations implements DriveExtension
         );
 
         if ($job->kind !== ExchangeJobKind::Export) {
-            throw ExchangeException::invalidCommand('Only export exchange jobs produce downloadable DOCX files.');
+            throw ExchangeException::invalidCommand('Only export exchange jobs produce downloadable files.');
         }
         if ($job->state === ExchangeJobState::Queued || $job->state === ExchangeJobState::Running) {
             throw ExchangeException::jobNotReady($job->state->value);
@@ -403,30 +459,16 @@ final readonly class ExchangeOperations implements DriveExtension
         if ($job->state !== ExchangeJobState::Completed || $job->outputBlobId === null) {
             throw ExchangeException::jobNotReady($job->state->value);
         }
+        if (! in_array($job->format->value, $this->options->formats, true)) {
+            throw ExchangeException::formatDisabled($job->format->value);
+        }
         $this->assertExportAllowed($nodeSnap->id, $job->format->value);
 
         if (! $this->processor->canReadExportSnapshot($job, $this->context)) {
             throw PermissionDeniedException::forAbility(Ability::Download->value);
         }
 
-        $stream = $this->blobs->read($job->outputBlobId);
-        if (! is_resource($stream)) {
-            throw ExchangeException::sourceUnavailable('output_blob_missing');
-        }
-
-        $baseName = pathinfo($nodeSnap->name, PATHINFO_FILENAME);
-        $cleaned = preg_replace('/[^A-Za-z0-9._-]+/', '-', $baseName);
-        $safeBase = is_string($cleaned) && $cleaned !== '' ? $cleaned : 'document';
-        $sha = is_string($job->diagnosticsReport['output_sha256'] ?? null) ? $job->diagnosticsReport['output_sha256'] : null;
-
-        $mimeType = $job->format === ExchangeFormat::Pdf ? 'application/pdf' : self::DOCX_MIME;
-
-        return new ExchangeDownloadData(
-            stream: $stream,
-            filename: $safeBase.'.'.$job->format->value,
-            mimeType: $mimeType,
-            sha256: $sha,
-        );
+        return [$job, $job->outputBlobId, $nodeSnap->name];
     }
 
     /**

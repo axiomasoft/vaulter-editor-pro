@@ -21,6 +21,7 @@ use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Data\StructuralSuggestionInput;
+use Vaulter\EditorPro\Review\Data\TextSuggestionInput;
 use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
 use Vaulter\EditorPro\Review\Exceptions\UnsupportedSuggestionException;
 use Vaulter\EditorPro\Review\ReviewManager;
@@ -131,6 +132,54 @@ function settleNextJournalCommand(string $nodeId, string $roomOwner, int $baseSe
         evidence: ['ranges' => []],
     );
 }
+
+it('plans the same two independent replacements in base coordinates for either write mode', function (string $mode): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $before = journalRichDoc();
+    $node = $docs->create('group', 'vaulter/rich-text', $before);
+    $owner = (string) Str::uuid();
+    if ($mode === 'journal') {
+        enableStrictJournalRoom($node, $owner);
+    }
+
+    $review = app(ReviewManager::class)->suggestions($drive);
+    $group = (string) Str::uuid7();
+    $versions = [];
+    foreach ([[0, 5, 'First', 'New'], [6, 12, 'clause', 'term']] as [$from, $to, $quote, $replacement]) {
+        $draft = $review->save($node->id, new TextSuggestionInput(
+            (string) Str::uuid7(), $group, 0, 1, 2, 'jp_1', $from, $to, $quote, $replacement,
+        ));
+        $versions[$draft->id] = $draft->version;
+    }
+    $review->acceptGroup($node->id, $group, 0, $versions);
+    $receipt = null;
+    if ($mode === 'journal') {
+        $command = app(VaulterDatabase::class)->transaction(fn () => app(CommandJournal::class)
+            ->next(app(CollaborativeState::class)->lock($node->id)));
+        $effects = $command['intent']['atomic_effects'];
+        expect(array_column($effects, 'from_utf16'))->toBe([6, 0]);
+        $text = 'First clause';
+        foreach ($effects as $effect) {
+            $length = $effect['to_utf16'] - $effect['from_utf16'];
+            expect($effect['effect'])->toBe('replace_exact')
+                ->and($effect['block_id'])->toBe('jp_1')
+                ->and(substr($text, $effect['from_utf16'], $length))->toBe($effect['expected']);
+            $text = substr_replace($text, $effect['replacement'], $effect['from_utf16'], $length);
+        }
+        $receipt = settleNextJournalCommand($node->id, $owner, 1, 'accepted-pair')['receipt_id'];
+    } else {
+        $text = implode('', array_column($docs->content($node)->content->toArray()['content'][1]['content'], 'text'));
+    }
+    expect($text)->toBe('New term');
+    foreach (array_keys($versions) as $id) {
+        $row = $review->find($node->id, $id);
+        $receipt ??= $row->receiptId;
+        expect($row->state)->toBe('accepted')->and($receipt)->not->toBeNull()->and($row->receiptId)->toBe($receipt);
+    }
+})->with(['snapshot', 'journal']);
 
 it('preserves legacy nested unwrap and promotes a single item for negotiated outdent', function (string $mode): void {
     $paragraph = static fn (string $id): array => ['type' => 'paragraph', 'attrs' => ['blockId' => $id], 'content' => [['type' => 'text', 'text' => $id]]];

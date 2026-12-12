@@ -73,6 +73,17 @@ enum ReviewEventType: string implements EventTypeContract
     )]
     case CommentAnchored = 'review.comment.anchored';
 
+    #[Label('Comment reanchored')]
+    #[EventSpec(
+        subject: 'node',
+        data: ['comment_id' => 'string', 'block_id' => 'string', 'generation' => 'int', 'selector_kind' => 'string', 'anchor_version' => 'int'],
+        activity: false,
+        external: true,
+        journal: null,
+        description: 'A user selected a new target for a comment.',
+    )]
+    case CommentReanchored = 'review.comment.reanchored';
+
     #[Label('Suggestion decided')]
     #[EventSpec(
         subject: 'node',

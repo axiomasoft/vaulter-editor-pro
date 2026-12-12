@@ -3,6 +3,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import VaulterTrackedChangesPanel from '../src/components/VaulterTrackedChangesPanel.vue'
 import { useTrackedChanges } from '../src/composables/useTrackedChanges'
 import type { ReviewClient } from '../src/api/reviewClient'
+import { ReviewApiError } from '../src/api/reviewClient'
 import { DEFAULT_REVIEW_CAPABILITIES, type CursorPage, type DocumentSuggestion, type SuggestionCapabilities } from '../src/types/review'
 
 function makeSuggestion(overrides: Partial<DocumentSuggestion> = {}): DocumentSuggestion {
@@ -76,6 +77,39 @@ function makeMockClient(initial: DocumentSuggestion[], capabilities: SuggestionC
 }
 
 describe('VaulterTrackedChangesPanel', () => {
+  it('displays the owner receipt and distinct actors even with no Workspace link', async () => {
+    const item = makeSuggestion({
+      proposal_id: 'p7', receipt_id: 'r2', kind: 'replace', before: '15', after: '30',
+      office_phase: 'committed', state: 'accepted', decided_by_subject: 'reviewer',
+      office_evidence: {
+        plan_digest: 'a'.repeat(64), source_version: 3, initiator_subject: 'initiator',
+        reviewer_subject: 'reviewer', executor_subject: 'delegate', decision_id: 'decision-2', command_id: 'change-7',
+      },
+    })
+    const client = makeMockClient([item])
+    const wrapper = mount(VaulterTrackedChangesPanel, {
+      props: {
+        nodeId: 'doc_1', clientOptions: { client },
+        receiptUrl: (proposal, receipt) => '/decisions/' + proposal + '/' + receipt,
+      },
+    })
+    await flushPromises()
+    const details = wrapper.get('[aria-label="Proposal details"]')
+    for (const text of ['initiator', 'reviewer', 'delegate', 'decision-2', 'change-7', 'Release approval is a separate decision.']) {
+      expect(details.text()).toContain(text)
+    }
+    expect(details.get('del').text()).toBe('15')
+    expect(details.get('ins').text()).toBe('30')
+    expect(details.get('a').attributes('href')).toBe('/decisions/p7/r2')
+    expect(wrapper.find('.vaulter-tracked-changes__accept').exists()).toBe(false)
+    const denial = new ReviewApiError({ status: 403, code: 'permission_denied', title: 'Denied' })
+    vi.mocked(client.suggestions!.list).mockRejectedValueOnce(denial)
+    await expect(wrapper.vm.list()).rejects.toThrow('Denied')
+    await flushPromises()
+    expect(wrapper.find('[data-proposal-id]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('loads history on demand and keeps an open group across pages actionable', async () => {
     const open = makeSuggestion({ id: 'open' })
     const other = makeSuggestion({ id: 'other' })

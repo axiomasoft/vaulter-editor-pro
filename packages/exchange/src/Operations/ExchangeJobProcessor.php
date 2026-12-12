@@ -18,8 +18,6 @@ use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
-use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
-use Vaulter\EditorPro\Contracts\PdfExportRequest;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
@@ -32,6 +30,7 @@ use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
+use Vaulter\EditorPro\Exchange\Runtime\PdfRenderer;
 use Vaulter\EditorPro\Exchange\Security\DocxZipArchiveGuard;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\Data\Snapshots\BlobSnapshot;
@@ -201,10 +200,19 @@ final readonly class ExchangeJobProcessor
             'position' => $job->sourcePosition ?? $headPosition,
         ];
 
+        $started = hrtime(true);
         $result = $this->runtime->importDocx($bytes, $job->profileId, $marker);
 
         $report = $result->report;
+        $report['timings'] = self::timings($job, 'import_ms', $started);
         $report['blocked'] = $result->blocked || ($report['blocked'] ?? false) === true;
+        foreach (is_array($report['diagnostics'] ?? null) ? $report['diagnostics'] : [] as $diagnostic) {
+            if (is_array($diagnostic) && (($diagnostic['severity'] ?? null) === 'error'
+                || ($diagnostic['action'] ?? null) === 'blocked' || ($diagnostic['approval_impact'] ?? null) === 'blocked')) {
+                $report['blocked'] = true;
+                break;
+            }
+        }
         $normalizedDoc = $this->normalizeTipTapForStore($result->document, $report);
         $sections = $result->sections;
         $discussions = $result->discussions;
@@ -303,6 +311,7 @@ final readonly class ExchangeJobProcessor
         ));
         $rawOptions = is_array($snapshotPayload['options'] ?? null) ? self::stringMap($snapshotPayload['options']) : [];
 
+        $started = hrtime(true);
         $result = $this->runtime->exportDocx(
             document: $docMap,
             profileId: $job->profileId,
@@ -314,6 +323,7 @@ final readonly class ExchangeJobProcessor
         );
 
         $report = $result->report;
+        $report['timings'] = self::timings($job, 'render_ms', $started);
         if ($sections === [] && $discussions === [] && $revisions === []) {
             $this->recordLoss(
                 $report,
@@ -333,20 +343,20 @@ final readonly class ExchangeJobProcessor
         $artifactBytes = $result->docxBytes;
         $artifactSha256 = $result->docxSha256 ?? hash('sha256', $result->docxBytes);
         if ($job->format === ExchangeFormat::Pdf) {
-            if (! $this->container->bound(DocumentPdfExporter::class)) {
-                throw ExchangeException::formatDisabled(ExchangeFormat::Pdf->value);
-            }
-            $pdf = $this->container->make(DocumentPdfExporter::class)->export(new PdfExportRequest(
-                sourceBytes: $artifactBytes,
-                sourceFormat: ExchangeFormat::Docx->value,
-                sourceSha256: $artifactSha256,
-                options: $rawOptions,
-            ));
+            $renderer = PdfRenderer::resolve($this->container, $this->options)
+                ?? throw ExchangeException::formatDisabled(ExchangeFormat::Pdf->value);
+            $pdfStarted = hrtime(true);
+            $pdf = $renderer->convert($artifactBytes, $artifactSha256, $rawOptions);
+            $timings = is_array($report['timings'] ?? null) ? $report['timings'] : [];
+            $timings['pdf_ms'] = (hrtime(true) - $pdfStarted) / 1e6;
+            $report['timings'] = $timings;
+            $report['pdf'] = [
+                'converter_version' => $renderer->converterVersion,
+                'template_version' => $renderer->templateVersion,
+                'docx_sha256' => $artifactSha256,
+            ] + $pdf->diagnostics;
             $artifactBytes = $pdf->bytes;
             $artifactSha256 = $pdf->sha256;
-            if ($pdf->diagnostics !== []) {
-                $report['pdf'] = $pdf->diagnostics;
-            }
         }
 
         // Commit immutable output artifact to Media BEFORE pinning & updating v_document_exchange_jobs.
@@ -405,6 +415,9 @@ final readonly class ExchangeJobProcessor
             'feature' => $feature,
             'location' => 'document',
             'action' => $action,
+            'category' => $code === 'body_only_export' ? 'layout' : 'unsupported',
+            'approval_impact' => $severity === 'error' ? 'blocked' : 'review',
+            'example' => $code === 'body_only_export' ? 'w:sectPr' : 'TipTap rich-text schema',
             'message' => $message,
         ];
         $report['diagnostics'] = $diagnostics;
@@ -417,6 +430,18 @@ final readonly class ExchangeJobProcessor
             $reasons[] = $code.' (document): '.$message;
             $report['blocking_reasons'] = $reasons;
         }
+    }
+
+    /** @return array<string, float> */
+    private static function timings(ExchangeJobData $job, string $phase, int|float $started): array
+    {
+        // The claim updates updated_at. On retry the age also includes prior attempts.
+        $age = (float) $job->updatedAt->format('U.u') - (float) $job->createdAt->format('U.u');
+
+        return [
+            'age_at_claim_ms' => max(0.0, $age * 1000),
+            $phase => (hrtime(true) - $started) / 1e6,
+        ];
     }
 
     private function readBlobBounded(string $blobId, int $maxBytes): string

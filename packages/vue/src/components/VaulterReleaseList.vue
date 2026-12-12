@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onScopeDispose, ref, watch } from 'vue'
 import type { ReviewClient } from '../api/reviewClient'
 import { useDocumentReleases } from '../composables/useDocumentReleases'
 import type { DocumentRelease } from '../types/review'
@@ -10,11 +10,13 @@ const props = withDefaults(
     client?: ReviewClient
     initialReleases?: DocumentRelease[]
     autoLoad?: boolean
+    canRevoke?: boolean
   }>(),
   {
     client: undefined,
     initialReleases: () => [],
     autoLoad: true,
+    canRevoke: true,
   },
 )
 
@@ -39,16 +41,30 @@ const {
   initialReleases: props.initialReleases,
 })
 
-const nowIso = ref(new Date().toISOString())
+const now = ref(Date.now())
+let timer: ReturnType<typeof setTimeout> | undefined
+function scheduleExpiry(): void {
+  clearTimeout(timer)
+  now.value = Date.now()
+  let next = Infinity
+  for (const release of releases.value) {
+    if (!release.expires_at || release.revoked_at) continue
+    const expires = Date.parse(release.expires_at)
+    if (expires > now.value) next = Math.min(next, expires)
+  }
+  if (Number.isFinite(next)) timer = setTimeout(scheduleExpiry, Math.min(2_147_483_647, next - now.value))
+}
+watch(releases, scheduleExpiry)
+onScopeDispose(() => clearTimeout(timer))
 
 function releaseStatus(rel: DocumentRelease): 'active' | 'revoked' | 'expired' {
   if (rel.revoked_at) return 'revoked'
-  if (rel.expires_at && rel.expires_at <= nowIso.value) return 'expired'
+  if (rel.expires_at && !(Date.parse(rel.expires_at) > now.value)) return 'expired'
   return 'active'
 }
 
 async function handleRefresh(): Promise<void> {
-  nowIso.value = new Date().toISOString()
+  scheduleExpiry()
   try {
     await refresh()
   } catch (caught) {
@@ -75,6 +91,7 @@ async function handleRevoke(releaseId: string): Promise<void> {
 }
 
 onMounted(() => {
+  scheduleExpiry()
   if (props.autoLoad && props.initialReleases.length === 0) {
     void handleRefresh()
   }
@@ -127,11 +144,13 @@ defineExpose({
         <div class="vaulter-release-list__meta">
           <strong>{{ rel.title || `Release ${rel.id.slice(0, 8)}` }}</strong>
           <span class="vaulter-release-list__format">{{ rel.format.toUpperCase() }}</span>
+          <span>Revision {{ rel.revision_id }}</span>
+          <span v-if="rel.expires_at">Available until <time :datetime="rel.expires_at">{{ rel.expires_at }}</time></span>
           <span class="vaulter-release-list__status" data-role="status">{{ releaseStatus(rel) }}</span>
           <span class="vaulter-release-list__sha">sha256: {{ rel.artifact_sha256.slice(0, 12) }}…</span>
         </div>
 
-        <ul v-if="rel.sources.length > 0" class="vaulter-release-list__sources">
+        <ul v-if="releaseStatus(rel) === 'active' && rel.sources.length > 0" class="vaulter-release-list__sources">
           <li
             v-for="src in rel.sources"
             :key="src.id"
@@ -152,7 +171,7 @@ defineExpose({
             Download
           </button>
           <button
-            v-if="releaseStatus(rel) === 'active'"
+            v-if="canRevoke && releaseStatus(rel) === 'active'"
             type="button"
             data-action="revoke-release"
             :disabled="revoking"

@@ -17,6 +17,7 @@ use Vaulter\Documents\Contracts\RevisionPruneProtection;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
 use Vaulter\EditorPro\Review\Data\RevisionHoldData;
 use Vaulter\EditorPro\Review\Enums\HoldReason;
+use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
 use Vaulter\Support\Identity;
 
 /**
@@ -25,6 +26,8 @@ use Vaulter\Support\Identity;
 #[Internal]
 final readonly class RevisionHoldRepository implements RevisionPruneProtection
 {
+    public const string WORKBOOK = 'sheets.workbook_revision';
+
     public function __construct(
         private VaulterDatabase $database,
         private ReviewLookup $lookup,
@@ -40,17 +43,29 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
 
         $now = $this->lookup->dbNow();
 
-        return array_values(array_map(
-            Identity::stringify(...),
-            $this->lookup->connection()
-                ->table($this->lookup->table('document_revision_holds'))
-                ->where('document_id', $documentId)
-                ->whereNull('released_at')
-                ->where(static fn (Builder $q): Builder => $q->whereNull('expires_at')->orWhere('expires_at', '>', $now))
-                ->distinct()
-                ->pluck('revision_id')
-                ->all(),
-        ));
+        $conn = $this->lookup->connection();
+        $active = $conn->table($this->lookup->table('document_revision_holds').' as h')
+            ->whereNull('h.released_at')
+            ->where(static fn (Builder $q): Builder => $q->whereNull('h.expires_at')->orWhere('h.expires_at', '>', $now));
+        // A prune can have read its first snapshot before it waited for the document lock.
+        if (in_array($conn->getDriverName(), ['mysql', 'mariadb'], true)) {
+            $active->sharedLock();
+        }
+        $ids = (clone $active)->where('h.document_id', $documentId)->pluck('h.revision_id')->all();
+        $node = $conn->table($this->lookup->table('documents'))
+            ->where('id', $documentId)->where('type', 'vaulter/spreadsheet')->value('node_id');
+        if ($node !== null) {
+            $sources = $active
+                ->join($this->lookup->table('document_revision_approvals').' as a', 'a.hold_id', '=', 'h.id')
+                ->join($this->lookup->table('document_revision_approval_sources').' as s', 's.approval_id', '=', 'a.id')
+                ->where('s.source_kind', self::WORKBOOK)
+                ->where('s.source_node_id', Identity::stringify($node))
+                ->whereNotNull('s.source_revision_id')
+                ->pluck('s.source_revision_id');
+            $ids = [...$ids, ...$sources];
+        }
+
+        return array_values(array_unique(array_map(Identity::stringify(...), $ids)));
     }
 
     public function acquire(
@@ -85,6 +100,9 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             $now = Carbon::now()->toImmutable();
             $nowDb = $this->lookup->dbNow();
             $expiresDb = $expiresAt !== null ? Carbon::instance($expiresAt)->utc()->toDateTimeString() : null;
+            if ($expiresDb !== null && $expiresDb <= $nowDb) {
+                throw InvalidAnchorSelectorException::because('Retention elapsed before the revision was locked.', 'invalid_expires_at');
+            }
 
             $existing = $conn->table($table)
                 ->where('revision_id', $revisionId)
@@ -95,6 +113,9 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
                 ->first();
 
             if ($existing instanceof stdClass && is_string($existing->id ?? null)) {
+                if ($existing->hold_reason !== $reason->value) {
+                    throw InvalidAnchorSelectorException::because('Use a distinct owner reference for each reason.', 'hold_reason_conflict');
+                }
                 $conn->table($table)
                     ->where('id', $existing->id)
                     ->update([
@@ -165,9 +186,18 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             ->where('id', $holdId)
             ->where('document_id', $documentId)
             ->whereNull('released_at')
+            ->where(fn (Builder $q): Builder => $q->whereNull('expires_at')->orWhere('expires_at', '>', $this->lookup->dbNow()))
+            ->sharedLock()
             ->first();
 
         return $row instanceof stdClass ? $this->toData($row) : null;
+    }
+
+    public function wasReleased(string $holdId, int|string $documentId): bool
+    {
+        return $this->lookup->connection()->table($this->lookup->table('document_revision_holds'))
+            ->where('id', $holdId)->where('document_id', $documentId)->whereNotNull('released_at')
+            ->sharedLock()->value('id') !== null;
     }
 
     public function release(string $holdId, int|string $documentId, string $releasedBySubject): ?RevisionHoldData
@@ -219,7 +249,7 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             ->where('document_id', $documentId)
             ->whereNull('released_at')
             ->whereNull('expires_at')
-            ->exists();
+            ->sharedLock()->value('revision_id') !== null;
         if ($activeHold) {
             return true;
         }
@@ -228,7 +258,7 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             ->where('revision_id', $revisionId)
             ->where('document_id', $documentId)
             ->whereNull('expires_at')
-            ->exists();
+            ->sharedLock()->value('revision_id') !== null;
     }
 
     /** @return list<RevisionHoldData> */
@@ -286,7 +316,7 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             return DateTimeImmutable::createFromInterface($value);
         }
         if (is_string($value) && $value !== '') {
-            return CarbonImmutable::parse($value)->toDateTimeImmutable();
+            return CarbonImmutable::parse($value, 'UTC')->toDateTimeImmutable();
         }
 
         return null;

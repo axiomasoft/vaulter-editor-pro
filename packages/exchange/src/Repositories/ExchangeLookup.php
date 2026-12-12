@@ -68,7 +68,7 @@ final readonly class ExchangeLookup
 
         return [
             'id' => $rawDocId,
-            'node_id' => $nodeId,
+            'node_id' => Identity::stringify($row->node_id),
             'tenant_id' => $this->normalizeTenantId($rawTenantId),
             'type' => is_string($row->type ?? null) ? $row->type : '',
             'collab_epoch' => is_numeric($row->collab_epoch ?? null) ? (int) $row->collab_epoch : 0,

@@ -9,6 +9,8 @@ middleware: an `Idempotency-Key` header makes a retry replay the first answer. E
 
 ## Review
 
+See [Workflows assignments and conflicting decisions](../guides/workflow-approvals.md).
+
 | Method | Path | Name | Idempotent | Purpose |
 | --- | --- | --- | --- | --- |
 | GET | `review/documents/{node}/pins` | `review.pins.index` | | List revision pins |
@@ -18,7 +20,7 @@ middleware: an `Idempotency-Key` header makes a retry replay the first answer. E
 | POST | `review/documents/{node}/revisions/{revision}/holds` | `review.holds.store` | yes | Acquire a named retention hold (`hold_reason`, `owner_type`, `owner_ref`, `expires_at`) |
 | DELETE | `review/documents/{node}/holds/{hold}` | `review.holds.destroy` | yes | Release a retention hold (`release_retention`) |
 | GET | `review/documents/{node}/approvals` | `review.approvals.index` | | List revision approval bindings with companion source digests |
-| POST | `review/documents/{node}/revisions/{revision}/approvals` | `review.approvals.store` | yes | Bind an external approval assignment and freeze companion sources |
+| POST | `review/documents/{node}/revisions/{revision}/approvals` | `review.approvals.store` | yes | Bind an assignment and freeze sources. Optional `retain_until` limits [retention](../guides/workflow-approvals.md#retention) independently of `due_at`. |
 | POST | `review/documents/{node}/approvals/{approval}/outcome` | `review.approvals.outcome` | yes | Record a monotonic approval state transition or reassignment |
 | GET | `review/documents/{node}/revisions/{revision}/preview` | `review.revisions.preview` | | Read-only content of a revision |
 | GET | `review/documents/{node}/compare?from=&to=` | `review.revisions.compare` | | Compare two revisions; `to` omitted or `working` means the working document |
@@ -70,6 +72,27 @@ with code `unsupported_suggestion` and `meta.reason` set to `open_suggestion_lim
 | GET | `documents/{node}/releases/{release}/file` | `exchange.releases.file` | | Multi-user release download (`ETag` SHA-256) with live source ACL verification |
 | POST | `documents/{node}/releases/{release}/revoke` | `exchange.releases.revoke` | yes | Revoke an immutable release (`reason`) |
 
+For an approved release send `revision_id`, `approval_id`, `format` and an
+`Idempotency-Key`. A named delivery also takes `recipient_subject` and a future
+`expires_at` with a timezone. Build the subject from the receiving actor's
+`ref()` as `$ref->type.':'.$ref->id`. The creating editor needs Download.
+Named and approved releases require an explicit revision and empty options.
+They exclude live sections and discussions belonging to a later draft.
+An omitted subject retains the ordinary document and source ACLs. A named
+release additionally requires the exact recipient for list, show and download.
+The restriction covers the release endpoints. A grant to read the live document
+also allows the recipient to read later drafts via Documents. For an audience
+that must never see draft B, keep drafts in a separate restricted document.
+Grant access to the published document and its sources separately. Set
+`VaulterReleaseList`'s `canRevoke` to false for read-only recipients.
+
+A release records `docx_sha256` for the conversion input and `artifact_sha256`
+for the delivered file. PDF releases also record `converter_version` and
+`template_version`. Older rows can have null values. Preserve the release ID
+returned to the issuing editor for later revocation. A new revision needs its
+own delivery. Wrong recipients and expired named deliveries return 404.
+A revoked release stops serving bytes, including to the original recipient.
+
 Register body: `kind` (`import` or `export`, required), `format` (`docx` or `pdf`), `profile_id`,
 `request_key`, and for an import the source as a multipart `file`, `docx_b64` or
 `source_blob_id`. `request_key` identifies the job; when it is omitted the `Idempotency-Key`
@@ -80,3 +103,18 @@ and optionally `expected_generation` / `expected_position`. A DOCX import that w
 Job states: `queued` → `running` → `preview_ready` (import) or `completed` (export) →
 `applied` (import, after apply); any of them may end in `failed` with `error_code` and
 `diagnostics_report`.
+
+## Reattaching comments
+
+A deleted or ambiguous quote stays visible as detached in the authorized thread.
+Use the `requestReanchor` event from `VaulterRangeComments` to remember the chosen
+thread and its anchor ETag. Clear any old selection. Ask the author to select a new
+range, preview the quote, then call `reanchor(comment.id, selection, comment.anchor.etag)`
+on confirmation. For snapshots select one text block using `extractSnapshotSelectionRange`.
+A hard break counts as one UTF-16 unit. An emoji may occupy several units.
+A stale range or tag returns 412. Reload the comment and let the author select again.
+The outbox records `review.comment.reanchored` with the block and anchor version.
+No quote or comment text is included. For live Yjs comments supply the current
+`doc`, `ydoc`, `fragment` and binding `mapping` in the actuality context.
+Decide a pending insertion before splitting inside it. The editor reports
+`split_inside_pending_insert` through the unsupported edit callback.

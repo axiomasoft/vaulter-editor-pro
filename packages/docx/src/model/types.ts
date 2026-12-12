@@ -38,6 +38,10 @@ export interface LossDiagnostic {
   location: string
   action: DiagnosticAction
   message: string
+  /** Optional for reports stored before preview classifications were introduced. */
+  category?: 'list' | 'table' | 'break' | 'comment' | 'revision' | 'source' | 'layout' | 'unsupported'
+  approval_impact?: 'none' | 'review' | 'blocked'
+  example?: string
   details?: Record<string, unknown>
 }
 
