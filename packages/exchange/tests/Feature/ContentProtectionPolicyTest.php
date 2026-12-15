@@ -14,6 +14,7 @@ use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
 use Vaulter\EditorPro\Contracts\DocumentTemplateRenderer;
+use Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeImportInput;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeExportResult;
@@ -24,6 +25,8 @@ use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
 use Vaulter\EditorPro\Exchange\Policies\NullContentProtectionPolicy;
 use Vaulter\EditorPro\Exchange\Tests\TestCase;
+use Vaulter\Media\Data\Snapshots\BlobSnapshot;
+use Vaulter\Media\Enums\Cas\BlobStatus;
 
 uses(TestCase::class, DatabaseMigrations::class);
 
@@ -147,4 +150,42 @@ it('enforces ContentProtectionPolicy across exchange register, download, and app
         applyCommandId: 'apply-blocked-1',
         expectedGeneration: 0,
     )))->toThrow(PermissionDeniedException::class);
+});
+
+it('binds a safe no-op default BeforeArtifactLinkHook that lazily dispatches to container-tagged hooks', function (): void {
+    expect(app()->bound(BeforeArtifactLinkHook::class))->toBeTrue();
+    $resolvedHook = app(BeforeArtifactLinkHook::class);
+
+    $observed = [];
+    $taggedHook = new class($observed) implements BeforeArtifactLinkHook
+    {
+        /** @param list<string> $observed */
+        public function __construct(private array &$observed) {}
+
+        public function beforeLinkArtifact(string $jobId, BlobSnapshot $artifact): void
+        {
+            $this->observed[] = $jobId.':'.$artifact->id;
+        }
+    };
+    app()->instance('test.exchange.before_link_hook', $taggedHook);
+    app()->tag(['test.exchange.before_link_hook'], BeforeArtifactLinkHook::class);
+
+    $artifact = new BlobSnapshot(
+        id: 'blob-1',
+        scopeKey: 'scope-1',
+        sha256: str_repeat('a', 64),
+        sizeBytes: 128,
+        disk: 'local',
+        storageKey: 'blobs/aa/blob-1',
+        status: BlobStatus::Committed,
+        intact: true,
+        chunked: false,
+        tenantId: null,
+        storageId: null,
+    );
+
+    expect($resolvedHook)->toBeInstanceOf(BeforeArtifactLinkHook::class);
+    $resolvedHook->beforeLinkArtifact('job-tagged-1', $artifact);
+
+    expect($observed)->toBe(['job-tagged-1:blob-1']);
 });

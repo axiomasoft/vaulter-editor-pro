@@ -13,6 +13,7 @@ use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
+use Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Contracts\ExchangeActorResolver;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
@@ -65,13 +66,14 @@ final class ExchangeBindings implements ModuleBindings
         $app->scoped(ExchangeJobRevisionProtection::class);
         $app->scoped(DocumentReleaseRepository::class);
         $app->scoped(ExchangeReleaseRevisionProtection::class);
-        $app->scoped(DocxExchangeRuntime::class, NodeDocxExchangeRuntime::class);
-        $app->scoped(ExchangeActorResolver::class, ConfigAuthActorResolver::class);
+        $app->scopedIf(DocxExchangeRuntime::class, NodeDocxExchangeRuntime::class);
+        $app->scopedIf(ExchangeActorResolver::class, ConfigAuthActorResolver::class);
         $app->scopedIf(ContentProtectionPolicy::class, NullContentProtectionPolicy::class);
         $app->scopedIf(EmbeddedSourceResolver::class, NullEmbeddedSourceResolver::class);
         $app->scopedIf(EmbeddedSourceAccessPolicy::class, DriveEmbeddedSourceAccessPolicy::class);
+        $app->scopedIf(BeforeArtifactLinkHook::class, static fn (Container $container): BeforeArtifactLinkHook => new TaggedBeforeArtifactLinkHook($container));
         if (interface_exists(PendingSuggestionReservations::class)) {
-            $app->scoped(PendingSuggestionReservations::class, JournalImportReservations::class);
+            $app->scopedIf(PendingSuggestionReservations::class, JournalImportReservations::class);
         }
         $app->scoped(ExchangeJobProcessor::class);
         $app->scoped(ExchangeManager::class);
