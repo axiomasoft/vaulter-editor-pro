@@ -34,7 +34,6 @@ use Vaulter\EditorPro\Exchange\Runtime\ConfigAuthActorResolver;
 use Vaulter\EditorPro\Exchange\Runtime\NodeDocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Security\DocxZipArchiveGuard;
 use Vaulter\EditorPro\Review\Contracts\PendingSuggestionReservations;
-use Vaulter\Media\Data\Snapshots\BlobSnapshot;
 use Vaulter\Modules\ModuleBindings;
 
 /** Container bindings and configuration validator for `vaulter.exchange`. */
@@ -72,19 +71,7 @@ final class ExchangeBindings implements ModuleBindings
         $app->scopedIf(ContentProtectionPolicy::class, NullContentProtectionPolicy::class);
         $app->scopedIf(EmbeddedSourceResolver::class, NullEmbeddedSourceResolver::class);
         $app->scopedIf(EmbeddedSourceAccessPolicy::class, DriveEmbeddedSourceAccessPolicy::class);
-        $app->scopedIf(BeforeArtifactLinkHook::class, static fn (Container $container): BeforeArtifactLinkHook => new readonly class($container) implements BeforeArtifactLinkHook
-        {
-            public function __construct(private Container $container) {}
-
-            public function beforeLinkArtifact(string $jobId, BlobSnapshot $artifact): void
-            {
-                foreach ($this->container->tagged(BeforeArtifactLinkHook::class) as $hook) {
-                    if ($hook instanceof BeforeArtifactLinkHook) {
-                        $hook->beforeLinkArtifact($jobId, $artifact);
-                    }
-                }
-            }
-        });
+        $app->scopedIf(BeforeArtifactLinkHook::class, static fn (Container $container): BeforeArtifactLinkHook => new TaggedBeforeArtifactLinkHook($container));
         if (interface_exists(PendingSuggestionReservations::class)) {
             $app->scopedIf(PendingSuggestionReservations::class, JournalImportReservations::class);
         }
