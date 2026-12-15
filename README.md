@@ -2,7 +2,7 @@
 
 Vaulter Editor Pro — zero-royalty OSS replacement for Tiptap Pro: History Preview and Compare, Range Comments, Tracked Changes and structural review, and bidirectional DOCX OOXML exchange.
 
-Private / proprietary channel for FlexCrm and Edufy.
+Private / proprietary distribution channel.
 
 ## Layout
 
