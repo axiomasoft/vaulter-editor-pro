@@ -85,7 +85,7 @@ final class ReviewBindings implements ModuleBindings
         $app->scoped(ApprovedReleaseLookup::class, RevisionApprovalRepository::class);
         $app->scoped(CommentAnchorRepository::class);
         $app->scoped(SuggestionRepository::class);
-        $app->scoped(ProposalMirrorPort::class, ProjectOfficeProposal::class);
+        $app->scopedIf(ProposalMirrorPort::class, ProjectOfficeProposal::class);
         $app->scoped(RevisionApprovalPort::class, RevisionApprovalOperations::class);
         $app->scoped(ReviewCapabilities::class);
         $app->scoped(SnapshotStructuralEdit::class);
