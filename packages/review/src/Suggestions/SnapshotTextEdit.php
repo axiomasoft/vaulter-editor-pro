@@ -108,7 +108,8 @@ final readonly class SnapshotTextEdit
             throw new SuggestionConflictException('The target text has changed.');
         }
         if ($this->after !== '') {
-            $leftMarks = $left[array_key_last($left)]['marks'] ?? [];
+            $lastLeftKey = array_key_last($left);
+            $leftMarks = $lastLeftKey !== null ? ($left[$lastLeftKey]['marks'] ?? []) : [];
             $rightMarks = $right[0]['marks'] ?? [];
             $marks ??= $leftMarks === $rightMarks ? $leftMarks : [];
             $left[] = ['type' => 'text', 'text' => $this->after] + ($marks === [] ? [] : ['marks' => $marks]);
