@@ -117,6 +117,19 @@ export type {
   TrackedTextSuggestion,
 } from './review/trackedProjection'
 export {
+  aiScopeAllows,
+  guardSelectionSteps,
+  isValidSelectionRange,
+  shiftSelectionRange,
+} from './review/selectionGuard'
+export type {
+  KnownSelectionStepKind,
+  SelectionGuardReason,
+  SelectionGuardResult,
+  SelectionRange,
+  SelectionStep,
+} from './review/selectionGuard'
+export {
   getDocSnapshot,
   isTableNodeTextual,
   registerDocSnapshot,
