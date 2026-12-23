@@ -43,6 +43,28 @@ export type {
   SnapshotResolution,
 } from './anchors/snapshotUtf16'
 
+export {
+  CARD_GAP,
+  ESTIMATED_CARD_HEIGHT,
+  findMatchingRanges,
+  formatDiscussionsLabel,
+  formatGroupCounter,
+  formatGroupNavigation,
+  formatRepliesLabel,
+  GROUP_MARKER_HEIGHT,
+  layoutMarginComments,
+  LINE_CLUSTER_THRESHOLD,
+  MAX_SHIFT,
+  pluralRu,
+} from './anchors/commentLayout'
+export type {
+  CommentLayoutLocale,
+  LayoutOptions,
+  MarginAnchorInput,
+  MarginSlot,
+  MatchingRangeInput,
+} from './anchors/commentLayout'
+
 // Two-Stage Structural Diff & Extensions
 export {
   computeStructuralDiff,
