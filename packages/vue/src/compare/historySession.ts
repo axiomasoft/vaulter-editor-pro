@@ -1,4 +1,11 @@
-import type { DocumentRevision } from '@vaulter/vue'
+/** Minimal checkpoint metadata. Callers keep their concrete revision type in the selected pair. */
+export interface HistoryCheckpoint {
+  id: string
+  created_at: string
+  created_by?: string | null
+  label?: string | null
+  is_autosave: boolean
+}
 
 export interface RevisionWorkGroup {
   id: string
@@ -14,22 +21,22 @@ export interface RevisionWorkGroup {
 
 export type DefaultCompareMode = 'empty' | 'single' | 'compare' | 'no_changes_since_review'
 
-export interface DefaultCompareSelection {
+export interface DefaultCompareSelection<T extends HistoryCheckpoint = HistoryCheckpoint> {
   mode: DefaultCompareMode
-  from: DocumentRevision | null
-  to: DocumentRevision | null
+  from: T | null
+  to: T | null
   basis: 'review_pin' | 'work_group' | 'previous' | 'last_seen' | 'manual' | 'single' | 'empty'
 }
 
 /** Group revisions (newest first) into work periods bounded by named versions, review pins, or long idle gaps. */
 export function groupRevisionsByWorkSession(
-  revisions: readonly DocumentRevision[],
+  revisions: readonly HistoryCheckpoint[],
   options: { pinIds?: ReadonlySet<string>; maxGapMs?: number } = {},
 ): RevisionWorkGroup[] {
   const maxGapMs = options.maxGapMs ?? 45 * 60_000
   const pinIds = options.pinIds ?? new Set<string>()
   const groups: RevisionWorkGroup[] = []
-  let current: DocumentRevision[] = []
+  let current: HistoryCheckpoint[] = []
 
   const flush = () => {
     if (!current.length) return
@@ -69,10 +76,10 @@ export function groupRevisionsByWorkSession(
 }
 
 /** Select default comparison pair: latest review pin -> before latest work group -> previous available -> single/empty. */
-export function pickDefaultComparisonPair(
-  revisions: readonly DocumentRevision[],
+export function pickDefaultComparisonPair<T extends HistoryCheckpoint>(
+  revisions: readonly T[],
   options: { reviewPinId?: string | null; pinIds?: ReadonlySet<string> } = {},
-): DefaultCompareSelection {
+): DefaultCompareSelection<T> {
   if (!revisions.length) return { mode: 'empty', from: null, to: null, basis: 'empty' }
   const head = revisions[0]
   if (revisions.length === 1) return { mode: 'single', from: null, to: head, basis: 'single' }

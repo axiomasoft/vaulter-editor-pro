@@ -105,6 +105,7 @@ export {
 export type {
   DefaultCompareMode,
   DefaultCompareSelection,
+  HistoryCheckpoint,
   RevisionWorkGroup,
 } from './compare/historySession'
 export {
