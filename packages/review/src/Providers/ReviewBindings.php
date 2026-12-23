@@ -30,7 +30,9 @@ use Vaulter\EditorPro\Review\Repositories\RevisionHoldRepository;
 use Vaulter\EditorPro\Review\Repositories\RevisionPinRepository;
 use Vaulter\EditorPro\Review\Repositories\SuggestionRepository;
 use Vaulter\EditorPro\Review\ReviewManager;
+use Vaulter\Documents\Merge\ReviewMergeGuard as ReviewMergeGuardContract;
 use Vaulter\EditorPro\Review\Suggestions\ReviewCapabilities;
+use Vaulter\EditorPro\Review\Suggestions\ReviewMergeGuard;
 use Vaulter\EditorPro\Review\Suggestions\SnapshotStructuralEdit;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionJournalBridge;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionOverlapDetector;
@@ -88,6 +90,7 @@ final class ReviewBindings implements ModuleBindings
         $app->scopedIf(ProposalMirrorPort::class, ProjectOfficeProposal::class);
         $app->scoped(RevisionApprovalPort::class, RevisionApprovalOperations::class);
         $app->scoped(ReviewCapabilities::class);
+        $app->scoped(ReviewMergeGuardContract::class, ReviewMergeGuard::class);
         $app->scoped(SnapshotStructuralEdit::class);
         $app->scoped(SuggestionOverlapDetector::class);
         $app->scoped(SuggestionJournalBridge::class);
