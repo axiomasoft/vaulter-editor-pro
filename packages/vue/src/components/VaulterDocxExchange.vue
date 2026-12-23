@@ -391,6 +391,8 @@ defineExpose({
             <span v-if="diag.approval_impact === 'blocked'">Import and approval blocked.</span>
             <span v-else-if="diag.approval_impact === 'review'">Review before approval.</span>
             <small>{{ diag.example ?? diag.feature }} · {{ diag.code }}</small>
+            <small v-if="'stageId' in diag && diag.stageId" data-stage-id> · stage: {{ diag.stageId }}</small>
+            <small v-if="'sourceCoord' in diag && diag.sourceCoord" data-source-coord> · source: {{ diag.sourceCoord }}</small>
           </li>
         </ul>
       </div>

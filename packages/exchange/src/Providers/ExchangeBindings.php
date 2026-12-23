@@ -34,6 +34,7 @@ use Vaulter\EditorPro\Exchange\Repositories\ExchangeReleaseRevisionProtection;
 use Vaulter\EditorPro\Exchange\Repositories\JournalImportReservations;
 use Vaulter\EditorPro\Exchange\Runtime\ConfigAuthActorResolver;
 use Vaulter\EditorPro\Exchange\Runtime\DocxTemplateRenderer;
+use Vaulter\EditorPro\Exchange\Runtime\LegacyImportRegistry;
 use Vaulter\EditorPro\Exchange\Runtime\NodeDocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Security\DocxZipArchiveGuard;
 use Vaulter\EditorPro\Review\Contracts\ApprovedLayoutStore;
@@ -65,6 +66,7 @@ final class ExchangeBindings implements ModuleBindings
         ConfigSectionRegistration::registerValidator($app, 'vaulter.editor-pro-exchange', $validate);
 
         $app->scoped(DocxZipArchiveGuard::class);
+        $app->scoped(LegacyImportRegistry::class);
         $app->scoped(ExchangeLookup::class);
         $app->scoped(ExchangeJobRepository::class);
         $app->scoped(ExchangeJobRevisionProtection::class);

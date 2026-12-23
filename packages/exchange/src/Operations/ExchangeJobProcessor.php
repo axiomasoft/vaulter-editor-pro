@@ -30,6 +30,7 @@ use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
+use Vaulter\EditorPro\Exchange\Runtime\LegacyImportRegistry;
 use Vaulter\EditorPro\Exchange\Runtime\PdfRenderer;
 use Vaulter\EditorPro\Exchange\Security\DocxZipArchiveGuard;
 use Vaulter\Media\Contracts\Cas\BlobStore;
@@ -54,6 +55,7 @@ final readonly class ExchangeJobProcessor
         private ExchangeReviewStateStore $reviewState,
         private ExchangeOptions $options,
         private Container $container,
+        private ?LegacyImportRegistry $legacyRegistry = null,
     ) {}
 
     public function process(string $jobId, DriveHandle $drive, DriveContext $viewer): ?ExchangeJobData
@@ -204,6 +206,12 @@ final readonly class ExchangeJobProcessor
         $result = $this->runtime->importDocx($bytes, $job->profileId, $marker);
 
         $report = $result->report;
+        if ($this->legacyRegistry !== null && is_array($report['legacy_diagnostics'] ?? null)) {
+            $report = $this->legacyRegistry->mergeDiagnostics(
+                self::listOfStringMaps($report['legacy_diagnostics']),
+                $report,
+            );
+        }
         $report['timings'] = self::timings($job, 'import_ms', $started);
         $report['blocked'] = $result->blocked || ($report['blocked'] ?? false) === true;
         $losses = [];
