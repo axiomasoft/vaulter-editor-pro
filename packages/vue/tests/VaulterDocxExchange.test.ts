@@ -312,4 +312,39 @@ describe('VaulterDocxExchange UI & Reconnect Workflow (10.2)', () => {
     expect((staleWrapper.get('[data-control="confirm-apply"]').element as HTMLInputElement).checked).toBe(false)
     expect((staleWrapper.get('[data-action="apply-import"]').element as HTMLButtonElement).disabled).toBe(true)
   })
+
+  it('displays host_schema_loss warning with dropped path coordinates before apply', async () => {
+    const schemaLossJob = makeJob({
+      diagnostics_report: {
+        schema: 'vaulter.docx.loss-report/v1',
+        profile: 'standard',
+        source_marker: null,
+        blocked: false,
+        blocking_reasons: [],
+        diagnostics: [
+          {
+            code: 'host_schema_loss',
+            severity: 'warning',
+            feature: 'document',
+            location: '$.content[0].attrs.unsupportedAttr',
+            action: 'dropped',
+            message: 'The document schema discarded unsupported nodes, marks, or attributes at: $.content[0].attrs.unsupportedAttr.',
+          },
+        ],
+        summary: { info: 0, warning: 1, error: 0 },
+      },
+    })
+
+    const fetchMock = vi.fn(async (): Promise<Response> => jsonResponse(200, { data: schemaLossJob }))
+    const client = createReviewClient({ fetch: fetchMock as unknown as typeof fetch })
+    const wrapper = mount(VaulterDocxExchange, {
+      props: { nodeId: 'node-1', client, initialJobId: schemaLossJob.id },
+    })
+    await flushPromises()
+
+    const diag = wrapper.get('[data-diagnostic-code="host_schema_loss"]')
+    expect(diag.text()).toContain('host_schema_loss')
+    expect(diag.text()).toContain('$.content[0].attrs.unsupportedAttr')
+    expect((wrapper.get('[data-action="apply-import"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
 })

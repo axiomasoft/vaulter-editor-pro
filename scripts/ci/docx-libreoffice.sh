@@ -39,6 +39,10 @@ trap cleanup EXIT
 
 LO_PROFILE="file://$WORK_DIR/lo-profile"
 
+LO_VERSION="$(soffice --version 2>/dev/null | head -n 1 || echo 'unknown')"
+FONT_COUNT="$(command -v fc-list >/dev/null 2>&1 && fc-list | wc -l || echo 'unknown')"
+echo "[LO ENV] engine=$LO_VERSION | fonts=$FONT_COUNT | word=not-verified"
+
 # Keep the editable Writer template in source control and the generated DOCX in the isolated profile.
 soffice --headless --nologo --nodefault --nofirststartwizard \
   "-env:UserInstallation=$LO_PROFILE" --convert-to "docx:Office Open XML Text" \

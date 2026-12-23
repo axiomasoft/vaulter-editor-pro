@@ -411,12 +411,15 @@ final readonly class ExchangeJobProcessor
         $schema = TipTapSchema::richText();
         [$decayed, $lossless] = TipTapContent::decayReporting($rawDoc, $schema);
         if (! $lossless) {
+            $droppedPaths = self::collectDroppedPaths($rawDoc, $decayed->toArray());
+            $location = $droppedPaths === [] ? 'document' : implode(', ', array_slice($droppedPaths, 0, 10));
             $this->recordLoss(
                 $report,
                 'host_schema_loss',
                 'document',
-                'The document schema discarded unsupported nodes, marks, or attributes.',
+                'The document schema discarded unsupported nodes, marks, or attributes at: '.$location.'.',
                 action: 'dropped',
+                location: $location,
             );
         }
         $sanitized = $decayed->withSanitizedUrls()->toArray();
@@ -426,8 +429,46 @@ final readonly class ExchangeJobProcessor
         return $validated->toArray();
     }
 
+    /**
+     * Collect compact JSON paths of nodes, marks, or attributes dropped during schema decay.
+     *
+     * @param  mixed  $before
+     * @param  mixed  $after
+     * @return list<string>
+     */
+    private static function collectDroppedPaths(mixed $before, mixed $after, string $path = '$', int $limit = 10): array
+    {
+        if ($before === $after) {
+            return [];
+        }
+        if (! is_array($before) || ! is_array($after)) {
+            return [$path];
+        }
+
+        $dropped = [];
+        foreach ($before as $key => $value) {
+            $childPath = is_int($key) ? $path.'['.$key.']' : $path.'.'.$key;
+            if (! array_key_exists($key, $after)) {
+                $dropped[] = $childPath;
+                if (count($dropped) >= $limit) {
+                    return $dropped;
+                }
+                continue;
+            }
+            $nested = self::collectDroppedPaths($value, $after[$key], $childPath, $limit - count($dropped));
+            foreach ($nested as $entry) {
+                $dropped[] = $entry;
+                if (count($dropped) >= $limit) {
+                    return $dropped;
+                }
+            }
+        }
+
+        return $dropped;
+    }
+
     /** @param array<string, mixed> $report */
-    private function recordLoss(array &$report, string $code, string $feature, string $message, string $action): void
+    private function recordLoss(array &$report, string $code, string $feature, string $message, string $action, string $location = 'document'): void
     {
         $severity = $action === 'blocked' ? 'error' : 'warning';
         $diagnostics = is_array($report['diagnostics'] ?? null) ? $report['diagnostics'] : [];
@@ -435,7 +476,7 @@ final readonly class ExchangeJobProcessor
             'code' => $code,
             'severity' => $severity,
             'feature' => $feature,
-            'location' => 'document',
+            'location' => $location,
             'action' => $action,
             'category' => $code === 'body_only_export' ? 'layout' : 'unsupported',
             'approval_impact' => $severity === 'error' ? 'blocked' : 'review',

@@ -296,3 +296,108 @@ export function compareSemanticReports(a: SemanticReport, b: SemanticReport): {
     differences,
   }
 }
+
+export interface StageSnapshot {
+  step: string
+  semantic: SemanticReport
+}
+
+export interface StageComparisonResult {
+  equal: boolean
+  firstChangedStep: string | null
+  nodePath: string | null
+  unexpectedLossCodes: string[]
+}
+
+const AUTO_GENERATED_KEYS = new Set([
+  'id',
+  'blockId',
+  'durableId',
+  'originalDurableId',
+  'originalWId',
+  'deletionRevisionId',
+  'insertionRevisionId',
+])
+
+function stripAutoIds(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stripAutoIds)
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (AUTO_GENERATED_KEYS.has(k)) continue
+      out[k] = stripAutoIds(v)
+    }
+    return out
+  }
+  return value
+}
+
+function findFirstDiffPath(a: unknown, b: unknown, path = '$'): string | null {
+  if (Object.is(a, b)) return null
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return path
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b)) return path
+    const len = Math.max(a.length, b.length)
+    for (let i = 0; i < len; i += 1) {
+      const diff = findFirstDiffPath(a[i], b[i], `${path}[${i}]`)
+      if (diff) return diff
+    }
+    return null
+  }
+  const left = a as Record<string, unknown>
+  const right = b as Record<string, unknown>
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+  for (const key of keys) {
+    const diff = findFirstDiffPath(left[key], right[key], `${path}.${key}`)
+    if (diff) return diff
+  }
+  return null
+}
+
+/**
+ * Compares ordered pipeline stage snapshots (import -> tiptap -> host_normalized -> export -> reimport),
+ * ignoring auto-generated IDs and reporting the first changed step, node path, and unexpected loss codes.
+ */
+export function compareStageSnapshots(
+  stages: readonly StageSnapshot[],
+  allowedLossCodes: readonly string[] = [],
+): StageComparisonResult {
+  const allowed = new Set(allowedLossCodes)
+  if (stages.length < 2) {
+    return {
+      equal: true,
+      firstChangedStep: null,
+      nodePath: null,
+      unexpectedLossCodes: [],
+    }
+  }
+
+  const baseline = stripAutoIds(stages[0].semantic)
+  for (let i = 1; i < stages.length; i += 1) {
+    const current = stages[i]
+    const currentStripped = stripAutoIds(current.semantic)
+    const nodePath = findFirstDiffPath(baseline, currentStripped)
+    const unexpectedLossCodes = (current.semantic.lossReport?.diagnosticCodes ?? []).filter(
+      (code) => !allowed.has(code),
+    )
+    if (nodePath !== null || unexpectedLossCodes.length > 0) {
+      return {
+        equal: false,
+        firstChangedStep: current.step,
+        nodePath,
+        unexpectedLossCodes,
+      }
+    }
+  }
+
+  return {
+    equal: true,
+    firstChangedStep: null,
+    nodePath: null,
+    unexpectedLossCodes: [],
+  }
+}
