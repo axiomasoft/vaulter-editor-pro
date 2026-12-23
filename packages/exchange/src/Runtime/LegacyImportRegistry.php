@@ -54,7 +54,7 @@ final class LegacyImportRegistry
     {
         $key = strtolower($format);
 
-        return ($this->adapters[$key] ?? null) ?: null;
+        return $this->adapters[$key] ?? null;
     }
 
     /**
@@ -184,9 +184,6 @@ final class LegacyImportRegistry
         $blocked = ($docxReport['blocked'] ?? false) === true;
 
         foreach ($priorDiagnostics as $diag) {
-            if (! is_array($diag)) {
-                continue;
-            }
             $existing[] = $diag;
             if (($diag['severity'] ?? null) === 'error'
                 || ($diag['action'] ?? null) === 'blocked'

@@ -24,6 +24,7 @@ final readonly class PdfRenderer
         private int $limit,
     ) {}
 
+    /** @phpstan-impure The container binding can change during conversion. */
     public static function resolve(Container $container, ExchangeOptions $options): ?self
     {
         if (! in_array('pdf', $options->formats, true) || ! $container->bound(DocumentPdfExporter::class)) {

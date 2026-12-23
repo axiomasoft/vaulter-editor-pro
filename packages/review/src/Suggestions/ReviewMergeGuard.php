@@ -25,23 +25,19 @@ final class ReviewMergeGuard implements ReviewMergeGuardContract
             return ['ok' => true];
         }
 
-        $localById = [];
-        foreach ($local['blocks'] ?? [] as $b) {
-            if (isset($b['id']) && is_string($b['id'])) {
-                $localById[$b['id']] = (string) ($b['text'] ?? '');
-            }
-        }
-        $baseById = [];
-        foreach ($base['blocks'] ?? [] as $b) {
-            if (isset($b['id']) && is_string($b['id'])) {
-                $baseById[$b['id']] = (string) ($b['text'] ?? '');
-            }
+        $localById = $this->blockTexts($local['blocks'] ?? []);
+        $baseById = $this->blockTexts($base['blocks'] ?? []);
+        if (! is_array($suggestions) || $localById === null || $baseById === null) {
+            return ['ok' => false, 'reason' => 'review_overlap'];
         }
 
         foreach ($suggestions as $sug) {
+            if (! is_array($sug) || ! is_string($sug[0] ?? null) || ! is_string($sug[1] ?? null)
+                || ! is_int($sug[2] ?? null) || ! is_int($sug[3] ?? null) || $sug[2] < 0 || $sug[3] < $sug[2]) {
+                return ['ok' => false, 'reason' => 'review_overlap'];
+            }
             [$sugId, $blockId, $start, $end] = $sug;
-            $blockId = (string) $blockId;
-            if (!isset($localById[$blockId])) {
+            if (! isset($localById[$blockId])) {
                 return [
                     'ok' => false,
                     'reason' => 'review_overlap',
@@ -50,7 +46,7 @@ final class ReviewMergeGuard implements ReviewMergeGuardContract
             }
             $baseText = $baseById[$blockId] ?? '';
             $localText = $localById[$blockId];
-            if ($baseText !== $localText && $this->editOverlapsRange($baseText, $localText, (int) $start, (int) $end)) {
+            if ($baseText !== $localText && $this->editOverlapsRange($baseText, $localText, $start, $end)) {
                 return [
                     'ok' => false,
                     'reason' => 'review_overlap',
@@ -60,6 +56,24 @@ final class ReviewMergeGuard implements ReviewMergeGuardContract
         }
 
         return ['ok' => true];
+    }
+
+    /** @return array<string, string>|null */
+    private function blockTexts(mixed $blocks): ?array
+    {
+        if (! is_array($blocks)) {
+            return null;
+        }
+        $byId = [];
+        foreach ($blocks as $block) {
+            if (! is_array($block) || ! is_string($block['id'] ?? null) || isset($byId[$block['id']])
+                || ! is_string($block['text'] ?? '')) {
+                return null;
+            }
+            $byId[$block['id']] = $block['text'] ?? '';
+        }
+
+        return $byId;
     }
 
     private function editOverlapsRange(string $base, string $target, int $start, int $end): bool

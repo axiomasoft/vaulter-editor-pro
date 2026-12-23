@@ -228,7 +228,7 @@ final class DocxTemplateRenderer implements DocumentTemplateRenderer
         $result = preg_replace_callback(
             '/<w:t(\s[^>]*)?>([\s\S]*?)<\/w:t>/',
             function (array $matches) use ($data, $requiredFields, &$diagnostics, &$replacedFields): string {
-                $attrs = $matches[1] ?? '';
+                $attrs = $matches[1];
                 $content = $matches[2];
                 if (! str_contains($content, '{')) {
                     return $matches[0];

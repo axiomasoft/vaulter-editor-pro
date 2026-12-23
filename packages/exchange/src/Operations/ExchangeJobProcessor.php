@@ -446,8 +446,6 @@ final readonly class ExchangeJobProcessor
     /**
      * Collect compact JSON paths of nodes, marks, or attributes dropped during schema decay.
      *
-     * @param  mixed  $before
-     * @param  mixed  $after
      * @return list<string>
      */
     private static function collectDroppedPaths(mixed $before, mixed $after, string $path = '$', int $limit = 10): array
@@ -467,6 +465,7 @@ final readonly class ExchangeJobProcessor
                 if (count($dropped) >= $limit) {
                     return $dropped;
                 }
+
                 continue;
             }
             $nested = self::collectDroppedPaths($value, $after[$key], $childPath, $limit - count($dropped));

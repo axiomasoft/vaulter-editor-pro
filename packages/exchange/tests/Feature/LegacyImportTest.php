@@ -5,7 +5,7 @@ declare(strict_types=1);
 use Vaulter\EditorPro\Exchange\Runtime\LegacyImportRegistry;
 
 it('detects ODT signature regardless of renamed extension', function (): void {
-    $registry = new LegacyImportRegistry();
+    $registry = new LegacyImportRegistry;
     $odtBytes = "\x50\x4b\x03\x04mimetypeapplication/vnd.oasis.opendocument.text";
 
     $detected = $registry->detectFormat($odtBytes, 'renamed.doc');
@@ -17,7 +17,7 @@ it('detects ODT signature regardless of renamed extension', function (): void {
 });
 
 it('does not advertise DOC support when only ODT is registered', function (): void {
-    $registry = new LegacyImportRegistry();
+    $registry = new LegacyImportRegistry;
     $registry->register([
         'id' => 'vaulter.legacy.odt',
         'version' => '1.0.0',
@@ -29,7 +29,7 @@ it('does not advertise DOC support when only ODT is registered', function (): vo
 });
 
 it('preserves ODT diagnostics after a clean DOCX re-validation report', function (): void {
-    $registry = new LegacyImportRegistry();
+    $registry = new LegacyImportRegistry;
     $prior = [
         [
             'code' => 'odt_list_style_simplified',
@@ -56,7 +56,7 @@ it('preserves ODT diagnostics after a clean DOCX re-validation report', function
 });
 
 it('escalates blocked status by strictest severity across stages', function (): void {
-    $registry = new LegacyImportRegistry();
+    $registry = new LegacyImportRegistry;
     $merged = $registry->mergeDiagnostics(
         [
             [
@@ -74,7 +74,7 @@ it('escalates blocked status by strictest severity across stages', function (): 
 });
 
 it('supports rollback by unregistering a format adapter', function (): void {
-    $registry = new LegacyImportRegistry();
+    $registry = new LegacyImportRegistry;
     $registry->register([
         'id' => 'vaulter.legacy.odt',
         'version' => '1.0.0',

@@ -231,9 +231,7 @@ final readonly class ReleaseOperations implements DriveExtension
                     $approval->hold($input->approvalId, $revisionMeta, $resolvedSources, lock: false);
                     if ($this->container->bound(ApprovedLayoutRepository::class)) {
                         $layoutRepo = $this->container->make(ApprovedLayoutRepository::class);
-                        if ($layoutRepo instanceof ApprovedLayoutRepository) {
-                            $layoutSnapshot = $layoutRepo->find($docMeta['tenant_id'], $docMeta['id'], $revisionMeta->id, $input->approvalId);
-                        }
+                        $layoutSnapshot = $layoutRepo->find($docMeta['tenant_id'], $docMeta['id'], $revisionMeta->id, $input->approvalId);
                     }
                 }
                 foreach ($resolvedSources as $src) {
@@ -354,7 +352,7 @@ final readonly class ReleaseOperations implements DriveExtension
                 ];
                 if ($layoutSnapshot !== null) {
                     $manifestPayload['layout_manifest_version'] = 2;
-                    $manifestPayload['layout_digest'] = (string) ($layoutSnapshot['layout_digest'] ?? '');
+                    $manifestPayload['layout_digest'] = $layoutSnapshot['layout_digest'];
                 }
                 $manifestSha256 = CanonicalJson::sha256Hex($manifestPayload);
 

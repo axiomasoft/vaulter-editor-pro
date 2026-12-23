@@ -83,7 +83,7 @@ final readonly class ApprovedLayoutRepository implements ApprovedLayoutStore
 
         $existing = $this->find($tenantId, $documentId, $revisionId, $approvalId);
         if ($existing !== null) {
-            if (! hash_equals((string) ($existing['layout_digest'] ?? ''), $layoutDigest)) {
+            if (! hash_equals($existing['layout_digest'], $layoutDigest)) {
                 throw ExchangeException::invalidCommand(
                     'Approved layout snapshot already exists with a different digest.',
                     'approved_layout_conflict',
@@ -113,7 +113,7 @@ final readonly class ApprovedLayoutRepository implements ApprovedLayoutStore
             'layout_digest' => $layoutDigest,
             'template_version' => $templateVersion,
             'profile_id' => $profileId,
-            'source_digests_json' => json_encode(array_values($sourceDigests), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
+            'source_digests_json' => json_encode($sourceDigests, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
             'snapshot_json' => json_encode((object) $sanitized, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
             'required_layout' => $requiredLayout,
             'created_by_subject' => substr($createdBySubject, 0, 255),
@@ -125,7 +125,7 @@ final readonly class ApprovedLayoutRepository implements ApprovedLayoutStore
     }
 
     /**
-     * @return array<string, mixed>|null
+     * @return array{layout_digest:string, ...<string, mixed>}|null
      */
     #[Override]
     public function find(
@@ -166,33 +166,25 @@ final readonly class ApprovedLayoutRepository implements ApprovedLayoutStore
     }
 
     /**
-     * @param  array<string, mixed>  $snapshot
-     * @return array<string, mixed>
+     * @template TKey of array-key
+     *
+     * @param  array<TKey, mixed>  $snapshot
+     * @return array<TKey, mixed>
      */
     public static function sanitizeSnapshot(array $snapshot): array
     {
         $clean = [];
         foreach ($snapshot as $key => $value) {
-            $name = (string) $key;
-            if (in_array($name, self::STRIPPED_KEYS, true)) {
+            if (in_array($key, self::STRIPPED_KEYS, true)) {
                 continue;
             }
-            if (is_array($value)) {
-                $clean[$name] = array_is_list($value)
-                    ? array_values(array_map(
-                        static fn (mixed $item): mixed => is_array($item) ? self::sanitizeSnapshot($item) : $item,
-                        $value,
-                    ))
-                    : self::sanitizeSnapshot($value);
-            } else {
-                $clean[$name] = $value;
-            }
+            $clean[$key] = is_array($value) ? self::sanitizeSnapshot($value) : $value;
         }
 
         return $clean;
     }
 
-    /** @return array<string, mixed> */
+    /** @return array{layout_digest:string, ...<string, mixed>} */
     private function hydrate(stdClass $row): array
     {
         return [
