@@ -882,6 +882,27 @@ final readonly class ExchangeReviewStateStore
     }
 
     /**
+     * Builds a tenant- and disk-scoped cache/storage key for a private DOCX source map.
+     * Prevents cross-tenant or cross-disk lookup by content digest alone (DO04).
+     */
+    public static function sourceMapScopeKey(
+        string $tenantId,
+        string $diskId,
+        int|string $documentId,
+        string $revisionId,
+        string $sourceDigest,
+    ): string {
+        return hash('sha256', implode('|', [
+            'docx-source-map:v1',
+            $tenantId,
+            $diskId,
+            (string) $documentId,
+            $revisionId,
+            strtolower($sourceDigest),
+        ]));
+    }
+
+    /**
      * @param  array<array-key, mixed>  $raw
      * @return array<string, mixed>
      */

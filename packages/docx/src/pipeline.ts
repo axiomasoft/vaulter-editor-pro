@@ -248,3 +248,28 @@ export async function roundtripDocx(
     secondImport,
   }
 }
+
+export {
+  buildSourceMapPart,
+  computeSha256Hex,
+  createDocxSourceMap,
+  decodeXmlPartUtf8Strict,
+  extractRelIdsFromXmlSlice,
+  reconstructPartBytesFromSlices,
+  scanBodyParagraphRangesUtf16,
+  SourceMapError,
+  validateSourceMapRanges,
+  type DocxSourceMap,
+  type ScannedFragmentInput,
+  type SourceMapFragment,
+  type SourceMapPart,
+  type SourceMapRangeUtf16,
+} from './ooxml/sourceMap'
+export {
+  buildAndApplyPatchPlan,
+  type PatchBlockInput,
+  type PatchFallbackReason,
+  type PatchPlanRequest,
+  type PatchPlanResult,
+  type PatchSegment,
+} from './ooxml/patchPlan'
