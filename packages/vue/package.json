@@ -29,7 +29,8 @@
       "types": "./dist/docx/localExportWorker.d.ts",
       "import": "./dist/local-export-worker.js",
       "require": "./dist/local-export-worker.cjs"
-    }
+    },
+    "./style.css": "./dist/editor-pro-vue.css"
   },
   "scripts": {
     "build": "vue-tsc --noEmit && vite build",
