@@ -13,6 +13,7 @@ export function attachDocxWorkerListener(scope: WorkerScopeLike): void {
   scope.addEventListener('message', (event: MessageEvent<DocxWorkerRequest>) => {
     void handleDocxWorkerRequest(event.data).then((response) => {
       if (
+        'ok' in response &&
         response.ok &&
         'binary' in response.result &&
         response.result.binary instanceof Uint8Array

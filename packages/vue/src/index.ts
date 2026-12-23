@@ -130,6 +130,20 @@ export type {
   UseLocalDocxExportReturn,
 } from './composables/useLocalDocxExport'
 export { attachDocxWorkerListener } from './docx/localExportWorker'
+export {
+  createImportSession,
+  IMPORT_FIRST_BATCH_SIZE,
+  IMPORT_NEXT_BATCH_SIZE,
+  IMPORT_PHASED_THRESHOLD,
+  planImportBatches,
+} from './docx/importSession'
+export type {
+  ImportProgressSnapshot,
+  ImportSession,
+  ImportSessionOptions,
+  ImportSessionState,
+  ImportWorkerLike,
+} from './docx/importSession'
 export { useDocxExchange } from './composables/useDocxExchange'
 export type { UseDocxExchangeOptions, UseDocxExchangeReturn } from './composables/useDocxExchange'
 export { useDocumentReleases } from './composables/useDocumentReleases'
