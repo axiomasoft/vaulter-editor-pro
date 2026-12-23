@@ -37,6 +37,7 @@ use Vaulter\EditorPro\Exchange\Http\Support\ExchangeDriveHandle;
 use Vaulter\EditorPro\Exchange\Idempotency\DocumentReleaseReceiptCodec;
 use Vaulter\EditorPro\Exchange\Idempotency\ExchangeJobReplayAuthorizer;
 use Vaulter\EditorPro\Exchange\Policies\ApprovedRelease;
+use Vaulter\EditorPro\Exchange\Repositories\ApprovedLayoutRepository;
 use Vaulter\EditorPro\Exchange\Repositories\DocumentReleaseRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReleaseRevisionProtection;
@@ -225,8 +226,15 @@ final readonly class ReleaseOperations implements DriveExtension
                     throw $failure;
                 }
                 $approval = new ApprovedRelease($this->container);
+                $layoutSnapshot = null;
                 if ($input->approvalId !== null) {
                     $approval->hold($input->approvalId, $revisionMeta, $resolvedSources, lock: false);
+                    if ($this->container->bound(ApprovedLayoutRepository::class)) {
+                        $layoutRepo = $this->container->make(ApprovedLayoutRepository::class);
+                        if ($layoutRepo instanceof ApprovedLayoutRepository) {
+                            $layoutSnapshot = $layoutRepo->find($docMeta['tenant_id'], $docMeta['id'], $revisionMeta->id, $input->approvalId);
+                        }
+                    }
                 }
                 foreach ($resolvedSources as $src) {
                     if (! $this->sourceAccess->allowsSource(
@@ -319,7 +327,7 @@ final readonly class ReleaseOperations implements DriveExtension
                     }
                 }
 
-                $manifestSha256 = CanonicalJson::sha256Hex([
+                $manifestPayload = [
                     'approval_id' => $input->approvalId,
                     'recipient_subject' => $input->recipientSubject,
                     'converter_version' => $converterVersion,
@@ -343,7 +351,12 @@ final readonly class ReleaseOperations implements DriveExtension
                         ],
                         $resolvedSources,
                     ),
-                ]);
+                ];
+                if ($layoutSnapshot !== null) {
+                    $manifestPayload['layout_manifest_version'] = 2;
+                    $manifestPayload['layout_digest'] = (string) ($layoutSnapshot['layout_digest'] ?? '');
+                }
+                $manifestSha256 = CanonicalJson::sha256Hex($manifestPayload);
 
                 // A concurrent prune or profile change can have won during conversion. Take the same locks as
                 // Documents now and read the actual rows, even under repeatable read.

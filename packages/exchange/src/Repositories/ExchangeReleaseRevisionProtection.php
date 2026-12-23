@@ -45,6 +45,16 @@ final readonly class ExchangeReleaseRevisionProtection implements RevisionPruneP
             $ids = [...$ids, ...$sources];
         }
 
-        return array_values(array_unique(array_map(Identity::stringify(...), $ids)));
+        $layoutIds = [];
+        $schema = $conn->getSchemaBuilder();
+        $layoutTable = $this->lookup->table('approved_layout_snapshots');
+        if ($schema->hasTable($layoutTable)) {
+            $layoutIds = $conn->table($layoutTable)
+                ->where('document_id', $documentId)
+                ->pluck('revision_id')
+                ->all();
+        }
+
+        return array_values(array_unique(array_map(Identity::stringify(...), [...$ids, ...$layoutIds])));
     }
 }

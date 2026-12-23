@@ -21,6 +21,7 @@ use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
+use Vaulter\EditorPro\Review\Contracts\ApprovedLayoutStore;
 use Vaulter\EditorPro\Review\Contracts\RevisionApprovalPort;
 use Vaulter\EditorPro\Review\Data\ApprovalSourceInput;
 use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
@@ -196,6 +197,39 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                     requestedBySubject: $this->actorSubject(),
                     snapshotDigest: $digest,
                 );
+
+                if ($this->container !== null && $this->container->bound(ApprovedLayoutStore::class)) {
+                    $layoutStore = $this->container->make(ApprovedLayoutStore::class);
+                    if ($layoutStore instanceof ApprovedLayoutStore) {
+                        $sourceDigests = array_map(
+                            static fn ($s): array => [
+                                'kind' => $s->sourceKind,
+                                'node' => $s->sourceNodeId,
+                                'revision' => $s->sourceRevisionId,
+                                'sha256' => $s->valueSha256,
+                            ],
+                            $input->sources,
+                        );
+                        $layoutStore->capture(
+                            tenantId: $tenantId,
+                            documentId: $revisionMeta->documentId,
+                            revisionId: $revisionMeta->id,
+                            approvalId: $approval->id,
+                            holdId: $hold->id,
+                            generation: $revisionMeta->epoch,
+                            position: $revisionMeta->stateVersion,
+                            contentHash: $revisionMeta->contentHash,
+                            schemaVersion: $snapshot->schemaVersion,
+                            projection: 'original',
+                            profileId: 'default',
+                            templateVersion: null,
+                            sourceDigests: $sourceDigests,
+                            snapshot: $snapshot->content->toArray(),
+                            requiredLayout: false,
+                            createdBySubject: $this->actorSubject(),
+                        );
+                    }
+                }
 
                 $this->events->emit($this->context, ReviewEventType::HoldAcquired, $node->id, [
                     'hold_id' => $hold->id,

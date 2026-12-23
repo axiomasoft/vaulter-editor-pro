@@ -32,7 +32,7 @@ final class ExchangeSchema implements ModuleSchema
     /** @return list<string> */
     public function entities(): array
     {
-        return ['document_exchange_jobs', 'document_sections', 'document_releases', 'document_release_sources'];
+        return ['document_exchange_jobs', 'document_sections', 'document_releases', 'document_release_sources', 'approved_layout_snapshots'];
     }
 
     /** @return list<KeyColumnExpectation> */
@@ -51,6 +51,9 @@ final class ExchangeSchema implements ModuleSchema
             new KeyColumnExpectation('document_releases', 'revision_id', 'REF'),
             new KeyColumnExpectation('document_releases', 'artifact_blob_id', 'REF'),
             new KeyColumnExpectation('document_release_sources', 'tenant_id', 'HK'),
+            new KeyColumnExpectation('approved_layout_snapshots', 'tenant_id', 'HK'),
+            new KeyColumnExpectation('approved_layout_snapshots', 'document_id', 'REF'),
+            new KeyColumnExpectation('approved_layout_snapshots', 'revision_id', 'REF'),
         ];
     }
 
@@ -79,6 +82,7 @@ final class ExchangeSchema implements ModuleSchema
                     'document_sections' => $this->defineDocumentSections($table, $ids),
                     'document_releases' => $this->defineDocumentReleases($table, $ids),
                     'document_release_sources' => $this->defineDocumentReleaseSources($table),
+                    'approved_layout_snapshots' => $this->defineApprovedLayoutSnapshots($table, $ids),
                     default => throw new InvalidArgumentException(sprintf('Unknown exchange entity [%s].', $entity)),
                 };
             },
@@ -447,6 +451,57 @@ final class ExchangeSchema implements ModuleSchema
             ->cascadeOnDelete();
     }
 
+    private function defineApprovedLayoutSnapshots(Blueprint $table, IdStrategy $ids): void
+    {
+        $name = $table->getTable();
+        $driver = $this->driver();
+
+        $id = $table->uuid('id')->primary();
+        if ($driver === 'pgsql') {
+            $id->default(new Expression('uuidv7()'));
+        }
+        HostKeyColumns::add(table: $table, column: 'tenant_id', nullable: false, index: false);
+
+        $ids->reference(table: $table, column: 'document_id');
+        $this->withoutLeadingDocumentIndex($table);
+
+        $ids->reference(table: $table, column: 'revision_id');
+        $this->withoutLeadingDocumentIndex($table);
+
+        $table->uuid('approval_id');
+        $table->uuid('hold_id')->nullable();
+        $table->bigInteger('generation')->default(0);
+        $table->bigInteger('position')->default(0);
+        $table->char('content_hash', 64);
+        $table->integer('schema_version')->default(1);
+        $table->string('projection', 32)->default('original');
+        $table->char('layout_digest', 64);
+        $table->string('template_version', 128)->nullable();
+        $table->string('profile_id', 64);
+        $table->jsonb('source_digests_json');
+        $table->jsonb('snapshot_json');
+        $table->boolean('required_layout')->default(false);
+
+        $createdBy = $table->string('created_by_subject', 255);
+        if ($driver === 'pgsql') {
+            $createdBy->collation('C');
+        }
+        $table->timestampTz('created_at')->useCurrent();
+
+        $table->unique(['tenant_id', 'document_id', 'revision_id', 'approval_id'], $name.'_scope_doc_rev_app_uniq');
+        $table->index(['document_id', 'revision_id'], $name.'_doc_rev_idx');
+
+        $table->foreign('document_id', $name.'_document_fk')
+            ->references('id')
+            ->on($this->helpers->table('documents'))
+            ->cascadeOnDelete();
+
+        $table->foreign('revision_id', $name.'_revision_fk')
+            ->references('id')
+            ->on($this->helpers->table('document_revisions'))
+            ->cascadeOnDelete();
+    }
+
     private function withoutLeadingDocumentIndex(Blueprint $table): void
     {
         $column = Arr::last($table->getColumns());
@@ -494,6 +549,17 @@ final class ExchangeSchema implements ModuleSchema
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_kind <> '')");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_node_id <> '')");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(value_sha256) = 64)");
+
+            return;
+        }
+
+        if ($entity === 'approved_layout_snapshots') {
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(content_hash) = 64)");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(layout_digest) = 64)");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (profile_id <> '')");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (projection <> '')");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (jsonb_typeof(source_digests_json) = 'array')");
+            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (jsonb_typeof(snapshot_json) = 'object')");
 
             return;
         }

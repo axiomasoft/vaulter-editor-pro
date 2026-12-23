@@ -24,6 +24,7 @@ use Vaulter\EditorPro\Exchange\Policies\DriveEmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Exchange\Policies\NullContentProtectionPolicy;
 use Vaulter\EditorPro\Exchange\Policies\NullEmbeddedSourceResolver;
 use Vaulter\EditorPro\Exchange\Policies\PilotDocxSnapshotPolicy;
+use Vaulter\EditorPro\Exchange\Repositories\ApprovedLayoutRepository;
 use Vaulter\EditorPro\Exchange\Repositories\DocumentReleaseRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRevisionProtection;
@@ -33,6 +34,7 @@ use Vaulter\EditorPro\Exchange\Repositories\JournalImportReservations;
 use Vaulter\EditorPro\Exchange\Runtime\ConfigAuthActorResolver;
 use Vaulter\EditorPro\Exchange\Runtime\NodeDocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Security\DocxZipArchiveGuard;
+use Vaulter\EditorPro\Review\Contracts\ApprovedLayoutStore;
 use Vaulter\EditorPro\Review\Contracts\PendingSuggestionReservations;
 use Vaulter\Modules\ModuleBindings;
 
@@ -65,6 +67,7 @@ final class ExchangeBindings implements ModuleBindings
         $app->scoped(ExchangeJobRepository::class);
         $app->scoped(ExchangeJobRevisionProtection::class);
         $app->scoped(DocumentReleaseRepository::class);
+        $app->scoped(ApprovedLayoutRepository::class);
         $app->scoped(ExchangeReleaseRevisionProtection::class);
         $app->scopedIf(DocxExchangeRuntime::class, NodeDocxExchangeRuntime::class);
         $app->scopedIf(ExchangeActorResolver::class, ConfigAuthActorResolver::class);
@@ -74,6 +77,9 @@ final class ExchangeBindings implements ModuleBindings
         $app->scopedIf(BeforeArtifactLinkHook::class, static fn (Container $container): BeforeArtifactLinkHook => new TaggedBeforeArtifactLinkHook($container));
         if (interface_exists(PendingSuggestionReservations::class)) {
             $app->scopedIf(PendingSuggestionReservations::class, JournalImportReservations::class);
+        }
+        if (interface_exists(ApprovedLayoutStore::class)) {
+            $app->scopedIf(ApprovedLayoutStore::class, ApprovedLayoutRepository::class);
         }
         $app->scoped(ExchangeJobProcessor::class);
         $app->scoped(ExchangeManager::class);

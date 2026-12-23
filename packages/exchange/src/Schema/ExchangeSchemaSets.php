@@ -27,7 +27,7 @@ final class ExchangeSchemaSets implements SchemaSetProvider
                 name: 'exchange',
                 scope: SchemaScope::Central,
                 path: dirname(__DIR__, 2).'/database/migrations',
-                version: 5,
+                version: 6,
                 drivers: ['pgsql', 'sqlite', 'mysql', 'mariadb'],
             ),
         ];
