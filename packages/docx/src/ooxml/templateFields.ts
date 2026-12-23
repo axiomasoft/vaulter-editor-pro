@@ -125,7 +125,7 @@ function replaceFirstRunText(displayChunk: string, escapedValue: string): string
   let replaced = false
   const out = displayChunk.replace(
     /<w:t(\s[^>]*)?>([\s\S]*?)<\/w:t>/g,
-    (full, attrs: string | undefined) => {
+    (_full, attrs: string | undefined) => {
       if (!replaced) {
         replaced = true
         const attrStr = attrs ?? ' xml:space="preserve"'

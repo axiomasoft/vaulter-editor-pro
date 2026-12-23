@@ -5,4 +5,3 @@ setDefaultZipReader(nodeZipReader)
 
 export * from './index'
 export { nodeZipReader, readZipWithYauzl }
-

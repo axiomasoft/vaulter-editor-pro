@@ -791,7 +791,7 @@ describe('DOCX corpus D1–D5 roundtrip and loss report', () => {
     })
     const parts = unzipSync(source.binary!)
     const xml = decodeUtf8(parts['word/document.xml'])
-    parts['word/document.xml'] = encodeUtf8(xml.replace('<w:body>', '<w:body><w:altChunk/>'))
+    parts['word/document.xml'] = encodeUtf8(xml.replace('<w:body>', '<w:body><w:altChunk/>')).slice()
     const docBytes = zipSync(parts)
 
     for (const reader of [nodeZipReader, browserZipReader]) {
@@ -822,7 +822,7 @@ describe('DOCX corpus D1–D5 roundtrip and loss report', () => {
       '<w:p><w:r><w:t>B</w:t></w:r></w:p>' +
       '<w:sdt><w:sdtContent><w:p><w:r><w:t>C</w:t></w:r></w:p></w:sdtContent></w:sdt>' +
       '</w:customXml>'
-    parts['word/document.xml'] = encodeUtf8(xml.replace('<w:body>', '<w:body>' + extra))
+    parts['word/document.xml'] = encodeUtf8(xml.replace('<w:body>', '<w:body>' + extra)).slice()
     const docBytes = zipSync(parts)
 
     for (const reader of [nodeZipReader, browserZipReader]) {

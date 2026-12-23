@@ -231,7 +231,7 @@ export function useLocalDocxExport(options: UseLocalDocxExportOptions): UseLocal
 
   const onWorkerMessage = (event: MessageEvent<DocxWorkerResponse>) => {
     const payload = event.data
-    if (!payload) return
+    if (!payload || !('ok' in payload)) return
     const entry = pending.get(payload.id)
     if (!entry) return
     pending.delete(payload.id)
@@ -281,7 +281,7 @@ export function useLocalDocxExport(options: UseLocalDocxExportOptions): UseLocal
   }
 
   function sendWorkerRequest(
-    request: DocxWorkerRequest,
+    request: Extract<DocxWorkerRequest, { kind: 'preview' | 'export' }>,
   ): Promise<Omit<ExportDocxResult, 'binary'> | ExportDocxResult | null> {
     if (disposed) {
       return request.kind === 'preview'

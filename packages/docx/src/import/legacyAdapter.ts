@@ -1,4 +1,4 @@
-import type { LossReport, LossDiagnostic, LossSeverity } from '../model/types'
+import type { LossReport, LossDiagnostic, DiagnosticSeverity } from '../model/types'
 import { LossReportBuilder } from '../model/lossReport'
 import { importDocx, type ImportDocxOptions, type ImportDocxResult } from '../pipeline'
 
@@ -300,7 +300,7 @@ export function detectLegacyFormat(
   }
 }
 
-function severityRank(severity: LossSeverity): number {
+function severityRank(severity: DiagnosticSeverity): number {
   switch (severity) {
     case 'error':
       return 3

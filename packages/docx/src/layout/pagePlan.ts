@@ -257,7 +257,11 @@ export class FollowUpChain {
   private lastPlan: PagePlan | null = null
   private passes = 0
 
-  constructor(private readonly maxFollowUpPasses: number = MAX_FOLLOW_UP_PASSES) {}
+  private readonly maxFollowUpPasses: number
+
+  constructor(maxFollowUpPasses: number = MAX_FOLLOW_UP_PASSES) {
+    this.maxFollowUpPasses = maxFollowUpPasses
+  }
 
   record(plan: PagePlan): FollowUpStepResult {
     if (this.lastPlan && this.lastPlan.signature === plan.signature) {

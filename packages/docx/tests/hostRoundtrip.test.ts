@@ -96,7 +96,7 @@ describe('DO02 compatibility corpus manifest and host roundtrip', () => {
       sourceMarker: CORPUS_D7.sourceMarker,
       profile: 'standard',
     })
-    const reimported = await importDocx(exported.binary, { profile: 'standard' })
+    const reimported = await importDocx(exported.binary!, { profile: 'standard' })
     const summary = extractSemanticSummary(reimported.model, reimported.report)
 
     const allCellTexts = summary.tables.flatMap((t) => t.cells.map((c) => c.text))
@@ -112,7 +112,7 @@ describe('DO02 compatibility corpus manifest and host roundtrip', () => {
       sourceMarker: CORPUS_D8.sourceMarker,
       profile: 'standard',
     })
-    const reimported = await importDocx(exported.binary, { profile: 'standard' })
+    const reimported = await importDocx(exported.binary!, { profile: 'standard' })
     const summary = extractSemanticSummary(reimported.model, reimported.report)
 
     expect(summary.sections.length).toBe(2)
@@ -135,7 +135,7 @@ describe('DO02 compatibility corpus manifest and host roundtrip', () => {
         sourceMarker: fixture.sourceMarker,
         profile,
       })
-      const reimported = await importDocx(exported.binary, { profile })
+      const reimported = await importDocx(exported.binary!, { profile })
       expect(reimported.report.blocked).toBe(false)
 
       const summary = extractSemanticSummary(reimported.model, reimported.report)
