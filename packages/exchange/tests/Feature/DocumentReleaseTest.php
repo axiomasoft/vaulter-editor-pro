@@ -460,6 +460,39 @@ it('supports ExchangeFormat::Pdf via a verified DocumentPdfExporter SPI and fail
         ->toThrow(ExchangeException::class)
         ->and($releases->list($doc))->toHaveCount(1);
 
+    // Changing templateVersion mid-conversion must abort the release with no new artifact.
+    $adapter->truncate = false;
+    $changing = new class($pdfBytes, $pdfSha) implements VerifiedDocumentPdfExporter
+    {
+        private string $tplVersion = 'test-template/2';
+
+        public function __construct(
+            private readonly string $pdfBytes,
+            private readonly string $pdfSha,
+        ) {}
+
+        public function converterVersion(): string
+        {
+            return 'test-pdf/1';
+        }
+
+        public function templateVersion(): string
+        {
+            return $this->tplVersion;
+        }
+
+        public function export(PdfExportRequest $request): PdfExportResult
+        {
+            $this->tplVersion = 'test-template/3';
+
+            return new PdfExportResult($this->pdfBytes, $this->pdfSha, pageCount: 1, diagnostics: ['engine' => 'test-pdf']);
+        }
+    };
+    app()->instance(DocumentPdfExporter::class, $changing);
+    expect(fn () => $releases->create($doc, $rev, new CreateReleaseInput(format: ExchangeFormat::Pdf)))
+        ->toThrow(ExchangeException::class)
+        ->and($releases->list($doc))->toHaveCount(1);
+
     Carbon::setTestNow(Carbon::instance($expiresAt)->addMinutes(2));
     try {
         expect($exchange->purgeExpiredReleases())->toBe(1);

@@ -377,6 +377,12 @@ final readonly class ExchangeJobProcessor
                 'template_version' => $renderer->templateVersion,
                 'docx_sha256' => $artifactSha256,
             ] + $pdf->diagnostics;
+            $currentRenderer = PdfRenderer::resolve($this->container, $this->options);
+            if ($currentRenderer === null
+                || $currentRenderer->converterVersion !== $renderer->converterVersion
+                || $currentRenderer->templateVersion !== $renderer->templateVersion) {
+                throw ExchangeException::profileBlocked('renderer_qualification_changed');
+            }
             $artifactBytes = $pdf->bytes;
             $artifactSha256 = $pdf->sha256;
         }

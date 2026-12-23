@@ -249,3 +249,29 @@ it('serializes a workbook prune against a reference from another document', func
     expect($rows[0]->id)->toBe($results[0]->value)
         ->and($this->docs->content($this->book, $this->checkpoint)->revision->id)->toBe($this->checkpoint->id);
 })->with(['assignment', 'release'])->group('office-sheets', 'engine:pgsql');
+
+it('suspends PDF release when renderer qualification returns empty version on Cyrillic act', function (): void {
+    $releases = app(ExchangeManager::class)->releases($this->drive);
+    app()->instance(DocumentPdfExporter::class, new class implements VerifiedDocumentPdfExporter
+    {
+        public function converterVersion(): string
+        {
+            return '';
+        }
+
+        public function templateVersion(): string
+        {
+            return 'act-template/1';
+        }
+
+        public function export(PdfExportRequest $request): PdfExportResult
+        {
+            throw new LogicException('Suspended renderer must not execute on Итого 12 345,67 ₽.');
+        }
+    });
+
+    expect($releases->availableFormats())->toBe(['docx'])
+        ->and(fn () => $releases->create($this->text, $this->revision, new CreateReleaseInput(format: ExchangeFormat::Pdf)))
+        ->toThrow(ExchangeException::class)
+        ->and(DB::table(app(DatabaseOptions::class)->table('document_releases'))->count())->toBe(0);
+})->group('office-sheets');

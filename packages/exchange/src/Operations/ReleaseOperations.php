@@ -345,8 +345,16 @@ final readonly class ReleaseOperations implements DriveExtension
                     ),
                 ]);
 
-                // A concurrent prune can have won during conversion. Take the same locks as
+                // A concurrent prune or profile change can have won during conversion. Take the same locks as
                 // Documents now and read the actual rows, even under repeatable read.
+                if ($renderer !== null) {
+                    $currentRenderer = PdfRenderer::resolve($this->container, $this->options);
+                    if ($currentRenderer === null
+                        || $currentRenderer->converterVersion !== $converterVersion
+                        || $currentRenderer->templateVersion !== $templateVersion) {
+                        throw ExchangeException::profileBlocked('renderer_qualification_changed');
+                    }
+                }
                 $docs->lockForRelatedWrite($nodeSnap->id);
                 $this->lockRevision($docMeta['id'], $revisionMeta->id, 'vaulter/rich-text');
                 $this->lockWorkbookSources($drive, $resolvedSources);
