@@ -273,3 +273,14 @@ export {
   type PatchPlanResult,
   type PatchSegment,
 } from './ooxml/patchPlan'
+export {
+  escapeXmlText,
+  renderTemplateXml,
+  type RenderTemplateOptions,
+  type RenderTemplateResult,
+  type TemplateDiagnostic,
+  type TemplateDiagnosticCode,
+  type TemplateFieldDeclaration,
+  type TemplateFieldType,
+  type TemplateManifest,
+} from './ooxml/templateFields'
