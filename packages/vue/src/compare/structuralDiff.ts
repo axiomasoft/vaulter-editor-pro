@@ -696,6 +696,7 @@ export function computeStructuralDiff(
   const inlineSpans: InlineDiffSpan[] = []
   const attrChanges: AttrChangeEntry[] = []
 
+  let lastPosB = 0
   for (const item of alignments) {
     if (item.kind === 'matched' && item.fromNode && item.toNode && item.fromPosA !== null && item.fromPosB !== null) {
       if (item.move) {
@@ -714,6 +715,7 @@ export function computeStructuralDiff(
         inlineSpans,
         attrChanges,
       )
+      lastPosB = item.toPosB ?? (item.fromPosB + item.toNode.nodeSize)
     } else if (item.kind === 'inserted' && item.toNode && item.fromPosB !== null && item.toPosB !== null) {
       inlineSpans.push({
         kind: 'insert',
@@ -725,13 +727,15 @@ export function computeStructuralDiff(
         marksBefore: [],
         marksAfter: collectMarksInRange(item.toNode, 0, item.toNode.content.size),
       })
+      lastPosB = item.toPosB
     } else if (item.kind === 'deleted' && item.fromNode && item.fromPosA !== null && item.toPosA !== null) {
+      const insertAtB = Math.max(0, Math.min(toDoc.content.size, lastPosB))
       inlineSpans.push({
         kind: 'delete',
         fromA: item.fromPosA,
         toA: item.toPosA,
-        fromB: 0,
-        toB: 0,
+        fromB: insertAtB,
+        toB: insertAtB,
         text: item.fromNode.textContent,
         marksBefore: collectMarksInRange(item.fromNode, 0, item.fromNode.content.size),
         marksAfter: [],

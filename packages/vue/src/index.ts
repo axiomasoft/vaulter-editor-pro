@@ -80,6 +80,34 @@ export type {
   StructuralDiffResult,
 } from './compare/structuralDiff'
 export {
+  buildSemanticHistoryDiff,
+  resolveHistoryNavigationTarget,
+} from './compare/semanticHistory'
+export type {
+  HistoryEditEvidenceLike,
+  HistoryEditItemLike,
+  HistoryEditRangeLike,
+  HistoryTargetInput,
+  HistoryTargetMatch,
+  ProvenAttribution,
+  SemanticChangeItem,
+  SemanticChangeKind,
+  SemanticCriticalChange,
+  SemanticHistoryOptions,
+  SemanticHistoryResult,
+  SemanticInlineToken,
+  UnchangedBlockRun,
+} from './compare/semanticHistory'
+export {
+  groupRevisionsByWorkSession,
+  pickDefaultComparisonPair,
+} from './compare/historySession'
+export type {
+  DefaultCompareMode,
+  DefaultCompareSelection,
+  RevisionWorkGroup,
+} from './compare/historySession'
+export {
   compareStories,
   isInsideSurrogatePair,
   isValidUtf16Range,

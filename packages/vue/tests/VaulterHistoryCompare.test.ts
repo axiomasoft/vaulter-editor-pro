@@ -8,25 +8,29 @@ import { BlockId } from '@vaulter/vue'
 import VaulterHistoryCompare from '../src/components/VaulterHistoryCompare.vue'
 
 describe('VaulterHistoryCompare (REVIEW-HISTORY)', () => {
-  it('previews a rich-text image through the default schema', () => {
-    const wrapper = mount(VaulterHistoryCompare, {
-      props: {
-        mode: 'preview',
-        fromContent: {
-          type: 'doc',
-          content: [
-            { type: 'image', attrs: { src: 'https://vaulter.test/revision.png', alt: 'Revision image', width: 240 } },
-            { type: 'image', attrs: { src: 'data:image/png;base64,AA==' } },
-          ],
-        },
-      },
+  it('blocks external image requests in historical snapshots by default and allows opt-in preview', () => {
+    const imageDoc = {
+      type: 'doc',
+      content: [
+        { type: 'image', attrs: { src: 'https://vaulter.test/revision.png', alt: 'Revision image', width: 240 } },
+        { type: 'image', attrs: { src: 'data:image/png;base64,AA==' } },
+      ],
+    }
+    const safeWrapper = mount(VaulterHistoryCompare, {
+      props: { mode: 'preview', fromContent: imageDoc },
     })
+    expect(safeWrapper.findAll('img')).toHaveLength(0)
+    expect(safeWrapper.text()).toContain('[Изображение: Revision image]')
+    safeWrapper.unmount()
 
-    expect(wrapper.findAll('img')).toHaveLength(1)
-    expect(wrapper.get('img').attributes()).toMatchObject({
+    const optInWrapper = mount(VaulterHistoryCompare, {
+      props: { mode: 'preview', fromContent: imageDoc, allowHistoricalImages: true },
+    })
+    expect(optInWrapper.findAll('img')).toHaveLength(1)
+    expect(optInWrapper.get('img').attributes()).toMatchObject({
       src: 'https://vaulter.test/revision.png', alt: 'Revision image', width: '240',
     })
-    wrapper.unmount()
+    optInWrapper.unmount()
   })
 
   it('renders isolated read-only structural compare with marks & attrs while emitting zero live updates', () => {
