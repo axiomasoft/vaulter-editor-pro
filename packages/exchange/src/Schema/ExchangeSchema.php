@@ -490,6 +490,7 @@ final class ExchangeSchema implements ModuleSchema
 
         $table->unique(['tenant_id', 'document_id', 'revision_id', 'approval_id'], $name.'_scope_doc_rev_app_uniq');
         $table->index(['document_id', 'revision_id'], $name.'_doc_rev_idx');
+        $table->index(['revision_id'], $name.'_revision_idx');
 
         $table->foreign('document_id', $name.'_document_fk')
             ->references('id')
