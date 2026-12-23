@@ -156,3 +156,6 @@ export { default as VaulterLocalDocxExport } from './components/VaulterLocalDocx
 export { default as VaulterDocxExchange } from './components/VaulterDocxExchange.vue'
 export { default as VaulterReleaseList } from './components/VaulterReleaseList.vue'
 export { default as VaulterTrackedChangesPanel } from './components/VaulterTrackedChangesPanel.vue'
+export { default as VaulterDocumentPages } from './components/VaulterDocumentPages.vue'
+export { PageMeasurementCache } from './layout/pageMeasurements'
+export type { BlockMeasurementEntry, BlockMeasurementKey } from './layout/pageMeasurements'

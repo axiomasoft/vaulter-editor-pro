@@ -277,6 +277,7 @@ export interface IntermediateTableCell {
 
 export interface IntermediateTableRow {
   isHeader: boolean
+  cantSplit?: boolean | null
   heightDxa?: number | null
   heightRule?: LineRule | null
   cells: IntermediateTableCell[]
@@ -287,6 +288,7 @@ export interface IntermediateTableBlock {
   id: string | null
   width?: OoxmlWidth | null
   indentDxa?: number | null
+  layout?: 'fixed' | 'autofit' | null
   gridColsDxa: number[]
   borders?: TableBordersSpec | null
   margins?: CellMarginsDxa | null

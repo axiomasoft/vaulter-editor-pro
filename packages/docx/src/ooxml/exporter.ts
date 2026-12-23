@@ -784,6 +784,7 @@ function convertBlocksToDocx(
         return new TableRow({
           children: cells,
           ...(row.isHeader ? { tableHeader: true } : {}),
+          ...(row.cantSplit ? { cantSplit: true } : {}),
           ...(row.heightDxa != null
             ? {
                 height: {

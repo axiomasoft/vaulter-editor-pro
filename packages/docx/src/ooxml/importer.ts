@@ -27,6 +27,7 @@ import {
 } from '../model/types'
 import { getProfileCapabilities, type ProfileFeatureOptions } from '../model/profiles'
 import { LossReportBuilder } from '../model/lossReport'
+import { computeTableGrid } from '../layout/tableGrid'
 import {
   DocxSecurityError,
   encodeBase64Bytes,
@@ -1471,15 +1472,43 @@ function parseTable(
   const tblIndEl = tblPr ? findChild(tblPr, 'tblInd') : undefined
   const indentRaw = tblIndEl ? Number.parseInt(getAttr(tblIndEl, 'w:w', 'w') ?? '', 10) : Number.NaN
   const indentDxa = Number.isFinite(indentRaw) ? indentRaw : null
+  const tblLayoutEl = tblPr ? findChild(tblPr, 'tblLayout') : undefined
+  const rawLayout = tblLayoutEl ? (getAttr(tblLayoutEl, 'w:type', 'type') ?? '').toLowerCase() : ''
+  const layout: 'fixed' | 'autofit' | null =
+    rawLayout === 'fixed' || rawLayout === 'autofit' ? rawLayout : null
   const tableBorders = parseTableBorders(tblPr)
   const tableMargins = parseCellMargins(tblPr, 'tblCellMar')
 
   const tblGrid = findChild(tblNode, 'tblGrid')
-  const gridColsDxa = tblGrid
-    ? findChildren(tblGrid, 'gridCol')
-        .map((g) => Number.parseInt(getAttr(g, 'w:w', 'w') ?? '0', 10))
-        .filter((n) => Number.isFinite(n) && n > 0)
+  const rawGridColsDxa: Array<number | null> = tblGrid
+    ? findChildren(tblGrid, 'gridCol').map((g) => {
+        const raw = getAttr(g, 'w:w', 'w')
+        if (raw === undefined || raw === null || raw.trim() === '') return null
+        const n = Number.parseInt(raw, 10)
+        return Number.isFinite(n) && n > 0 ? n : null
+      })
     : []
+
+  const hasMissingGridCol = rawGridColsDxa.some((w) => w === null)
+  const gridCalc =
+    rawGridColsDxa.length > 0 && hasMissingGridCol
+      ? computeTableGrid({
+          availableWidthDxa: width?.unit === 'dxa' ? width.value : 7200,
+          indentDxa,
+          layout,
+          tableWidth: width,
+          gridColsDxa: rawGridColsDxa,
+          margins: tableMargins,
+        })
+      : null
+  if (gridCalc) {
+    for (const w of gridCalc.warnings) {
+      ctx.diagnostics.warn(w.code, 'w:tblGrid', location, 'degraded', w.message)
+    }
+  }
+  const gridColsDxa: number[] = gridCalc
+    ? gridCalc.gridColsDxa
+    : rawGridColsDxa.filter((n): n is number => n !== null && Number.isFinite(n) && n > 0)
 
   const rawRows = Array.from(contentChildren(tblNode, location, ctx.diagnostics), ({ child }) => child)
     .filter(child => child.localName === 'tr')
@@ -1494,6 +1523,10 @@ function parseTable(
     const isHeader = Boolean(
       tblHeaderEl && !['0', 'false', 'off'].includes((getAttr(tblHeaderEl, 'w:val', 'val') ?? '').toLowerCase()),
     )
+    const cantSplitEl = trPr ? findChild(trPr, 'cantSplit') : undefined
+    const cantSplit = cantSplitEl
+      ? !['0', 'false', 'off'].includes((getAttr(cantSplitEl, 'w:val', 'val') ?? '').toLowerCase())
+      : null
     const trHeightEl = trPr ? findChild(trPr, 'trHeight') : undefined
     const heightRaw = trHeightEl ? Number.parseInt(getAttr(trHeightEl, 'w:val', 'val') ?? '', 10) : Number.NaN
     const heightDxa = Number.isFinite(heightRaw) ? heightRaw : null
@@ -1614,6 +1647,7 @@ function parseTable(
 
     rows.push({
       isHeader,
+      ...(cantSplit !== null ? { cantSplit } : {}),
       heightDxa,
       heightRule,
       cells,
@@ -1625,6 +1659,7 @@ function parseTable(
     id: null,
     width,
     indentDxa,
+    ...(layout ? { layout } : {}),
     gridColsDxa,
     ...(tableBorders ? { borders: tableBorders } : {}),
     ...(tableMargins ? { margins: tableMargins } : {}),
