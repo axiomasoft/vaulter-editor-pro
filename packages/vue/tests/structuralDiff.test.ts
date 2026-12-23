@@ -5,6 +5,7 @@ import { TableKit } from '@tiptap/extension-table'
 import { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { BlockId } from '@vaulter/vue'
 import { computeStructuralDiff, textSimhash } from '../src/compare/structuralDiff'
+import { compareStories, isInsideSurrogatePair, isValidUtf16Range, STORY_KINDS } from '../src/compare/storyDiff'
 
 const TableAlignExt = Extension.create({
   name: 'testTableCellAlign',
@@ -276,5 +277,88 @@ describe('Two-stage structural diff (prosemirror-changeset + MarkAwareEncoder + 
     } finally {
       textReads.mockRestore()
     }
+  })
+
+  it('compares body/header/footer/footnote/endnote/tableCell independently and reports unavailable/partial skips', () => {
+    const p = (blockId: string, text: string) => schema.nodeFromJSON({
+      type: 'doc',
+      content: [{ type: 'paragraph', attrs: { blockId }, content: [{ type: 'text', text }] }],
+    })
+    const twoP = schema.nodeFromJSON({
+      type: 'doc',
+      content: [
+        { type: 'paragraph', attrs: { blockId: 'b1' }, content: [{ type: 'text', text: 'First' }] },
+        { type: 'paragraph', attrs: { blockId: 'b2' }, content: [{ type: 'text', text: 'Second' }] },
+      ],
+    })
+
+    expect(STORY_KINDS).toEqual(['body', 'header', 'footer', 'footnote', 'endnote', 'tableCell'])
+
+    const summary = compareStories(
+      [
+        { kind: 'body', sectionId: 's1', doc: p('b1', 'Body') },
+        { kind: 'header', sectionId: 's1', doc: p('h1', 'Header A') },
+        { kind: 'footer', sectionId: 's1', unavailable: true, reason: 'missing_part' },
+        { kind: 'footnote', storyId: 'fn1', doc: twoP },
+        { kind: 'endnote', storyId: 'en1', doc: p('e1', 'Endnote') },
+        { kind: 'tableCell', storyId: 'tc1', doc: p('c1', 'Cell') },
+      ],
+      [
+        { kind: 'body', sectionId: 's1', doc: p('b1', 'Body') },
+        { kind: 'header', sectionId: 's1', doc: p('h1', 'Header B') },
+        { kind: 'footer', sectionId: 's1', doc: p('f1', 'Footer') },
+        { kind: 'footnote', storyId: 'fn1', doc: twoP },
+        { kind: 'endnote', storyId: 'en1', doc: p('e1', 'Endnote') },
+        { kind: 'tableCell', storyId: 'tc1', doc: p('c1', 'Cell') },
+      ],
+      { maxBlocksPerStory: 1 },
+    )
+
+    expect(summary.isEqual).toBe(false)
+    expect(summary.hasChanges).toBe(true)
+    expect(summary.unavailableCount).toBe(1)
+    expect(summary.partialCount).toBe(1)
+    expect(summary.skippedCount).toBe(2)
+    expect(summary.status).toBe('partial')
+    expect(summary.stories.find((s) => s.kind === 'body')?.status).toBe('equal')
+    expect(summary.stories.find((s) => s.kind === 'header')?.status).toBe('changed')
+    expect(summary.stories.find((s) => s.kind === 'footer')?.status).toBe('unavailable')
+    expect(summary.stories.find((s) => s.kind === 'footnote')).toMatchObject({ status: 'partial', skippedCount: 1 })
+    expect(summary.stories.find((s) => s.kind === 'endnote')?.status).toBe('equal')
+    expect(summary.stories.find((s) => s.kind === 'tableCell')?.status).toBe('equal')
+  })
+
+  it('never reports equal when a story is unavailable or exceeds the block limit', () => {
+    const doc = schema.nodeFromJSON({
+      type: 'doc',
+      content: [{ type: 'paragraph', attrs: { blockId: 'b1' }, content: [{ type: 'text', text: 'Same' }] }],
+    })
+    const unavailable = compareStories(
+      [{ kind: 'body', doc: null, unavailable: true }],
+      [{ kind: 'body', doc }],
+    )
+    expect(unavailable.isEqual).toBe(false)
+    expect(unavailable.status).toBe('unavailable')
+    expect(unavailable.skippedCount).toBe(1)
+
+    const partial = compareStories(
+      [{ kind: 'body', doc }],
+      [{ kind: 'body', doc }],
+      { maxBlocksPerStory: 0 },
+    )
+    expect(partial.isEqual).toBe(false)
+    expect(partial.status).toBe('partial')
+    expect(partial.skippedCount).toBe(1)
+  })
+
+  it('rejects UTF-16 ranges that split emoji surrogate pairs', () => {
+    const sample = 'А😀Б'
+    expect(sample.slice(1, 3)).toBe('😀')
+    expect(isInsideSurrogatePair(sample, 1)).toBe(false)
+    expect(isInsideSurrogatePair(sample, 2)).toBe(true)
+    expect(isInsideSurrogatePair(sample, 3)).toBe(false)
+    expect(isValidUtf16Range(sample, 1, 3)).toBe(true)
+    expect(isValidUtf16Range(sample, 1, 2)).toBe(false)
+    expect(isValidUtf16Range(sample, 2, 3)).toBe(false)
   })
 })

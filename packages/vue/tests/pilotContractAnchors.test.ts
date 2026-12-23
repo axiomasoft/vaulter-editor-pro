@@ -104,3 +104,20 @@ it('selects the inner paragraph and keeps whole characters at the UTF-16 window 
     editor.destroy()
   }
 })
+
+it('selects full emoji [1, 3) in "А😀Б" and rejects splitting the surrogate pair', () => {
+  const sample = 'А😀Б'
+  const editor = new Editor({
+    extensions: [StarterKit, BlockId],
+    content: block({ type: 'text', text: sample }),
+  })
+  try {
+    expect(sample.slice(1, 3)).toBe('😀')
+    const hit = extractSnapshotSelectionRange(editor.state.doc, 2, 4)
+    expect(hit).toMatchObject({ blockId: 'p42', fromUtf16: 1, toUtf16: 3, quoteText: '😀' })
+    expect(extractSnapshotSelectionRange(editor.state.doc, 2, 3)).toBeNull()
+    expect(extractSnapshotSelectionRange(editor.state.doc, 3, 4)).toBeNull()
+  } finally {
+    editor.destroy()
+  }
+})
