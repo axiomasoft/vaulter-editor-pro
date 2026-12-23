@@ -195,7 +195,7 @@ final readonly class ProjectOfficeProposal implements ProposalMirrorPort
             $items[] = new LegacyMirrorKey((string) $row->tenant_id, (string) $row->document_id, $row->proposal_id, $row->id);
         }
 
-        return new LegacyMirrorPage($items, $more && $items !== [] ? $items[array_key_last($items)]->suggestionId : null);
+        return new LegacyMirrorPage($items, $more ? $items[$limit - 1]->suggestionId : null);
     }
 
     public function attachLegacySuggestion(LegacyMirrorKey $key, OfficeMirrorState $authoritative): LegacyAttachResult
