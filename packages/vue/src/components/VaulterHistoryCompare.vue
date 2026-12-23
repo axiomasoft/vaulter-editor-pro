@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { Extension, getSchema, Node, type Extensions } from '@tiptap/core'
-import StarterKit from '@tiptap/starter-kit'
-import { TableKit } from '@tiptap/extension-table'
-import { Node as ProseMirrorNode, Schema } from '@tiptap/pm/model'
+import type { Extensions } from '@tiptap/core'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { createIsolatedSchema, parseHistorySnapshot } from '../compare/historySnapshot'
 import { EditorState, Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, EditorView } from '@tiptap/pm/view'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { computeStructuralDiff, type StructuralDiffResult } from '../compare/structuralDiff'
+import type { StructuralDiffResult } from '../compare/structuralDiff'
 import {
   buildSemanticHistoryDiff,
   resolveHistoryNavigationTarget,
@@ -81,135 +80,7 @@ const emit = defineEmits<{
   exportRevision: [revisionId: string]
 }>()
 
-const ReviewBlockId = Extension.create({
-  name: 'reviewBlockId',
-  addGlobalAttributes() {
-    return [{
-      types: ['paragraph', 'heading', 'table', 'tableRow', 'bulletList', 'orderedList', 'listItem', 'image'],
-      attributes: {
-        blockId: {
-          default: null,
-          renderHTML: ({ blockId }) => typeof blockId === 'string' && blockId !== '' ? { 'data-block-id': blockId } : {},
-        },
-      },
-    }]
-  },
-})
-
-const ReviewImage = Node.create({
-  name: 'image',
-  group: 'block',
-  addAttributes() {
-    return {
-      src: { default: null },
-      alt: { default: null },
-      title: { default: null },
-      width: { default: null },
-      height: { default: null },
-    }
-  },
-  renderHTML({ HTMLAttributes }) {
-    return ['img', HTMLAttributes]
-  },
-})
-
-const ReviewTableCellAlign = Extension.create({
-  name: 'reviewTableCellAlign',
-  addGlobalAttributes() {
-    return [
-      {
-        types: ['tableCell', 'tableHeader'],
-        attributes: {
-          align: { default: null },
-        },
-      },
-    ]
-  },
-})
-
-function createIsolatedSchema(custom?: Extensions): Schema {
-  if (custom && custom.length > 0) {
-    return getSchema(custom)
-  }
-  return getSchema([
-    StarterKit.configure({
-      link: { openOnClick: false },
-    }),
-    TableKit,
-    ReviewBlockId,
-    ReviewImage,
-    ReviewTableCellAlign,
-  ])
-}
-
 const COMPARE_DECORATION_KEY = new PluginKey('vaulterIsolatedCompareDecorations')
-const SAFE_URL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
-
-function isSafePreviewUrl(raw: unknown): boolean {
-  if (typeof raw !== 'string') return false
-  // eslint-disable-next-line no-control-regex
-  const cleaned = raw.replace(/[\u0000-\u0020\u007f]+/g, '').trim()
-  if (cleaned === '') return false
-  try {
-    return SAFE_URL_PROTOCOLS.has(new URL(cleaned).protocol.toLowerCase())
-  } catch {
-    return false
-  }
-}
-
-function sanitizeTipTapNode(node: unknown, schema: Schema, allowImages: boolean): unknown {
-  if (Array.isArray(node)) {
-    return node.map((child) => sanitizeTipTapNode(child, schema, allowImages)).filter((n) => n !== null)
-  }
-  if (node === null || typeof node !== 'object') {
-    return node
-  }
-  const obj = node as Record<string, unknown>
-  const nodeType = typeof obj.type === 'string' ? obj.type : ''
-  if (nodeType === 'image') {
-    const attrs = (obj.attrs ?? {}) as Record<string, unknown>
-    if (!isSafePreviewUrl(attrs.src)) {
-      return null
-    }
-    if (!allowImages) {
-      // Never load external image assets while inspecting historical snapshots.
-      const label = typeof attrs.alt === 'string' && attrs.alt.trim() !== ''
-        ? `[Изображение: ${attrs.alt.trim()}]`
-        : '[Изображение]'
-      return {
-        type: 'paragraph',
-        attrs: typeof attrs.blockId === 'string' ? { blockId: attrs.blockId } : {},
-        content: [{ type: 'text', text: label }],
-      }
-    }
-  }
-  if (nodeType !== '' && nodeType !== 'text' && !schema.nodes[nodeType]) {
-    // Safe fallback for unknown historical node types (never execute HTML or drop silently).
-    return {
-      type: 'paragraph',
-      content: [{ type: 'text', text: `[Неподдерживаемый блок: ${nodeType}]` }],
-    }
-  }
-  const next: Record<string, unknown> = { ...obj }
-  if (Array.isArray(obj.marks)) {
-    const safeMarks = obj.marks.filter((mark) => {
-      if (mark === null || typeof mark !== 'object') return false
-      const m = mark as Record<string, unknown>
-      if (m.type === 'link') {
-        const attrs = (m.attrs ?? {}) as Record<string, unknown>
-        return isSafePreviewUrl(attrs.href)
-      }
-      return typeof m.type === 'string' && Boolean(schema.marks[m.type])
-    })
-    if (safeMarks.length > 0) next.marks = safeMarks
-    else delete next.marks
-  }
-  if (Array.isArray(obj.content)) {
-    next.content = sanitizeTipTapNode(obj.content, schema, allowImages)
-  }
-  return next
-}
-
 function formatAttrVal(v: unknown): string {
   if (v === null || v === undefined) return 'none'
   return typeof v === 'object' ? JSON.stringify(v) : String(v)
@@ -318,10 +189,14 @@ function buildCompareDecorations(
         const from = Math.max(0, Math.min(size, run.fromPosB))
         const to = Math.max(from, Math.min(size, run.toPosB))
         if (to <= from) continue
-        decorations.push(Decoration.node(from, to, {
-          class: 'vaulter-diff-collapsed-node',
-          'data-unchanged-run': run.id,
-        }))
+        for (let i = run.startAlignIndex; i <= run.endAlignIndex; i++) {
+          const { fromPosB, toPosB } = diff.alignments[i]
+          if (fromPosB === null || toPosB === null) continue
+          decorations.push(Decoration.node(fromPosB, toPosB, {
+            class: 'vaulter-diff-collapsed-node',
+            'data-unchanged-run': run.id,
+          }))
+        }
         decorations.push(Decoration.widget(from, () => {
           const btn = document.createElement('button')
           btn.type = 'button'
@@ -449,8 +324,8 @@ const approvalsByRevision = computed(() => {
 
 const currentChangeIndex = ref(0)
 const totalChanges = computed(() => {
-  if (semanticResult.value && semanticResult.value.items.length > 0) {
-    return semanticResult.value.items.length
+  if (semanticResult.value) {
+    return semanticResult.value.allItems.length
   }
   if (!diffResult.value) return 0
   return diffResult.value.inlineSpans.length + diffResult.value.attrChanges.length
@@ -473,8 +348,14 @@ function attachScrollSync(): void {
     syncLock = source
     const maxFrom = Math.max(1, from.scrollHeight - from.clientHeight)
     const maxTo = Math.max(1, to.scrollHeight - to.clientHeight)
-    const ratio = from.scrollTop / maxFrom
-    to.scrollTop = Math.round(ratio * maxTo)
+    const top = from.getBoundingClientRect().top
+    const anchor = Array.from(from.querySelectorAll<HTMLElement>('[data-block-id]'))
+      .find(node => node.getBoundingClientRect().bottom > top)
+    const id = anchor?.dataset.blockId
+    const peer = id ? to.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(id)}"]`) : null
+    to.scrollTop = peer && anchor
+      ? to.scrollTop + peer.getBoundingClientRect().top - to.getBoundingClientRect().top - (anchor.getBoundingClientRect().top - top)
+      : Math.round(from.scrollTop / maxFrom * maxTo)
     if (syncFrame !== undefined) cancelAnimationFrame(syncFrame)
     syncFrame = requestAnimationFrame(() => { syncLock = null; syncFrame = undefined })
   }
@@ -509,6 +390,15 @@ function prefersReducedMotion(): boolean {
 
 function scrollToChangeKey(key: string): boolean {
   if (!mountEl.value) return false
+  if (effectiveLayout.value === 'before-only' || effectiveLayout.value === 'after-only') {
+    const item = semanticResult.value?.allItems.find(i => i.key === key)
+    const pos = effectiveLayout.value === 'before-only' ? item?.posA : item?.posB
+    if (pos == null) return false
+    const node = view.value?.nodeDOM(pos)
+    if (!(node instanceof HTMLElement)) return false
+    node.scrollIntoView?.({ block: 'center' })
+    return true
+  }
   const el = mountEl.value.querySelector(`[data-change-key="${CSS.escape(key)}"]`)
   if (el instanceof HTMLElement && typeof el.scrollIntoView === 'function') {
     el.scrollIntoView({ block: 'center', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
@@ -520,7 +410,7 @@ function scrollToChangeKey(key: string): boolean {
 function jumpToChangeKey(key: string): boolean {
   const sem = semanticResult.value
   if (!sem) return false
-  const idx = sem.items.findIndex((i) => i.key === key)
+  const idx = sem.allItems.findIndex((i) => i.key === key)
   if (idx >= 0) currentChangeIndex.value = idx
   activeKeyInternal.value = key
   emit('update:activeChangeKey', key)
@@ -567,8 +457,8 @@ function jumpToChange(index: number): void {
   const normalized = ((index % total) + total) % total
   currentChangeIndex.value = normalized
   const sem = semanticResult.value
-  if (sem && sem.items[normalized]) {
-    jumpToChangeKey(sem.items[normalized].key)
+  if (sem && sem.allItems[normalized]) {
+    jumpToChangeKey(sem.allItems[normalized].key)
     return
   }
   const els = mountEl.value?.querySelectorAll('[data-diff-kind]')
@@ -616,7 +506,7 @@ function expandUnchangedRun(runId: string): void {
 }
 
 function updateDecorationsOnly(): void {
-  if (!view.value || !diffResult.value) return
+  if (!view.value || !diffResult.value || effectiveMode.value === 'preview' || effectiveLayout.value === 'after-only') return
   // Re-dispatch a lightweight state refresh so decorations reflect active key / expanded runs without re-diffing!
   const schema = view.value.state.schema
   const activeKey = effectiveActiveKey.value
@@ -656,26 +546,20 @@ function renderIsolatedView(): void {
 
   const started = performance.now()
   const schema = createIsolatedSchema(props.extensions)
-  const sanitizedFrom = sanitizeTipTapNode(props.fromContent, schema, props.allowHistoricalImages) as Record<string, unknown>
-  const parsedFrom = schema.nodeFromJSON(sanitizedFrom)
+  const parsedFrom = parseHistorySnapshot(props.fromContent, schema, props.allowHistoricalImages)
   const isBeforeOnly = effectiveLayout.value === 'before-only'
-  const effectiveToJson = isBeforeOnly
-    ? props.fromContent
-    : (props.mode === 'compare' && props.toContent !== null ? props.toContent : props.fromContent)
-  const parsedTo = effectiveToJson === props.fromContent
-    ? parsedFrom
-    : schema.nodeFromJSON(sanitizeTipTapNode(effectiveToJson, schema, props.allowHistoricalImages) as Record<string, unknown>)
-
+  const parsedTo = props.mode === 'compare' && props.toContent
+    ? parseHistorySnapshot(props.toContent, schema, props.allowHistoricalImages)
+    : parsedFrom
   fromDoc.value = parsedFrom
   toDoc.value = parsedTo
 
   let firstChangeMs: number | null = null
-  const computedDiff = computeStructuralDiff(parsedFrom, parsedTo, () => {
-    firstChangeMs = performance.now() - started
+  const semantic = buildSemanticHistoryDiff(parsedFrom, parsedTo, {
+    editEvidence: props.editEvidence,
+    onFirstChange: () => { firstChangeMs = performance.now() - started },
   })
-  const semantic = props.mode === 'compare' && effectiveLayout.value !== 'before-only' && effectiveLayout.value !== 'after-only'
-    ? buildSemanticHistoryDiff(parsedFrom, parsedTo, { editEvidence: props.editEvidence })
-    : buildSemanticHistoryDiff(parsedFrom, parsedTo, { editEvidence: props.editEvidence })
+  const computedDiff = semantic.diff
   const compared = performance.now()
 
   diffResult.value = computedDiff
@@ -760,7 +644,7 @@ watch(() => props.focusBlockId, scrollToFocusedBlock, { flush: 'post' })
 watch(() => props.activeChangeKey, (key) => {
   if (key && key !== activeKeyInternal.value) {
     activeKeyInternal.value = key
-    const idx = semanticResult.value?.items.findIndex((i) => i.key === key) ?? -1
+    const idx = semanticResult.value?.allItems.findIndex((i) => i.key === key) ?? -1
     if (idx >= 0) currentChangeIndex.value = idx
     updateDecorationsOnly()
     scrollToChangeKey(key)
@@ -920,10 +804,13 @@ defineExpose({
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 16px;
+  max-height: 100%;
 }
 .vaulter-history-compare__surface {
   overflow: auto;
   min-width: 0;
+  overflow-wrap: anywhere;
+  max-height: 75dvh;
 }
 :deep(.vaulter-diff-insert) {
   background: color-mix(in srgb, #18a058 18%, transparent);

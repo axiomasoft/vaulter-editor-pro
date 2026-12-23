@@ -207,3 +207,15 @@ describe('Semantic history diff & attribution', () => {
     }
   })
 })
+
+it('does not count shifts as moves or assign ambiguous identities', () => {
+  const p = (blockId: string) => ({ type: 'paragraph', attrs: { blockId }, content: [{ type: 'text', text: blockId }] })
+  const compare = (a: string[], b: string[]) => buildSemanticHistoryDiff(doc(a.map(p)), doc(b.map(p)), {
+    editEvidence: { items: [{ actor: 'writer', at: 'now', truncated: false, ranges: [
+      { unit: 'text', path: [0], offset: 0, insert: 1, remove: 0, format: 0, block_id: 'a' },
+    ] }], truncated: false },
+  })
+  expect(compare(['a','b'], ['x','a','b']).items.map(i => i.kind)).toEqual(['insert'])
+  expect(compare(['a','a'], ['a']).items.every(i => !i.attributions.length)).toBe(true)
+  expect(compare(['a','b','c'], ['a','c']).items.map(i => i.kind)).toEqual(['delete'])
+})

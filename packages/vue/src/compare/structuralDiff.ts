@@ -349,7 +349,7 @@ function alignSequence(
       toPosA: pair.a.pos + pair.a.node.nodeSize,
       fromPosB: pair.b.pos,
       toPosB: pair.b.pos + pair.b.node.nodeSize,
-      moved: pair.moved,
+      moved: pair.moved && sourceOrder.get(pair.a.index) !== order,
       ...(pair.moved && sourceOrder.get(pair.a.index) !== order
         ? { move: { from: pair.a.index + 1, to: pair.b.index + 1 } } : {}),
     })
@@ -398,6 +398,10 @@ function alignSequence(
     cursorB++
   }
 
+  for (const alignment of alignments) {
+    const id = alignment.blockId
+    if (id && (byIdA.get(id) === null || byIdB.get(id) === null)) alignment.blockId = null
+  }
   return alignments
 }
 

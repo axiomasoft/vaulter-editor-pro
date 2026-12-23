@@ -110,6 +110,7 @@ export interface SemanticHistoryResult {
 
 export interface SemanticHistoryOptions {
   editEvidence?: HistoryEditEvidenceLike | null
+  onFirstChange?: () => void
   unchangedCollapseThreshold?: number
   rewriteWordThreshold?: number
   rewriteMinWords?: number
@@ -139,19 +140,6 @@ const TOKEN_PATTERN = /\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{2,4}|\d+(?:[.,
 function tokenizeSemantic(text: string): string[] {
   if (text === '') return []
   const raw = text.match(TOKEN_PATTERN) ?? []
-  // Re-attach any dangling UTF-16 surrogate pair safety via Intl.Segmenter when splitting non-word runs.
-  if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
-    const out: string[] = []
-    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-    for (const tok of raw) {
-      if (tok.length > 1 && /[\uD800-\uDBFF]/u.test(tok) && !/[\p{L}\p{N}\d]/u.test(tok)) {
-        for (const part of seg.segment(tok)) out.push(part.segment)
-      } else {
-        out.push(tok)
-      }
-    }
-    return out
-  }
   return raw
 }
 
@@ -312,14 +300,13 @@ function formatMarkLabel(mark: { type: string; attrs: Record<string, unknown> })
 
 function buildAttributionIndex(evidence: HistoryEditEvidenceLike | null | undefined) {
   const byBlockId = new Map<string, Map<string, ProvenAttribution>>()
-  const allActors = new Set<string>()
   let hasAnyTruncated = false
   if (!evidence) {
-    return { byBlockId, allActors, truncated: false, epochChanged: false, missingRevisions: false, available: false }
+    return { byBlockId, truncated: false, epochChanged: false, missingRevisions: false, available: false }
   }
   hasAnyTruncated = evidence.truncated || evidence.items.some((item) => item.truncated)
   for (const item of evidence.items) {
-    allActors.add(item.actor)
+    if (evidence.epochChanged) continue
     for (const range of item.ranges) {
       if (!range.block_id) continue
       let actorMap = byBlockId.get(range.block_id)
@@ -345,7 +332,6 @@ function buildAttributionIndex(evidence: HistoryEditEvidenceLike | null | undefi
   }
   return {
     byBlockId,
-    allActors,
     truncated: hasAnyTruncated,
     epochChanged: Boolean(evidence.epochChanged),
     missingRevisions: Boolean(evidence.missingRevisions),
@@ -389,7 +375,7 @@ export function buildSemanticHistoryDiff(
   toDoc: ProseMirrorNode,
   options: SemanticHistoryOptions = {},
 ): SemanticHistoryResult {
-  const diff = computeStructuralDiff(fromDoc, toDoc)
+  const diff = computeStructuralDiff(fromDoc, toDoc, options.onFirstChange)
   const attrIndex = buildAttributionIndex(options.editEvidence)
   const collapseThreshold = options.unchangedCollapseThreshold ?? 4
   const rewriteWordThreshold = options.rewriteWordThreshold ?? 0.6
@@ -443,7 +429,8 @@ export function buildSemanticHistoryDiff(
     const blockSpans = diff.inlineSpans.filter((s) =>
       align.kind === 'deleted'
         ? align.fromPosA !== null && align.toPosA !== null && s.fromA >= align.fromPosA && s.toA <= align.toPosA
-        : align.fromPosB !== null && align.toPosB !== null && s.fromB >= align.fromPosB && s.fromB < align.toPosB,
+        : !(s.kind === 'delete' && s.fromB === align.fromPosB)
+          && align.fromPosB !== null && align.toPosB !== null && s.fromB >= align.fromPosB && s.fromB < align.toPosB,
     )
     const changed = align.kind !== 'matched' || align.moved || blockAttrChanges.length > 0 || blockSpans.length > 0
       || (align.fromNode && align.toNode ? !align.fromNode.eq(align.toNode) : true)
@@ -533,7 +520,7 @@ export function buildSemanticHistoryDiff(
       sectionPath,
       alignIndex: idx,
       posA: align.fromPosA,
-      posB: align.fromPosB,
+      posB: align.fromPosB ?? blockSpans.find(s => s.kind === 'delete')?.fromB ?? null,
       toPosB: align.toPosB,
       beforeText,
       afterText,
@@ -559,7 +546,7 @@ export function buildSemanticHistoryDiff(
 
   const completeness: SemanticHistoryResult['attributionSummary']['completeness'] = !attrIndex.available
     ? 'unavailable'
-    : (attrIndex.truncated || attrIndex.missingRevisions || items.some((i) => i.attributionBasis === 'none'))
+    : (attrIndex.truncated || attrIndex.missingRevisions || [...items, ...formatItems].some((i) => i.attributionBasis === 'none'))
         ? 'partial'
         : 'complete'
 
@@ -582,7 +569,7 @@ export function buildSemanticHistoryDiff(
     unchangedRuns,
     attributionSummary: {
       completeness,
-      actors: [...attrIndex.allActors],
+      actors: [...new Set([...items, ...formatItems].flatMap(item => item.attributions.map(a => a.actor)))],
       truncated: attrIndex.truncated,
       reason,
     },

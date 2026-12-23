@@ -215,3 +215,5 @@ export { default as VaulterTrackedChangesPanel } from './components/VaulterTrack
 export { default as VaulterDocumentPages } from './components/VaulterDocumentPages.vue'
 export { PageMeasurementCache } from './layout/pageMeasurements'
 export type { BlockMeasurementEntry, BlockMeasurementKey } from './layout/pageMeasurements'
+
+export { createIsolatedSchema, parseHistorySnapshot } from './compare/historySnapshot'
