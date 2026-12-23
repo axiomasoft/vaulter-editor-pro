@@ -206,13 +206,35 @@ final readonly class ExchangeJobProcessor
         $report = $result->report;
         $report['timings'] = self::timings($job, 'import_ms', $started);
         $report['blocked'] = $result->blocked || ($report['blocked'] ?? false) === true;
+        $losses = [];
+        $hasBlockingLoss = false;
         foreach (is_array($report['diagnostics'] ?? null) ? $report['diagnostics'] : [] as $diagnostic) {
-            if (is_array($diagnostic) && (($diagnostic['severity'] ?? null) === 'error'
-                || ($diagnostic['action'] ?? null) === 'blocked' || ($diagnostic['approval_impact'] ?? null) === 'blocked')) {
-                $report['blocked'] = true;
-                break;
+            if (! is_array($diagnostic)) {
+                continue;
             }
+            $isBlocking = ($diagnostic['severity'] ?? null) === 'error'
+                || ($diagnostic['action'] ?? null) === 'blocked'
+                || ($diagnostic['approval_impact'] ?? null) === 'blocked';
+            if ($isBlocking) {
+                $report['blocked'] = true;
+                $hasBlockingLoss = true;
+            }
+            $losses[] = [
+                'code' => is_string($diagnostic['code'] ?? null) ? $diagnostic['code'] : 'DOCX_DIAGNOSTIC',
+                'severity' => $isBlocking ? 'blocking' : (is_string($diagnostic['severity'] ?? null) ? $diagnostic['severity'] : 'warning'),
+                'location' => is_string($diagnostic['location'] ?? null) ? $diagnostic['location'] : 'document',
+                'action' => is_string($diagnostic['action'] ?? null) ? $diagnostic['action'] : ($isBlocking ? 'blocked' : 'degraded'),
+            ];
         }
+        if ($report['blocked'] && ! $hasBlockingLoss) {
+            $losses[] = [
+                'code' => 'DOCX_BLOCKED',
+                'severity' => 'blocking',
+                'location' => 'document',
+                'action' => 'blocked',
+            ];
+        }
+        $report['losses'] = $losses;
         $normalizedDoc = $this->normalizeTipTapForStore($result->document, $report);
         $sections = $result->sections;
         $discussions = $result->discussions;

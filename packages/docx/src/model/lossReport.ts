@@ -33,8 +33,14 @@ function category(item: LossDiagnostic): NonNullable<LossDiagnostic['category']>
 
 export class LossReportBuilder {
   private readonly items: LossDiagnostic[] = []
+  private readonly seenKeys = new Set<string>()
 
   add(diagnostic: LossDiagnostic): void {
+    const dedupeKey = `${diagnostic.code}\u0000${diagnostic.location}\u0000${diagnostic.feature}`
+    if (this.seenKeys.has(dedupeKey)) {
+      return
+    }
+    this.seenKeys.add(dedupeKey)
     const blocked = diagnostic.severity === 'error' || diagnostic.action === 'blocked'
     this.items.push({
       ...diagnostic,

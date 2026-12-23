@@ -5,11 +5,13 @@ import { zipSync, unzipSync } from 'fflate'
 import { browserZipReader } from '../src/zip/browserZip'
 import {
   compareSemanticReports,
+  DocxProfileBlockedError,
   exportDocx,
   fromIntermediate,
   importDocx,
   isValidOoxmlHexId,
   parseXmlPart,
+  previewDocxExport,
   roundtripDocx,
   toIntermediate,
   findAllDescendants,
@@ -780,5 +782,82 @@ describe('DOCX corpus D1–D5 roundtrip and loss report', () => {
     expect(vmlImport.blocked).toBe(false)
     expect(vmlImport.semantic.images).toHaveLength(1)
     expect(vmlImport.semantic.images[0]).toMatchObject({ alt: 'Legacy VML', widthPx: 80, heightPx: 40 })
+  })
+
+  it('DO01: stops roundtrip on blocked altChunk for both Node and browser readers', async () => {
+    const source = await exportDocx({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A' }] }],
+    })
+    const parts = unzipSync(source.binary!)
+    const xml = decodeUtf8(parts['word/document.xml'])
+    parts['word/document.xml'] = encodeUtf8(xml.replace('<w:body>', '<w:body><w:altChunk/>'))
+    const docBytes = zipSync(parts)
+
+    for (const reader of [nodeZipReader, browserZipReader]) {
+      const rt = await roundtripDocx(docBytes, { profile: 'strict-ooxml', zipReader: reader })
+      expect(rt.firstImport?.blocked).toBe(true)
+      expect(rt.firstImport?.report.diagnostics.map((d) => d.code)).toContain('UNSUPPORTED_MANDATORY_ELEMENT')
+      expect(rt.exported.blocked).toBe(true)
+      expect(rt.exported.binary).toBeNull()
+      expect(rt.secondImport).toBeNull()
+      expect(rt.exported.report.profile).toBe(rt.firstImport?.report.profile)
+    }
+
+    await expect(
+      roundtripDocx(docBytes, { profile: 'strict-ooxml', zipReader: nodeZipReader, throwOnBlocked: true }),
+    ).rejects.toThrow(DocxProfileBlockedError)
+  })
+
+  it('DO01: unwraps customXml and nested sdt while excluding customXmlPr metadata', async () => {
+    const source = await exportDocx({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A' }] }],
+    })
+    const parts = unzipSync(source.binary!)
+    const xml = decodeUtf8(parts['word/document.xml'])
+    const extra =
+      '<w:customXml w:uri="urn:demo" w:element="item">' +
+      '<w:customXmlPr><w:attr w:name="secret" w:val="INTERNAL_META"/></w:customXmlPr>' +
+      '<w:p><w:r><w:t>B</w:t></w:r></w:p>' +
+      '<w:sdt><w:sdtContent><w:p><w:r><w:t>C</w:t></w:r></w:p></w:sdtContent></w:sdt>' +
+      '</w:customXml>'
+    parts['word/document.xml'] = encodeUtf8(xml.replace('<w:body>', '<w:body>' + extra))
+    const docBytes = zipSync(parts)
+
+    for (const reader of [nodeZipReader, browserZipReader]) {
+      const rt = await roundtripDocx(docBytes, { profile: 'strict-ooxml', zipReader: reader })
+      expect(rt.firstImport?.semantic.paragraphs).toEqual(['B', 'C', 'A'])
+      expect(rt.firstImport?.semantic.paragraphs.join(' ')).not.toContain('INTERNAL_META')
+      expect(rt.firstImport?.report.diagnostics.map((d) => d.code)).toContain('UNSUPPORTED_CUSTOM_XML_WRAPPER')
+    }
+  })
+
+  it('DO01: previewDocxExport and exportDocx share unsafe link validation without leaking path', async () => {
+    const source = await exportDocx({
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: 'A' }] }],
+    })
+    const model = structuredClone(source.model)
+    const block = model.sections[0].blocks[0]
+    if (block.type === 'paragraph' && block.inlines[0].type === 'text') {
+      block.inlines[0].marks = [{ type: 'link', href: 'file:///example/secret.txt' }]
+    }
+
+    const preview = previewDocxExport(model, { profile: 'strict-ooxml' })
+    const exported = await exportDocx(model, { profile: 'strict-ooxml' })
+
+    expect(preview.blocked).toBe(true)
+    expect(exported.blocked).toBe(true)
+    expect(exported.binary).toBeNull()
+
+    const previewCodes = new Set(preview.report.diagnostics.map((d) => d.code))
+    const exportCodes = new Set(exported.report.diagnostics.map((d) => d.code))
+    expect(previewCodes).toEqual(exportCodes)
+    expect(previewCodes.has('UNSAFE_HYPERLINK_TARGET')).toBe(true)
+
+    for (const d of exported.report.diagnostics) {
+      expect(d.message).not.toContain('file:///example/secret.txt')
+    }
   })
 })

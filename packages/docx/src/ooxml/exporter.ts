@@ -461,7 +461,7 @@ function buildParagraphChildren(
           'UNSAFE_HYPERLINK_TARGET',
           'link.href',
           inlineLoc,
-          `Blocked unsafe hyperlink URL "${linkMark.href}" during DOCX export.`,
+          'Blocked unsafe hyperlink URL during DOCX export.',
         )
         children.push(runNode)
       } else {

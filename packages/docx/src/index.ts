@@ -1,6 +1,7 @@
 export * from './model/types'
 export * from './model/profiles'
 export * from './model/lossReport'
+export * from './model/validateModel'
 export * from './ooxml/units'
 export * from './ooxml/ids'
 export * from './ooxml/styles'

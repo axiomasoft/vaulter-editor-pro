@@ -970,6 +970,25 @@ function* contentChildren(
 ): Generator<{ child: XmlElementNode; location: string }> {
   for (const [index, child] of node.children.entries()) {
     const location = `${path}[${index}]`
+    if (child.localName === 'customXml') {
+      diagnostics.warn(
+        'UNSUPPORTED_CUSTOM_XML_WRAPPER',
+        child.name,
+        location,
+        'degraded',
+        'Custom XML wrapper was unwrapped to preserve visible content; customXmlPr metadata was excluded.',
+      )
+      for (const nested of child.children) {
+        if (nested.localName !== 'customXmlPr') {
+          yield* contentChildren(
+            { ...child, children: [nested] },
+            location,
+            diagnostics,
+          )
+        }
+      }
+      continue
+    }
     if (child.localName !== 'sdt' && child.localName !== 'smartTag') {
       yield { child, location }
       continue
@@ -1904,7 +1923,7 @@ export async function importOoxmlToIntermediate(
   let currentBlocks: IntermediateBlock[] = []
   let pendingBodyBookmarks: IntermediateInline[] = []
   let trailingSectPr: XmlElementNode | null = null
-  for (const { child, location: loc } of contentChildren(bodyEl, 'body', diagnostics)) {
+  const visitBodyChild = (child: XmlElementNode, loc: string): void => {
     if (child.localName === 'bookmarkStart') {
       const bmName = getAttr(child, 'w:name', 'name')
       if (bmName && bmName !== '_GoBack') {
@@ -1937,7 +1956,26 @@ export async function importOoxmlToIntermediate(
         loc,
         `Mandatory body element "${child.name}" is unsupported/blocked in this profile.`,
       )
+    } else if (
+      child.localName !== 'bookmarkEnd'
+      && child.localName !== 'commentRangeStart'
+      && child.localName !== 'commentRangeEnd'
+      && child.localName !== 'proofErr'
+      && child.localName !== 'permStart'
+      && child.localName !== 'permEnd'
+    ) {
+      diagnostics.warn(
+        'UNSUPPORTED_BODY_ELEMENT',
+        child.name,
+        loc,
+        'dropped',
+        `Unsupported body element "${child.name}" was ignored during import.`,
+      )
     }
+  }
+
+  for (const { child, location: loc } of contentChildren(bodyEl, 'body', diagnostics)) {
+    visitBodyChild(child, loc)
   }
 
   if (trailingSectPr || currentBlocks.length > 0 || sections.length === 0) {

@@ -9,6 +9,7 @@ import type {
 } from './model/types'
 import { DOC_MODEL_CHECK } from './pipelineValidation'
 import { DocxProfileBlockedError, LossReportBuilder } from './model/lossReport'
+import { validateModel } from './model/validateModel'
 import type { ProfileFeatureOptions } from './model/profiles'
 import { exportIntermediateToDocx } from './ooxml/exporter'
 import { importOoxmlToIntermediate } from './ooxml/importer'
@@ -129,6 +130,7 @@ export function previewDocxExport(
   const profile = options.profile ?? 'discussions'
   const diagnostics = new LossReportBuilder()
   const model = buildIntermediateForExport(input, options, diagnostics)
+  validateModel(model, profile, diagnostics)
   const report = diagnostics.build(profile, model.sourceMarker)
   const semantic = extractSemanticSummary(model, report)
 
@@ -150,6 +152,7 @@ export async function exportDocx(
   const profile = options.profile ?? 'discussions'
   const diagnostics = new LossReportBuilder()
   const model = buildIntermediateForExport(input, options, diagnostics)
+  validateModel(model, profile, diagnostics)
 
   const preCheckReport = diagnostics.build(profile, model.sourceMarker)
   let binary: Uint8Array | null = null
@@ -216,13 +219,28 @@ export async function roundtripDocx(
 }> {
   const isBytes = bytesOrInput instanceof Uint8Array || bytesOrInput instanceof ArrayBuffer
   const firstImport = isBytes ? await importDocx(bytesOrInput, options) : undefined
+
+  if (firstImport?.blocked) {
+    return {
+      firstImport,
+      exported: {
+        blocked: true,
+        binary: null,
+        model: firstImport.model,
+        report: firstImport.report,
+        semantic: firstImport.semantic,
+      },
+      secondImport: null,
+    }
+  }
+
   const sourceModelOrInput: DocxExportInput = firstImport
     ? firstImport.model
     : (bytesOrInput as DocxExportInput)
   const exported = await exportDocx(sourceModelOrInput, options)
 
   const secondImport =
-    exported.binary !== null ? await importDocx(exported.binary, options) : null
+    !exported.blocked && exported.binary !== null ? await importDocx(exported.binary, options) : null
 
   return {
     ...(firstImport ? { firstImport } : {}),

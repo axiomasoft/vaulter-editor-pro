@@ -1,0 +1,21 @@
+{
+  "schema": "vaulter.host.module/v1",
+  "module": "@vaulter/editor-pro-docx",
+  "contractVersion": "v1",
+  "capabilities": [
+    "docx.import",
+    "docx.export",
+    "docx.preview",
+    "docx.roundtrip",
+    "docx.loss-report"
+  ],
+  "ports": {
+    "required": ["zipReader"],
+    "optional": ["externalProvider"]
+  },
+  "exports": {
+    "pipeline": ["importDocx", "exportDocx", "previewDocxExport", "roundtripDocx"],
+    "validation": ["validateModel", "LossReportBuilder", "DocxProfileBlockedError"]
+  },
+  "lossReportSchema": "vaulter.docx.loss-report/v1"
+}
