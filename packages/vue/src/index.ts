@@ -79,6 +79,21 @@ export type {
   MarkChangeDetail,
   StructuralDiffResult,
 } from './compare/structuralDiff'
+export {
+  compareStories,
+  isInsideSurrogatePair,
+  isValidUtf16Range,
+  STORY_KINDS,
+  storyKey,
+} from './compare/storyDiff'
+export type {
+  StoryDiffEntry,
+  StoryDiffOptions,
+  StoryDiffStatus,
+  StoryDiffSummary,
+  StoryInput,
+  StoryKind,
+} from './compare/storyDiff'
 
 export { DiffOverlay } from './extensions/DiffOverlay'
 export type { DiffOverlayOptions } from './extensions/DiffOverlay'
