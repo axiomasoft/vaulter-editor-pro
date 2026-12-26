@@ -307,7 +307,7 @@ final class ReviewSchema implements ModuleSchema
             );
             $table->rawColumn(
                 'selector_kind',
-                "VARCHAR(24) CHECK(selector_kind IN ('snapshot_utf16', 'yjs_relative'))",
+                'VARCHAR(64) CHECK(length(CAST(selector_kind AS BLOB)) BETWEEN 1 AND 64)',
             );
             $table->jsonb('selector_payload');
             $table->text('quote_text');
@@ -327,7 +327,7 @@ final class ReviewSchema implements ModuleSchema
             if ($driver === 'pgsql') {
                 $blockIdColumn->collation('C');
             }
-            $table->string('selector_kind', 24);
+            $table->string('selector_kind', 64);
             $table->jsonb('selector_payload');
             $table->text('quote_text');
             $table->string('anchor_state', 16)->default('attached');
@@ -426,14 +426,15 @@ final class ReviewSchema implements ModuleSchema
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (generation BETWEEN 0 AND ".self::MAX_JS_INT.')');
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (source_position BETWEEN 0 AND ".self::MAX_JS_INT.')');
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (schema_version > 0)");
-            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (selector_kind IN ('snapshot_utf16', 'yjs_relative'))");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (anchor_state IN ('attached', 'detached', 'historical'))");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (version > 0)");
             if ($driver === 'pgsql') {
                 $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(block_id) BETWEEN 1 AND 255)");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(selector_kind) BETWEEN 1 AND 64)");
                 $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (jsonb_typeof(selector_payload) = 'object')");
             } else {
                 $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (block_id <> '')");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (selector_kind <> '')");
                 $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (json_type(selector_payload) = 'OBJECT')");
             }
 
@@ -646,6 +647,65 @@ final class ReviewSchema implements ModuleSchema
             ->references('id')
             ->on($this->helpers->table('node_comments'))
             ->cascadeOnDelete();
+    }
+
+    /** Widen `selector_kind` on existing `v_document_comment_anchors` tables for pluggable Office selector codecs. */
+    public function widenCommentAnchorSelectorKind(): void
+    {
+        $driver = $this->driver();
+        $conn = $this->helpers->dbConnection();
+        $table = $this->helpers->table('document_comment_anchors');
+        if (! $this->helpers->schemaConnection()->hasTable($table)) {
+            return;
+        }
+
+        if ($driver === 'pgsql') {
+            $grammar = $conn->getQueryGrammar();
+            $wrappedTable = $grammar->wrapTable($table);
+            $constraints = $conn->select(
+                "SELECT c.conname FROM pg_constraint c
+                 JOIN pg_class t ON c.conrelid = t.oid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                 WHERE t.relname = ? AND c.contype = 'c'
+                   AND pg_get_constraintdef(c.oid) LIKE '%selector_kind%'
+                   AND pg_get_constraintdef(c.oid) LIKE '%snapshot_utf16%'",
+                [$table],
+            );
+            foreach ($constraints as $row) {
+                if ($row instanceof \stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
+                    $conn->statement("ALTER TABLE {$wrappedTable} DROP CONSTRAINT IF EXISTS {$grammar->wrap($row->conname)}");
+                }
+            }
+            if ($constraints !== []) {
+                $conn->statement("ALTER TABLE {$wrappedTable} ALTER COLUMN selector_kind TYPE VARCHAR(64)");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(selector_kind) BETWEEN 1 AND 64)");
+            }
+        } elseif ($driver === 'mysql') {
+            $grammar = $conn->getQueryGrammar();
+            $wrappedTable = $grammar->wrapTable($table);
+            $constraints = $conn->select(
+                "SELECT tc.CONSTRAINT_NAME AS conname
+                 FROM information_schema.TABLE_CONSTRAINTS tc
+                 JOIN information_schema.CHECK_CONSTRAINTS cc
+                   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+                  AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+                 WHERE tc.TABLE_SCHEMA = DATABASE()
+                   AND tc.TABLE_NAME = ?
+                   AND tc.CONSTRAINT_TYPE = 'CHECK'
+                   AND cc.CHECK_CLAUSE LIKE '%selector_kind%'
+                   AND cc.CHECK_CLAUSE LIKE '%snapshot_utf16%'",
+                [$table],
+            );
+            foreach ($constraints as $row) {
+                if ($row instanceof \stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
+                    $conn->statement("ALTER TABLE {$wrappedTable} DROP CHECK {$grammar->wrap($row->conname)}");
+                }
+            }
+            if ($constraints !== []) {
+                $conn->statement("ALTER TABLE {$wrappedTable} MODIFY COLUMN selector_kind VARCHAR(64) NOT NULL");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (selector_kind <> '')");
+            }
+        }
     }
 
     private function driver(): string

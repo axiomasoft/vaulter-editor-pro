@@ -22,7 +22,7 @@ final readonly class CommentAnchorData
         public int $sourcePosition,
         public int $schemaVersion,
         public string $blockId,
-        public SelectorKind $selectorKind,
+        public SelectorKind|string $selectorKind,
         public array $selectorPayload,
         public string $quoteText,
         public AnchorState $anchorState,
@@ -31,4 +31,9 @@ final readonly class CommentAnchorData
         public DateTimeImmutable $createdAt,
         public DateTimeImmutable $updatedAt,
     ) {}
+
+    public function selectorKindName(): string
+    {
+        return $this->selectorKind instanceof SelectorKind ? $this->selectorKind->value : $this->selectorKind;
+    }
 }

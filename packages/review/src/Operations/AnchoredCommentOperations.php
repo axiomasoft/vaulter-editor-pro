@@ -403,7 +403,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                     'source_position' => $anchorInput->sourcePosition,
                     'schema_version' => $anchorInput->schemaVersion,
                     'block_id' => $anchorInput->blockId,
-                    'selector_kind' => $anchorInput->selectorKind->value,
+                    'selector_kind' => $anchorInput->selectorKindName(),
                     'selector_payload' => $normalizedPayload,
                     'quote_text' => $anchorInput->quoteText,
                     'pin_revision_id' => $anchorInput->pinRevisionId,
@@ -426,7 +426,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                 }
 
                 $legacyAnchorSummary = [
-                    'kind' => $anchorInput->selectorKind->value,
+                    'kind' => $anchorInput->selectorKindName(),
                     'block_id' => $anchorInput->blockId,
                     'generation' => $anchorInput->generation,
                 ];
@@ -478,7 +478,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                         'comment_id' => $comment->id,
                         'block_id' => $anchorInput->blockId,
                         'generation' => $anchorInput->generation,
-                        'selector_kind' => $anchorInput->selectorKind->value,
+                        'selector_kind' => $anchorInput->selectorKindName(),
                     ]);
                 }
 
@@ -647,7 +647,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                 'source_position' => $input->sourcePosition,
                 'schema_version' => $input->schemaVersion,
                 'block_id' => $input->blockId,
-                'selector_kind' => $input->selectorKind->value,
+                'selector_kind' => $input->selectorKindName(),
                 'selector_payload' => $normalizedPayload,
                 'quote_text' => $input->quoteText,
                 'pin_revision_id' => $input->pinRevisionId,
@@ -715,7 +715,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
 
                 // Manual snapshot selection is exact. Automatic recovery here could
                 // silently attach a stale choice to another occurrence of the quote.
-                if ($input->selectorKind === SelectorKind::SnapshotUtf16) {
+                if ($input->selectorKindName() === SelectorKind::SnapshotUtf16->value) {
                     $current = $this->documents->in($drive)->content($nodeSnapshot->id);
                     $text = (new SnapshotAnchorResolver)->findBlockTextById($current->content->toArray(), $input->blockId);
                     $from = $normalizedPayload['from_utf16'];
@@ -774,7 +774,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                         'comment_id' => $commentId,
                         'block_id' => $anchor->blockId,
                         'generation' => $anchor->generation,
-                        'selector_kind' => $anchor->selectorKind->value,
+                        'selector_kind' => $anchor->selectorKindName(),
                         'anchor_version' => $anchor->version,
                     ]);
                 }

@@ -17,9 +17,14 @@ final readonly class CommentAnchorInput
         public int $sourcePosition,
         public int $schemaVersion,
         public string $blockId,
-        public SelectorKind $selectorKind,
+        public SelectorKind|string $selectorKind,
         public array $selectorPayload,
         public string $quoteText,
         public ?string $pinRevisionId = null,
     ) {}
+
+    public function selectorKindName(): string
+    {
+        return $this->selectorKind instanceof SelectorKind ? $this->selectorKind->value : $this->selectorKind;
+    }
 }

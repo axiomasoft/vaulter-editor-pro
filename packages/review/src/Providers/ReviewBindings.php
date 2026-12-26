@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\EditorPro\Review\Providers;
 
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Foundation\Application;
@@ -11,9 +12,16 @@ use Packman\Attributes\Internal;
 use Packman\Config\Exceptions\InvalidConfiguration;
 use Packman\Config\Laravel\ConfigSectionRegistration;
 use Vaulter\Documents\Merge\ReviewMergeGuard as ReviewMergeGuardContract;
+use Vaulter\EditorPro\Review\Anchors\AnchorSelectorRegistry;
 use Vaulter\EditorPro\Review\Anchors\SelectorValidator;
 use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorResolver;
+use Vaulter\EditorPro\Review\Anchors\SnapshotUtf16SelectorCodec;
+use Vaulter\EditorPro\Review\Anchors\YjsRelativeSelectorCodec;
+use Vaulter\EditorPro\Review\Approvals\ApprovalSourceVerifierRegistry;
+use Vaulter\EditorPro\Review\Approvals\WorkbookApprovalSourceVerifier;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
+use Vaulter\EditorPro\Review\Contracts\AnchorSelectorCodec;
+use Vaulter\EditorPro\Review\Contracts\ApprovalSourceVerifier;
 use Vaulter\EditorPro\Review\Contracts\ApprovedReleaseLookup;
 use Vaulter\EditorPro\Review\Contracts\ProposalMirrorPort;
 use Vaulter\EditorPro\Review\Contracts\RevisionApprovalPort;
@@ -37,6 +45,7 @@ use Vaulter\EditorPro\Review\Suggestions\SnapshotStructuralEdit;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionJournalBridge;
 use Vaulter\EditorPro\Review\Suggestions\SuggestionOverlapDetector;
 use Vaulter\EditorPro\Review\Support\ReviewEventEmitter;
+use Vaulter\Kernel;
 use Vaulter\Modules\ModuleBindings;
 
 /** Container bindings and configuration validator for `vaulter.review`. */
@@ -90,6 +99,52 @@ final class ReviewBindings implements ModuleBindings
         $app->tag('vaulter.config_validator.review', 'vaulter.config_validators');
         ConfigSectionRegistration::registerValidator($app, 'vaulter.editor-pro-review', $validate);
 
+        $app->scoped(SnapshotUtf16SelectorCodec::class);
+        $app->scoped(YjsRelativeSelectorCodec::class);
+        $app->scoped(AnchorSelectorRegistry::class, static function (Container $container): AnchorSelectorRegistry {
+            $registry = new AnchorSelectorRegistry([
+                $container->make(SnapshotUtf16SelectorCodec::class),
+                $container->make(YjsRelativeSelectorCodec::class),
+            ]);
+            if ($container->bound(Kernel::class)) {
+                foreach ($container->make(Kernel::class)->extensions()->resolve(AnchorSelectorCodec::class) as $codec) {
+                    $registry->register($codec);
+                }
+            }
+            if ($container instanceof IlluminateContainer) {
+                foreach ([AnchorSelectorRegistry::TAG, AnchorSelectorCodec::class] as $tag) {
+                    foreach ($container->tagged($tag) as $codec) {
+                        if ($codec instanceof AnchorSelectorCodec) {
+                            $registry->register($codec);
+                        }
+                    }
+                }
+            }
+
+            return $registry;
+        });
+        $app->scoped(WorkbookApprovalSourceVerifier::class);
+        $app->scoped(ApprovalSourceVerifierRegistry::class, static function (Container $container): ApprovalSourceVerifierRegistry {
+            $registry = new ApprovalSourceVerifierRegistry([
+                $container->make(WorkbookApprovalSourceVerifier::class),
+            ]);
+            if ($container->bound(Kernel::class)) {
+                foreach ($container->make(Kernel::class)->extensions()->resolve(ApprovalSourceVerifier::class) as $verifier) {
+                    $registry->register($verifier);
+                }
+            }
+            if ($container instanceof IlluminateContainer) {
+                foreach ([ApprovalSourceVerifierRegistry::TAG, ApprovalSourceVerifier::class] as $tag) {
+                    foreach ($container->tagged($tag) as $verifier) {
+                        if ($verifier instanceof ApprovalSourceVerifier) {
+                            $registry->register($verifier);
+                        }
+                    }
+                }
+            }
+
+            return $registry;
+        });
         $app->scoped(SelectorValidator::class);
         $app->scoped(SnapshotAnchorResolver::class);
         $app->scoped(ReviewLookup::class);
