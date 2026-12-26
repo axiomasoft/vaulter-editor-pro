@@ -195,8 +195,23 @@ final readonly class DocumentReleaseRepository
         }
 
         $rows = $query->orderByDesc('created_at')->get();
+        if ($rows->isEmpty()) {
+            return [];
+        }
 
-        return array_values($rows->map(fn (stdClass $row): DocumentReleaseData => $this->hydrate($row))->all());
+        $releaseIds = [];
+        foreach ($rows as $row) {
+            $releaseIds[] = Identity::stringify($row->id ?? '');
+        }
+
+        $sourcesByRelease = $this->loadSourcesByReleaseIds($releaseIds);
+
+        return array_values($rows->map(
+            fn (stdClass $row): DocumentReleaseData => $this->hydrate(
+                $row,
+                $sourcesByRelease[Identity::stringify($row->id ?? '')] ?? [],
+            ),
+        )->all());
     }
 
     public function revoke(
@@ -316,27 +331,68 @@ final readonly class DocumentReleaseRepository
             ->map(static fn (stdClass $row): string => Identity::stringify($row->reference_key ?? '')));
     }
 
-    private function hydrate(stdClass $row): DocumentReleaseData
+    /**
+     * @param  list<string>  $releaseIds
+     * @return array<string, list<DocumentReleaseSourceData>>
+     */
+    private function loadSourcesByReleaseIds(array $releaseIds): array
+    {
+        $validIds = array_values(array_unique(array_filter(
+            $releaseIds,
+            fn (string $id): bool => $this->lookup->isUuid($id),
+        )));
+        if ($validIds === []) {
+            return [];
+        }
+
+        $grouped = [];
+        $conn = $this->lookup->connection();
+        $sourcesTable = $this->lookup->table('document_release_sources');
+
+        foreach (array_chunk($validIds, 500) as $chunk) {
+            $rows = $conn->table($sourcesTable)
+                ->whereIn('release_id', $chunk)
+                ->orderBy('source_kind')
+                ->get();
+
+            foreach ($rows as $src) {
+                $releaseId = Identity::stringify($src->release_id ?? '');
+                $grouped[$releaseId][] = $this->hydrateSource($src, $releaseId);
+            }
+        }
+
+        return $grouped;
+    }
+
+    private function hydrateSource(stdClass $src, string $releaseId): DocumentReleaseSourceData
+    {
+        return new DocumentReleaseSourceData(
+            id: Identity::stringify($src->id ?? ''),
+            releaseId: $releaseId,
+            sourceKind: self::str($src->source_kind ?? null),
+            sourceNodeId: self::str($src->source_node_id ?? null),
+            sourceRevisionId: is_string($src->source_revision_id ?? null) ? $src->source_revision_id : null,
+            sourceSelector: $this->decodeJsonObject($src->source_selector_json ?? null),
+            displayText: self::str($src->display_text ?? null),
+            resolvedPayload: $this->decodeJsonObject($src->resolved_payload_json ?? null),
+            valueSha256: self::str($src->value_sha256 ?? null),
+            createdAt: $this->toImmutable($src->created_at ?? null) ?? CarbonImmutable::now()->toDateTimeImmutable(),
+        );
+    }
+
+    /**
+     * @param  list<DocumentReleaseSourceData>|null  $preloadedSources
+     */
+    private function hydrate(stdClass $row, ?array $preloadedSources = null): DocumentReleaseData
     {
         $releaseId = Identity::stringify($row->id ?? '');
-        $sources = $this->lookup->connection()
+        $sources = $preloadedSources ?? array_values($this->lookup->connection()
             ->table($this->lookup->table('document_release_sources'))
             ->where('release_id', $releaseId)
             ->orderBy('source_kind')
             ->get()
-            ->map(fn (stdClass $src): DocumentReleaseSourceData => new DocumentReleaseSourceData(
-                id: Identity::stringify($src->id ?? ''),
-                releaseId: $releaseId,
-                sourceKind: self::str($src->source_kind ?? null),
-                sourceNodeId: self::str($src->source_node_id ?? null),
-                sourceRevisionId: is_string($src->source_revision_id ?? null) ? $src->source_revision_id : null,
-                sourceSelector: $this->decodeJsonObject($src->source_selector_json ?? null),
-                displayText: self::str($src->display_text ?? null),
-                resolvedPayload: $this->decodeJsonObject($src->resolved_payload_json ?? null),
-                valueSha256: self::str($src->value_sha256 ?? null),
-                createdAt: $this->toImmutable($src->created_at ?? null) ?? CarbonImmutable::now()->toDateTimeImmutable(),
-            ))
-            ->all();
+            ->map(fn (stdClass $src): DocumentReleaseSourceData => $this->hydrateSource($src, $releaseId))
+            ->all());
 
         $now = CarbonImmutable::now()->toDateTimeImmutable();
 
@@ -361,7 +417,7 @@ final readonly class DocumentReleaseRepository
             revokedAt: $this->toImmutable($row->revoked_at ?? null),
             revokedBySubject: is_string($row->revoked_by_subject ?? null) ? $row->revoked_by_subject : null,
             revokeReason: is_string($row->revoke_reason ?? null) ? $row->revoke_reason : null,
-            sources: array_values($sources),
+            sources: $sources,
             recipientSubject: is_string($row->recipient_subject ?? null) ? $row->recipient_subject : null,
             converterVersion: is_string($row->converter_version ?? null) ? $row->converter_version : null,
             templateVersion: is_string($row->template_version ?? null) ? $row->template_version : null,

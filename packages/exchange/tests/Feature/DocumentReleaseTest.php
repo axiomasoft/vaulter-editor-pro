@@ -7,6 +7,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Vaulter\Configuration\DatabaseOptions;
+use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
@@ -16,11 +17,13 @@ use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Contracts\DocumentPdfExporter;
+use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
 use Vaulter\EditorPro\Contracts\PdfExportRequest;
 use Vaulter\EditorPro\Contracts\PdfExportResult;
 use Vaulter\EditorPro\Contracts\ResolvedEmbeddedSource;
 use Vaulter\EditorPro\Contracts\VerifiedDocumentPdfExporter;
+use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
 use Vaulter\EditorPro\Exchange\Data\RegisterExchangeJobInput;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
@@ -499,4 +502,114 @@ it('supports ExchangeFormat::Pdf via a verified DocumentPdfExporter SPI and fail
     } finally {
         Carbon::setTestNow();
     }
+});
+
+it('batch-loads release sources and evaluates source ACLs without N+1 queries across a listing page', function (): void {
+    $owner = AccessTestHelpers::user(1);
+    $reader = AccessTestHelpers::user(2);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+
+    $ownerDrive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $readerDrive = app(Vaulter::class)->drive($storage)->actingAs($reader);
+    $docs = app(DocumentsManager::class)->in($ownerDrive);
+
+    $reportNode = $docs->create('batch-report', 'vaulter/rich-text', releaseDocWithWorkbookRef());
+    $rev = $docs->snapshot($reportNode, 'Snapshot 1');
+    $sheetA = $ownerDrive->folders()->create('sheet-a');
+    $sheetB = $ownerDrive->folders()->create('sheet-b');
+
+    AccessTestHelpers::grant($reportNode, RoleRegistry::READER, scope: GrantScope::Item, subjectId: 2);
+    AccessTestHelpers::grant($sheetA, RoleRegistry::READER, scope: GrantScope::Item, subjectId: 2);
+    $grantB = AccessTestHelpers::grant($sheetB, RoleRegistry::READER, scope: GrantScope::Item, subjectId: 2);
+
+    $currentSourceNode = $sheetA->id;
+    app()->instance(EmbeddedSourceResolver::class, new class($currentSourceNode) implements EmbeddedSourceResolver
+    {
+        public function __construct(public string $sourceNodeId) {}
+
+        public function resolveForDocument(DriveContext $context, array $document, int|string $nodeId): array
+        {
+            return [
+                new ResolvedEmbeddedSource(
+                    sourceKey: 'https://office.vaulter.test/sheets/src_wb?cell=Summary!B4',
+                    sourceKind: 'sheets.workbook_ref',
+                    sourceNodeId: $this->sourceNodeId,
+                    sourceRevisionId: 'rev-1',
+                    sourceSelector: ['sheet' => 'Summary', 'cell' => 'B4'],
+                    displayText: '$100',
+                    resolvedPayload: ['formatted' => '$100'],
+                    valueSha256: hash('sha256', '$100'),
+                ),
+            ];
+        }
+    });
+
+    $ownerReleases = app(ExchangeManager::class)->releases($ownerDrive);
+    $readerReleases = app(ExchangeManager::class)->releases($readerDrive);
+
+    $ownerReleases->create($reportNode, $rev, new CreateReleaseInput(title: 'Release 1'));
+
+    $conn = app(VaulterDatabase::class)->connection();
+    $conn->flushQueryLog();
+    $conn->enableQueryLog();
+    try {
+        expect($readerReleases->list($reportNode))->toHaveCount(1);
+        $queriesForOne = count($conn->getQueryLog());
+
+        // Create 5 more releases across two distinct source nodes (6 total).
+        for ($i = 2; $i <= 4; $i++) {
+            $ownerReleases->create($reportNode, $rev, new CreateReleaseInput(title: 'Release '.$i));
+        }
+        $resolver = app(EmbeddedSourceResolver::class);
+        $resolver->sourceNodeId = $sheetB->id;
+        for ($i = 5; $i <= 6; $i++) {
+            $ownerReleases->create($reportNode, $rev, new CreateReleaseInput(title: 'Release '.$i));
+        }
+
+        $conn->flushQueryLog();
+        expect($readerReleases->list($reportNode))->toHaveCount(6);
+        $queriesForSix = count($conn->getQueryLog());
+
+        // Constant query count (no N+1 per release or per source).
+        expect($queriesForSix)->toBe($queriesForOne);
+    } finally {
+        $conn->disableQueryLog();
+    }
+
+    // Revoking sheetB hides only the 2 releases referencing sheetB while keeping the 4 sheetA releases visible.
+    $ownerDrive->access()->revoke($sheetB->id, $grantB->id);
+    expect($readerReleases->list($reportNode))->toHaveCount(4);
+
+    // Trashing sheetA hides the remaining 4 releases even for the owner.
+    $ownerDrive->nodes()->trash($sheetA->id);
+    expect($ownerReleases->list($reportNode))->toHaveCount(2);
+    $ownerDrive->trash()->restore($sheetA->id);
+
+    // Non-batch custom EmbeddedSourceAccessPolicy is still deduplicated across repeated sources on the page.
+    $calls = 0;
+    app()->forgetScopedInstances();
+    app()->instance(EmbeddedSourceAccessPolicy::class, new class($calls) implements EmbeddedSourceAccessPolicy
+    {
+        public function __construct(public int &$calls) {}
+
+        public function allowsSource(DriveContext $context, string $sourceKind, string $sourceNodeId, ?string $sourceRevisionId, array $sourceSelector): bool
+        {
+            $this->calls++;
+
+            return true;
+        }
+    });
+    expect(app(ExchangeManager::class)->releases($ownerDrive)->list($reportNode))->toHaveCount(6)
+        ->and($calls)->toBe(2);
+});
+
+it('exposes persistent_worker in the shipped exchange configuration file', function (): void {
+    /** @var array<string, mixed> $config */
+    $config = require dirname(__DIR__, 2).'/config/vaulter-editor-pro-exchange.php';
+
+    expect($config)->toHaveKey('persistent_worker')
+        ->and($config['persistent_worker'])->toBeFalse()
+        ->and(ExchangeOptions::fromArray($config)->persistentWorker)->toBeFalse()
+        ->and(ExchangeOptions::fromArray([...$config, 'persistent_worker' => true])->persistentWorker)->toBeTrue();
 });

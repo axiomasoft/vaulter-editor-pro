@@ -21,6 +21,7 @@ use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Contracts\BatchEmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
@@ -101,8 +102,12 @@ final readonly class ReleaseOperations implements DriveExtension
         $docMeta = $this->lookup->documentForNode($nodeSnap->id);
 
         $releases = $this->releases->listForDocument($docMeta['id'], $includeRevoked, $includeExpired);
+        $matching = array_values(array_filter(
+            $releases,
+            fn (DocumentReleaseData $release): bool => $this->matchesRecipient($release),
+        ));
 
-        return array_values(array_filter($releases, fn (DocumentReleaseData $release): bool => $this->matchesRecipient($release) && $this->canReadSources($release)));
+        return $this->filterReadableReleases($matching);
     }
 
     public function find(NodeSnapshot|string|int $document, string $releaseId): DocumentReleaseData
@@ -539,17 +544,87 @@ final readonly class ReleaseOperations implements DriveExtension
             && $release->expiresAt !== null && $release->expiresAt > Carbon::now()->toImmutable();
     }
 
-    private function canReadSources(DocumentReleaseData $release): bool
+    /**
+     * Batch-evaluate source readability across a listing page, avoiding per-release N+1 ACL lookups.
+     *
+     * @param  list<DocumentReleaseData>  $releases
+     * @return list<DocumentReleaseData>
+     */
+    private function filterReadableReleases(array $releases): array
     {
-        foreach ($release->sources as $source) {
-            if (! $this->sourceAccess->allowsSource(
-                $this->context, $source->sourceKind, $source->sourceNodeId, $source->sourceRevisionId, $source->sourceSelector,
-            )) {
-                return false;
+        if ($releases === []) {
+            return [];
+        }
+
+        /** @var array<string, array{sourceKind: string, sourceNodeId: string, sourceRevisionId: ?string, sourceSelector: array<string, mixed>}> $uniqueSources */
+        $uniqueSources = [];
+        /** @var array<string, list<string>> $releaseSourceKeys */
+        $releaseSourceKeys = [];
+        foreach ($releases as $release) {
+            $keys = [];
+            foreach ($release->sources as $source) {
+                $key = CanonicalJson::sha256Hex([
+                    $source->sourceKind,
+                    $source->sourceNodeId,
+                    $source->sourceRevisionId,
+                    $source->sourceSelector,
+                ]);
+                $keys[] = $key;
+                if (! isset($uniqueSources[$key])) {
+                    $uniqueSources[$key] = [
+                        'sourceKind' => $source->sourceKind,
+                        'sourceNodeId' => $source->sourceNodeId,
+                        'sourceRevisionId' => $source->sourceRevisionId,
+                        'sourceSelector' => $source->sourceSelector,
+                    ];
+                }
+            }
+            $releaseSourceKeys[$release->id] = $keys;
+        }
+
+        if ($uniqueSources === []) {
+            return $releases;
+        }
+
+        if ($this->sourceAccess instanceof BatchEmbeddedSourceAccessPolicy) {
+            $allowedByKey = $this->sourceAccess->allowsSources($this->context, $uniqueSources);
+        } else {
+            $allowedByKey = [];
+            foreach ($uniqueSources as $key => $source) {
+                $allowedByKey[$key] = $this->sourceAccess->allowsSource(
+                    $this->context,
+                    $source['sourceKind'],
+                    $source['sourceNodeId'],
+                    $source['sourceRevisionId'],
+                    $source['sourceSelector'],
+                );
             }
         }
 
-        return true;
+        $visible = [];
+        foreach ($releases as $release) {
+            $readable = true;
+            foreach ($releaseSourceKeys[$release->id] as $key) {
+                if (($allowedByKey[$key] ?? false) !== true) {
+                    $readable = false;
+                    break;
+                }
+            }
+            if ($readable) {
+                $visible[] = $release;
+            }
+        }
+
+        return $visible;
+    }
+
+    private function canReadSources(DocumentReleaseData $release): bool
+    {
+        if ($release->sources === []) {
+            return true;
+        }
+
+        return $this->filterReadableReleases([$release]) !== [];
     }
 
     private function assertSources(DocumentReleaseData $release, string $operation): void
