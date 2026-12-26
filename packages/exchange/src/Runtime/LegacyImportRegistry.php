@@ -140,7 +140,7 @@ final class LegacyImportRegistry
                     'format' => 'doc',
                     'ambiguous' => true,
                     'extension' => $ext,
-                    'extension_matches' => $ext === null || $ext === 'doc' || $ext === 'hwp',
+                    'extension_matches' => in_array($ext, [null, 'doc', 'hwp'], true),
                     'encrypted' => $encrypted,
                     'reason' => 'OLE2 container contains both DOC and HWP markers.',
                 ];

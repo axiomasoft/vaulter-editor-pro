@@ -10,6 +10,7 @@ use DateTimeInterface;
 use DateTimeZone;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Carbon;
+use InvalidArgumentException;
 use JsonException;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
@@ -889,7 +890,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
         $commentId = self::commentIdOf($comment);
         $trimmed = trim($body);
         if ($trimmed === '') {
-            throw new \InvalidArgumentException('Comment body must not be empty.');
+            throw new InvalidArgumentException('Comment body must not be empty.');
         }
 
         $authorizer = new ReviewCommentReplayAuthorizer(

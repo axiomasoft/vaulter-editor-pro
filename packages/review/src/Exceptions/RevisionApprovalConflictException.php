@@ -20,15 +20,12 @@ final class RevisionApprovalConflictException extends VaulterException implement
 
     private const ReviewErrorCode ERROR_CODE = ReviewErrorCode::ApprovalConflict;
 
-    public readonly string $reason;
-
     public function __construct(
         string $message = 'Revision approval conflict.',
-        string $reason = 'approval_conflict',
+        public readonly string $reason = 'approval_conflict',
         int $code = 0,
         ?Throwable $previous = null,
     ) {
-        $this->reason = $reason;
         parent::__construct($message, $code, $previous);
     }
 

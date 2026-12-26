@@ -46,7 +46,7 @@ final readonly class AnchoredCommentController
         $cursor = PageResponse::cursor($request);
 
         $drive = ReviewDriveHandle::fromContext($this->vaulter, $this->contexts->resolve($request, $node));
-        $page = $this->review->comments($drive)->list($node, $status, new ListOptions(cursor: $cursor, perPage: $perPage));
+        $page = $this->review->comments($drive)->list($node, $status, new ListOptions(perPage: $perPage, cursor: $cursor));
 
         return PageResponse::make(
             $page,

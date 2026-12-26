@@ -205,7 +205,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                 if ($this->container !== null && $this->container->bound(ApprovedLayoutStore::class)) {
                     $layoutStore = $this->container->make(ApprovedLayoutStore::class);
                     $sourceDigests = array_map(
-                        static fn ($s): array => [
+                        static fn (ApprovalSourceInput $s): array => [
                             'kind' => $s->sourceKind,
                             'node' => $s->sourceNodeId,
                             'revision' => $s->sourceRevisionId,

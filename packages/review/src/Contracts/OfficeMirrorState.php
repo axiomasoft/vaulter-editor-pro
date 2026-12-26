@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Vaulter\EditorPro\Review\Contracts;
 
+use DateTimeImmutable;
+
 final readonly class OfficeMirrorState
 {
     public function __construct(
@@ -16,8 +18,8 @@ final readonly class OfficeMirrorState
         public MirrorPhase $phase,
         public string $initiatorSubject,
         public ?string $decidedBySubject,
-        public ?\DateTimeImmutable $decidedAt,
-        public \DateTimeImmutable $occurredAt,
+        public ?DateTimeImmutable $decidedAt,
+        public DateTimeImmutable $occurredAt,
         public int $generation,
         public int $basePosition,
         public int $schemaVersion,

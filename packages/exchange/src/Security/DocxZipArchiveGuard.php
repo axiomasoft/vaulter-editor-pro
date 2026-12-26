@@ -210,7 +210,7 @@ final readonly class DocxZipArchiveGuard
         if ($mode === self::S_IFLNK) {
             throw ExchangeException::unsafeArchive('zip_symlink', $name);
         }
-        if ($mode !== 0 && $mode !== self::S_IFREG && $mode !== self::S_IFDIR) {
+        if (! in_array($mode, [0, self::S_IFREG, self::S_IFDIR], true)) {
             throw ExchangeException::unsafeArchive('zip_special_file', $name);
         }
     }

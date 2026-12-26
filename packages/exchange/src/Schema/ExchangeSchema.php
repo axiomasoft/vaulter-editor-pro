@@ -11,6 +11,7 @@ use Illuminate\Support\Arr;
 use InvalidArgumentException;
 use Packman\Attributes\Internal;
 use RuntimeException;
+use stdClass;
 use Vaulter\Contracts\IdStrategy;
 use Vaulter\Schema\HostKeyColumns;
 use Vaulter\Schema\ModuleSchema;
@@ -341,7 +342,7 @@ final class ExchangeSchema implements ModuleSchema
                 [$table],
             );
             foreach ($constraints as $row) {
-                if ($row instanceof \stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
+                if ($row instanceof stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
                     $conn->statement("ALTER TABLE {$wrappedTable} DROP CONSTRAINT IF EXISTS {$grammar->wrap($row->conname)}");
                 }
             }
@@ -619,7 +620,7 @@ final class ExchangeSchema implements ModuleSchema
                 [$table],
             );
             foreach ($constraints as $row) {
-                if ($row instanceof \stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
+                if ($row instanceof stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
                     $conn->statement("ALTER TABLE {$wrappedTable} DROP CONSTRAINT IF EXISTS {$grammar->wrap($row->conname)}");
                 }
             }
@@ -644,7 +645,7 @@ final class ExchangeSchema implements ModuleSchema
                 [$table],
             );
             foreach ($constraints as $row) {
-                if ($row instanceof \stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
+                if ($row instanceof stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
                     $conn->statement("ALTER TABLE {$wrappedTable} DROP CHECK {$grammar->wrap($row->conname)}");
                 }
             }

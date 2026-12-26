@@ -21,15 +21,12 @@ final class SuggestionConflictException extends VaulterException implements Prob
 
     private const ReviewErrorCode ERROR_CODE = ReviewErrorCode::SuggestionConflict;
 
-    public readonly string $reason;
-
     public function __construct(
         string $message = 'Suggestion conflict.',
-        string $reason = 'suggestion_conflict',
+        public readonly string $reason = 'suggestion_conflict',
         int $code = 0,
         ?Throwable $previous = null,
     ) {
-        $this->reason = $reason;
         parent::__construct($message, $code, $previous);
     }
 

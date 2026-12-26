@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Vaulter\EditorPro\Exchange\Operations;
 
+use DateTimeImmutable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Carbon;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
+use Throwable;
 use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Contracts\DriveExtension;
@@ -185,7 +187,7 @@ final readonly class ReleaseOperations implements DriveExtension
                 'title' => $input->title,
                 'approval_id' => $input->approvalId,
                 ...($input->recipientSubject === null ? [] : ['recipient_subject' => $input->recipientSubject]),
-                'expires_at' => $input->expiresAt?->format(\DateTimeImmutable::ATOM),
+                'expires_at' => $input->expiresAt?->format(DateTimeImmutable::ATOM),
                 'options' => $input->options,
             ],
         );
@@ -495,7 +497,7 @@ final readonly class ReleaseOperations implements DriveExtension
             if ($current->artifactBlobId !== $release->artifactBlobId || $current->artifactSha256 !== $release->artifactSha256) {
                 throw ExchangeException::sourceUnavailable('release_changed');
             }
-        } catch (\Throwable $error) {
+        } catch (Throwable $error) {
             fclose($stream);
 
             throw $error;

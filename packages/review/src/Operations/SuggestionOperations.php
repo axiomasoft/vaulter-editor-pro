@@ -129,8 +129,8 @@ final readonly class SuggestionOperations implements DriveExtension
         return $this->capabilitiesResolver->build(
             documentType: $docMeta->type,
             writeMode: $docMeta->writeMode,
-            schemaVersion: $docMeta->schemaVersion,
             journalSupported: $journalSupported,
+            schemaVersion: $docMeta->schemaVersion,
             draftBase: $snapshot?->tail === [] ? [
                 'generation' => $snapshot->generation,
                 'state_version' => $snapshot->stateVersion,
@@ -199,10 +199,9 @@ final readonly class SuggestionOperations implements DriveExtension
     {
         return new TextSuggestion(
             id: $s->id,
-            documentId: $s->documentId,
-            proposalId: $s->proposalId,
             groupId: $s->groupId,
-            parentId: $s->parentId,
+            proposalId: $s->proposalId,
+            documentId: $s->documentId,
             generation: $s->generation,
             basePosition: $s->basePosition,
             schemaVersion: $s->schemaVersion,
@@ -211,10 +210,11 @@ final readonly class SuggestionOperations implements DriveExtension
             targetBlockId: $s->targetBlockId,
             from: $s->from,
             to: $s->to,
+            parentId: $s->parentId,
+            conflicted: $s->conflicted,
             before: $s->before,
             after: $s->after,
             state: $s->state,
-            conflicted: $s->conflicted,
             version: $s->version,
             receiptId: $s->receiptId,
             decidedBySubject: $s->decidedBySubject,
@@ -492,10 +492,9 @@ final readonly class SuggestionOperations implements DriveExtension
 
             return new TextSuggestion(
                 id: $fresh[0]->id,
-                documentId: $fresh[0]->documentId,
-                proposalId: $fresh[0]->proposalId,
                 groupId: $fresh[0]->groupId,
-                parentId: $fresh[0]->parentId,
+                proposalId: $fresh[0]->proposalId,
+                documentId: $fresh[0]->documentId,
                 generation: $fresh[0]->generation,
                 basePosition: $fresh[0]->basePosition,
                 schemaVersion: $fresh[0]->schemaVersion,
@@ -504,10 +503,11 @@ final readonly class SuggestionOperations implements DriveExtension
                 targetBlockId: $fresh[0]->targetBlockId,
                 from: $fresh[0]->from,
                 to: $fresh[0]->to,
+                parentId: $fresh[0]->parentId,
+                conflicted: $fresh[0]->conflicted,
                 before: $fresh[0]->before,
                 after: $fresh[0]->after,
                 state: $fresh[0]->state,
-                conflicted: $fresh[0]->conflicted,
                 version: $fresh[0]->version,
                 receiptId: $fresh[0]->receiptId,
                 decidedBySubject: $fresh[0]->decidedBySubject,
@@ -771,7 +771,7 @@ final readonly class SuggestionOperations implements DriveExtension
                         throw new JournalProjectionPending($meta->pending);
                     }
                     foreach ($selected as $row) {
-                        if ($row->basePosition !== $headSeq && ! ($headSeq === 0 && $row->basePosition === $meta->stateVersion)) {
+                        if ($row->basePosition !== $headSeq && ($headSeq !== 0 || $row->basePosition !== $meta->stateVersion)) {
                             throw new SuggestionConflictException('The journal suggestion base position is stale.');
                         }
                     }
