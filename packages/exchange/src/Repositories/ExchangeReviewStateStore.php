@@ -11,6 +11,7 @@ use Illuminate\Support\Str;
 use JsonException;
 use Packman\Attributes\Internal;
 use stdClass;
+use Throwable;
 use Vaulter\Configuration\IdsOptions;
 use Vaulter\Drive\Contracts\DriveHandle;
 use Vaulter\Drive\Operations\DriveContext;
@@ -93,7 +94,7 @@ final readonly class ExchangeReviewStateStore
                     ->items;
 
                 return $this->mapAnchoredComments($items, $generation, $conn);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Fall through to direct DB read if review extension is not active on this drive.
             }
         }

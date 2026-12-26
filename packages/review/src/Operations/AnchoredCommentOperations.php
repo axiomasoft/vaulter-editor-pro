@@ -10,6 +10,7 @@ use DateTimeInterface;
 use DateTimeZone;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Carbon;
+use InvalidArgumentException;
 use JsonException;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
@@ -48,6 +49,7 @@ use Vaulter\EditorPro\Review\Exceptions\InvalidCommentStateException;
 use Vaulter\EditorPro\Review\Idempotency\AnchoredCommentReceiptCodec;
 use Vaulter\EditorPro\Review\Idempotency\ReviewCommentReplayAuthorizer;
 use Vaulter\EditorPro\Review\Idempotency\RevisionPinReceiptCodec;
+use Vaulter\EditorPro\Review\Models\DocumentCommentAnchor;
 use Vaulter\EditorPro\Review\Repositories\CommentAnchorRepository;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 use Vaulter\EditorPro\Review\Support\ContentProtectionGuard;
@@ -402,7 +404,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                     'source_position' => $anchorInput->sourcePosition,
                     'schema_version' => $anchorInput->schemaVersion,
                     'block_id' => $anchorInput->blockId,
-                    'selector_kind' => $anchorInput->selectorKind->value,
+                    'selector_kind' => $anchorInput->selectorKindName(),
                     'selector_payload' => $normalizedPayload,
                     'quote_text' => $anchorInput->quoteText,
                     'pin_revision_id' => $anchorInput->pinRevisionId,
@@ -425,7 +427,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                 }
 
                 $legacyAnchorSummary = [
-                    'kind' => $anchorInput->selectorKind->value,
+                    'kind' => $anchorInput->selectorKindName(),
                     'block_id' => $anchorInput->blockId,
                     'generation' => $anchorInput->generation,
                 ];
@@ -477,7 +479,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                         'comment_id' => $comment->id,
                         'block_id' => $anchorInput->blockId,
                         'generation' => $anchorInput->generation,
-                        'selector_kind' => $anchorInput->selectorKind->value,
+                        'selector_kind' => $anchorInput->selectorKindName(),
                     ]);
                 }
 
@@ -502,7 +504,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             context: $this->context,
             vaulter: $this->vaulter,
             documentsOptions: $this->documentsOptions,
-            verb: ReviewCommentReplayAuthorizer::VERB_REOPEN,
+            verb: ReviewCommentReplayAuthorizer::VERB_RESOLVE,
             nodeId: $nodeId,
         );
 
@@ -523,8 +525,16 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             function () use ($node, $comment, $expectedVersion, $authorizer): AnchoredCommentData {
                 $drive = $this->driveWithoutIdempotency();
                 ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $drive->nodes()->find($node)->id, 'review.comments.resolve');
-                $resolved = $this->documents->comments($drive)->resolve($node, $comment, $expectedVersion);
                 $actor = $this->context->actor->ref();
+                try {
+                    $resolved = $this->documents->comments($drive)->resolve($node, $comment, $expectedVersion);
+                } catch (StaleWriteException $stale) {
+                    $current = $this->find($node, $comment)->comment;
+                    if (! $this->context->actor->isSystem() && $actor->type === $current->authorType && Identity::stringify($actor->id) === $current->authorId) {
+                        $authorizer->provedByAuthorship();
+                    }
+                    throw $stale;
+                }
                 if (! $this->context->actor->isSystem() && $actor->type === $resolved->authorType && Identity::stringify($actor->id) === $resolved->authorId) {
                     $authorizer->provedByAuthorship();
                 }
@@ -607,6 +617,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
         CommentSnapshot|string|int $comment,
         CommentAnchorInput $input,
         ?int $expectedAnchorVersion = null,
+        ?bool $expectExistingAnchor = null,
     ): AnchoredCommentData {
         $actorRef = $this->context->actor->ref();
         if ($this->context->actor->isSystem() || $actorRef->type === null || $actorRef->id === null) {
@@ -632,11 +643,12 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                 'node' => $nodeId,
                 'comment' => $commentId,
                 'expected_anchor_version' => $expectedAnchorVersion,
+                ...($expectExistingAnchor === null ? [] : ['expect_existing_anchor' => $expectExistingAnchor]),
                 'generation' => $input->generation,
                 'source_position' => $input->sourcePosition,
                 'schema_version' => $input->schemaVersion,
                 'block_id' => $input->blockId,
-                'selector_kind' => $input->selectorKind->value,
+                'selector_kind' => $input->selectorKindName(),
                 'selector_payload' => $normalizedPayload,
                 'quote_text' => $input->quoteText,
                 'pin_revision_id' => $input->pinRevisionId,
@@ -647,7 +659,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
         $result = $this->runner->write(
             new OperationSpec('review.comments.reanchor', new ModuleId('review')),
             $this->context->operation,
-            function () use ($node, $commentId, $input, $normalizedPayload, $expectedAnchorVersion, $authorizer, $actorRef): AnchoredCommentData {
+            function () use ($node, $commentId, $input, $normalizedPayload, $expectedAnchorVersion, $expectExistingAnchor, $authorizer, $actorRef): AnchoredCommentData {
                 $drive = $this->driveWithoutIdempotency();
                 $this->assertMutableCommentsContext($drive);
 
@@ -684,9 +696,27 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                     throw InvalidCommentStateException::staleGeneration($input->generation, $doc['collab_epoch']);
                 }
 
+                $existingAnchor = $this->anchors->findByComment($commentId);
+                if ($existingAnchor === null) {
+                    if ($expectExistingAnchor === true) {
+                        throw StaleWriteException::of('documents.comment', $commentId);
+                    }
+                    $commentVersion = is_numeric($row->version ?? null) ? (int) $row->version : 0;
+                    if ($expectedAnchorVersion !== null && $expectedAnchorVersion !== $commentVersion) {
+                        throw StaleWriteException::of('documents.comment', $commentId);
+                    }
+                } else {
+                    if ($expectExistingAnchor === false) {
+                        throw StaleWriteException::of(DocumentCommentAnchor::AGGREGATE, $existingAnchor->id);
+                    }
+                    if ($expectedAnchorVersion !== null && $existingAnchor->version !== $expectedAnchorVersion) {
+                        throw StaleWriteException::of(DocumentCommentAnchor::AGGREGATE, $existingAnchor->id);
+                    }
+                }
+
                 // Manual snapshot selection is exact. Automatic recovery here could
                 // silently attach a stale choice to another occurrence of the quote.
-                if ($input->selectorKind === SelectorKind::SnapshotUtf16) {
+                if ($input->selectorKindName() === SelectorKind::SnapshotUtf16->value) {
                     $current = $this->documents->in($drive)->content($nodeSnapshot->id);
                     $text = (new SnapshotAnchorResolver)->findBlockTextById($current->content->toArray(), $input->blockId);
                     $from = $normalizedPayload['from_utf16'];
@@ -698,13 +728,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                     }
                 }
 
-                $existingAnchor = $this->anchors->findByComment($commentId);
                 if ($existingAnchor === null) {
-                    $commentVersion = is_numeric($row->version ?? null) ? (int) $row->version : 0;
-                    if ($expectedAnchorVersion !== null && $expectedAnchorVersion !== $commentVersion) {
-                        throw StaleWriteException::of('documents.comment', $commentId);
-                    }
-
                     $anchor = $this->anchors->create(
                         tenantId: $doc['tenant_id'],
                         commentId: $commentId,
@@ -751,7 +775,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                         'comment_id' => $commentId,
                         'block_id' => $anchor->blockId,
                         'generation' => $anchor->generation,
-                        'selector_kind' => $anchor->selectorKind->value,
+                        'selector_kind' => $anchor->selectorKindName(),
                         'anchor_version' => $anchor->version,
                     ]);
                 }
@@ -866,7 +890,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
         $commentId = self::commentIdOf($comment);
         $trimmed = trim($body);
         if ($trimmed === '') {
-            throw new \InvalidArgumentException('Comment body must not be empty.');
+            throw new InvalidArgumentException('Comment body must not be empty.');
         }
 
         $authorizer = new ReviewCommentReplayAuthorizer(

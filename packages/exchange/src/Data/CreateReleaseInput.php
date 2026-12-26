@@ -18,7 +18,7 @@ final readonly class CreateReleaseInput
      * @param  array<string, mixed>  $options
      */
     public function __construct(
-        public ExchangeFormat $format = ExchangeFormat::Docx,
+        public ExchangeFormat|string $format = ExchangeFormat::Docx,
         public ?string $profileId = null,
         public ?string $title = null,
         public ?string $approvalId = null,
@@ -26,4 +26,11 @@ final readonly class CreateReleaseInput
         public array $options = [],
         public ?string $recipientSubject = null,
     ) {}
+
+    public function formatName(): string
+    {
+        return $this->format instanceof ExchangeFormat
+            ? $this->format->value
+            : strtolower(trim($this->format));
+    }
 }

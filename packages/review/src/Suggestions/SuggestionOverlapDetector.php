@@ -179,11 +179,7 @@ final class SuggestionOverlapDetector
             return $other->to > $offset || ($other->from === $other->to && $other->from >= $offset);
         }
 
-        if ($other->kind === SuggestionKind::AttrChange->value) {
-            return false;
-        }
-
-        return true;
+        return $other->kind !== SuggestionKind::AttrChange->value;
     }
 
     private function joinVsOtherOverlap(

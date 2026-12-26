@@ -238,7 +238,7 @@ final readonly class RevisionPinOperations implements DriveExtension
      */
     public function releaseExpired(NodeSnapshot|string|int $document, bool $releaseRetention = true): int
     {
-        $released = $this->runner->write(
+        return $this->runner->write(
             new OperationSpec('review.pins.release_expired', new ModuleId('review')),
             $this->context->operation,
             function () use ($document): int {
@@ -257,8 +257,6 @@ final readonly class RevisionPinOperations implements DriveExtension
                 return $this->pins->deleteExpired($docRow['id']);
             },
         );
-
-        return $released;
     }
 
     /**

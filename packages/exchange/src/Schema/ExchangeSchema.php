@@ -11,6 +11,7 @@ use Illuminate\Support\Arr;
 use InvalidArgumentException;
 use Packman\Attributes\Internal;
 use RuntimeException;
+use stdClass;
 use Vaulter\Contracts\IdStrategy;
 use Vaulter\Schema\HostKeyColumns;
 use Vaulter\Schema\ModuleSchema;
@@ -341,7 +342,7 @@ final class ExchangeSchema implements ModuleSchema
                 [$table],
             );
             foreach ($constraints as $row) {
-                if ($row instanceof \stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
+                if ($row instanceof stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
                     $conn->statement("ALTER TABLE {$wrappedTable} DROP CONSTRAINT IF EXISTS {$grammar->wrap($row->conname)}");
                 }
             }
@@ -373,10 +374,10 @@ final class ExchangeSchema implements ModuleSchema
         $table->string('title', 255)->nullable();
 
         if ($driver === 'sqlite') {
-            $table->rawColumn('format', "VARCHAR(16) NOT NULL CHECK(format IN ('docx', 'pdf'))");
+            $table->rawColumn('format', 'VARCHAR(32) NOT NULL CHECK(length(CAST(format AS BLOB)) BETWEEN 1 AND 32)');
             $table->rawColumn('profile_id', "VARCHAR(64) NOT NULL CHECK(profile_id <> '')");
         } else {
-            $table->string('format', 16);
+            $table->string('format', 32);
             $table->string('profile_id', 64);
         }
 
@@ -537,7 +538,7 @@ final class ExchangeSchema implements ModuleSchema
         $conn->statement("ALTER TABLE {$wrappedTable} ALTER COLUMN id SET DEFAULT uuidv7()");
 
         if ($entity === 'document_releases') {
-            $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (format IN ('docx', 'pdf'))");
+            $conn->statement('ALTER TABLE '.$wrappedTable.' ADD CHECK (octet_length(format) BETWEEN 1 AND 32)');
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (profile_id <> '')");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (artifact_bytes >= 0)");
             $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(artifact_sha256) = 64)");
@@ -594,6 +595,65 @@ final class ExchangeSchema implements ModuleSchema
         $queueIndex = $grammar->wrap($name.'_queue');
         $conn->statement("CREATE INDEX {$docIndex} ON {$wrappedTable} (document_id, created_at DESC)");
         $conn->statement("CREATE INDEX {$queueIndex} ON {$wrappedTable} (state, lease_until, created_at) WHERE state IN ('queued', 'running')");
+    }
+
+    /** Widen `format` on existing `v_document_releases` tables for pluggable Office release renderers. */
+    public function widenReleaseFormatConstraint(): void
+    {
+        $driver = $this->driver();
+        $conn = $this->helpers->dbConnection();
+        $table = $this->helpers->table('document_releases');
+        if (! $this->helpers->schemaConnection()->hasTable($table)) {
+            return;
+        }
+
+        if ($driver === 'pgsql') {
+            $grammar = $conn->getQueryGrammar();
+            $wrappedTable = $grammar->wrapTable($table);
+            $constraints = $conn->select(
+                "SELECT c.conname FROM pg_constraint c
+                 JOIN pg_class t ON c.conrelid = t.oid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                 WHERE t.relname = ? AND c.contype = 'c'
+                   AND pg_get_constraintdef(c.oid) LIKE '%format%'
+                   AND pg_get_constraintdef(c.oid) LIKE '%docx%'",
+                [$table],
+            );
+            foreach ($constraints as $row) {
+                if ($row instanceof stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
+                    $conn->statement("ALTER TABLE {$wrappedTable} DROP CONSTRAINT IF EXISTS {$grammar->wrap($row->conname)}");
+                }
+            }
+            if ($constraints !== []) {
+                $conn->statement("ALTER TABLE {$wrappedTable} ALTER COLUMN format TYPE VARCHAR(32)");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (octet_length(format) BETWEEN 1 AND 32)");
+            }
+        } elseif ($driver === 'mysql') {
+            $grammar = $conn->getQueryGrammar();
+            $wrappedTable = $grammar->wrapTable($table);
+            $constraints = $conn->select(
+                "SELECT tc.CONSTRAINT_NAME AS conname
+                 FROM information_schema.TABLE_CONSTRAINTS tc
+                 JOIN information_schema.CHECK_CONSTRAINTS cc
+                   ON cc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA
+                  AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+                 WHERE tc.TABLE_SCHEMA = DATABASE()
+                   AND tc.TABLE_NAME = ?
+                   AND tc.CONSTRAINT_TYPE = 'CHECK'
+                   AND cc.CHECK_CLAUSE LIKE '%format%'
+                   AND cc.CHECK_CLAUSE LIKE '%docx%'",
+                [$table],
+            );
+            foreach ($constraints as $row) {
+                if ($row instanceof stdClass && is_string($row->conname ?? null) && $row->conname !== '') {
+                    $conn->statement("ALTER TABLE {$wrappedTable} DROP CHECK {$grammar->wrap($row->conname)}");
+                }
+            }
+            if ($constraints !== []) {
+                $conn->statement("ALTER TABLE {$wrappedTable} MODIFY COLUMN format VARCHAR(32) NOT NULL");
+                $conn->statement("ALTER TABLE {$wrappedTable} ADD CHECK (format <> '')");
+            }
+        }
     }
 
     private function driver(): string

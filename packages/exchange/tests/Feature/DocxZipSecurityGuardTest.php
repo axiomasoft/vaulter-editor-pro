@@ -252,3 +252,32 @@ it('accepts empty directory entries and internal relationships', function (): vo
 
     expect(true)->toBeTrue();
 });
+
+it('creates temporary inspection files with strict 0600 permissions and cleans them up', function (): void {
+    $guard = app(DocxZipArchiveGuard::class);
+    $createTempFile = new ReflectionMethod(DocxZipArchiveGuard::class, 'createTempFile');
+
+    $previousUmask = umask(0o000);
+    $path = null;
+    try {
+        /** @var string $path */
+        $path = $createTempFile->invoke($guard);
+        clearstatcache(true, $path);
+        $perms = fileperms($path);
+
+        expect($perms)->toBeInt()
+            ->and($perms & 0o777)->toBe(0o600);
+    } finally {
+        umask($previousUmask);
+        if (is_string($path)) {
+            @unlink($path);
+        }
+    }
+
+    $before = glob(sys_get_temp_dir().'/vedx_*') ?: [];
+    $guard->assertSafe(validMinimalDocxZip());
+    expect(fn () => $guard->assertSafe('PK'.str_repeat("\0", 30)))->toThrow(ExchangeException::class);
+    $after = glob(sys_get_temp_dir().'/vedx_*') ?: [];
+
+    expect($after)->toBe($before);
+});

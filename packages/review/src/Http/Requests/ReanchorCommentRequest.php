@@ -6,6 +6,7 @@ namespace Vaulter\EditorPro\Review\Http\Requests;
 
 use Illuminate\Validation\Rule;
 use Packman\Attributes\Internal;
+use Vaulter\EditorPro\Review\Anchors\AnchorSelectorRegistry;
 use Vaulter\EditorPro\Review\Data\CommentAnchorInput;
 use Vaulter\EditorPro\Review\Enums\SelectorKind;
 use Vaulter\Http\Requests\VaulterFormRequest;
@@ -17,7 +18,9 @@ final class ReanchorCommentRequest extends VaulterFormRequest
     /** @return array<string, mixed> */
     public function rules(): array
     {
-        $kinds = array_map(static fn (SelectorKind $k): string => $k->value, SelectorKind::cases());
+        $kinds = $this->container->bound(AnchorSelectorRegistry::class)
+            ? $this->container->make(AnchorSelectorRegistry::class)->kinds()
+            : array_map(static fn (SelectorKind $k): string => $k->value, SelectorKind::cases());
 
         return [
             'generation' => ['required', 'integer', 'min:0'],

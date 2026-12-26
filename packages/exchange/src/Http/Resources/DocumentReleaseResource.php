@@ -39,7 +39,7 @@ final class DocumentReleaseResource extends JsonResource
             'converter_version' => $r->converterVersion,
             'template_version' => $r->templateVersion,
             'docx_sha256' => $r->docxSha256,
-            'format' => $r->format->value,
+            'format' => $r->formatName(),
             'profile_id' => $r->profileId,
             'artifact_blob_id' => $r->artifactBlobId,
             'artifact_sha256' => $r->artifactSha256,

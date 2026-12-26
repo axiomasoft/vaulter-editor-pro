@@ -7,6 +7,7 @@ namespace Vaulter\EditorPro\Exchange\Policies;
 use Closure;
 use InvalidArgumentException;
 use Packman\Attributes\Api;
+use RuntimeException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
 use Vaulter\EditorPro\Contracts\ResolvedEmbeddedSource;
@@ -97,7 +98,7 @@ final readonly class WorkbookReleaseSources implements EmbeddedSourceResolver
         }
         try {
             $source = ($this->freeze)($context, $node, $revision, $sheet, $table, $rows, $columns);
-        } catch (\RuntimeException $error) {
+        } catch (RuntimeException $error) {
             if (! is_a($error, 'Vaulter\\Sheets\\Data\\WorkbookProblem')) {
                 throw $error;
             }

@@ -70,6 +70,7 @@
         "axiomasoft/vaulter-editor-pro-review": "^1.0"
     },
     "require-dev": {
+        "axiomasoft/packman-devtools": "^0.1",
         "axiomasoft/packman-testkit": "^0.1",
         "axiomasoft/vaulter-collaboration": "^1.0",
         "axiomasoft/vaulter-drive": "^1.0",
@@ -80,12 +81,8 @@
         "pestphp/pest": "^5.2",
         "phpstan/phpstan": "^2.3",
         "phpstan/phpstan-strict-rules": "^2.0.12",
+        "rector/rector": "^2.6",
         "spaze/phpstan-disallowed-calls": "^4.15.1"
-    },
-    "autoload": {
-        "psr-4": {
-            "Vaulter\\EditorPro\\Contracts\\": "packages/exchange/src/PublicContracts/"
-        }
     },
     "autoload-dev": {
         "psr-4": {
@@ -120,6 +117,10 @@
     "scripts": {
         "lint": "@php vendor/bin/pint",
         "lint:check": "@php vendor/bin/pint --test",
+        "analyse": "@php vendor/bin/phpstan analyse -c phpstan.neon.dist --memory-limit=1G --no-progress",
+        "phpstan": "@analyse",
+        "refactor": "@php vendor/bin/rector process",
+        "refactor:check": "@php vendor/bin/rector process --dry-run",
         "docx:cli": "sh scripts/ensure-docx-cli.sh",
         "test": [
             "@docx:cli",
@@ -133,11 +134,12 @@
         "docs:errors": [
             "@putenv VAULTER_UPDATE_DOCS=1",
             "@php vendor/bin/pest -c phpunit.xml.dist --filter=\"docs/reference/errors.md\""
-        ],
-        "phpstan": "@php vendor/bin/phpstan analyse -c phpstan.neon.dist --memory-limit=1G --no-progress"
+        ]
     },
     "scripts-descriptions": {
         "docx:cli": "Build packages/docx/dist/cli.js when it is missing or older than its sources (used by the exchange tests).",
+        "refactor": "Apply canonical Packman/PHP 8.5 Rector rules across review and exchange sources.",
+        "refactor:check": "Dry-run canonical Packman/PHP 8.5 Rector rules without modifying files.",
         "test": "Run the review and exchange suites one after the other (any DB_CONNECTION).",
         "test:parallel": "Run both suites in parallel workers (one per CPU). On a server database set VAULTER_TEST_DB_PER_PROCESS=1 and create <DB_DATABASE without _test>_w<N>_test for N = 1..CPUs.",
         "docs:errors": "Regenerate the generated tables in docs/reference/errors.md from the problem catalogue."

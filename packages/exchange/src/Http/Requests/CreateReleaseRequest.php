@@ -10,6 +10,7 @@ use Illuminate\Validation\Rule;
 use Packman\Attributes\Internal;
 use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
+use Vaulter\EditorPro\Exchange\Runtime\ReleaseArtifactRendererRegistry;
 
 /** Request validator for `POST documents/{node}/releases`. */
 #[Internal]
@@ -23,9 +24,18 @@ final class CreateReleaseRequest extends FormRequest
     /** @return array<string, mixed> */
     public function rules(): array
     {
+        $formats = array_map(static fn (ExchangeFormat $f): string => $f->value, ExchangeFormat::cases());
+        if ($this->container->bound(ReleaseArtifactRendererRegistry::class)) {
+            foreach ($this->container->make(ReleaseArtifactRendererRegistry::class)->formats() as $format) {
+                if (! in_array($format, $formats, true)) {
+                    $formats[] = $format;
+                }
+            }
+        }
+
         return [
             'revision_id' => ['nullable', 'string', 'max:64'],
-            'format' => ['sometimes', 'string', Rule::in(array_map(static fn (ExchangeFormat $f): string => $f->value, ExchangeFormat::cases()))],
+            'format' => ['sometimes', 'string', Rule::in($formats)],
             'profile_id' => ['nullable', 'string', 'max:64'],
             'profile' => ['nullable', 'string', 'max:64'],
             'title' => ['nullable', 'string', 'max:255'],
@@ -46,9 +56,10 @@ final class CreateReleaseRequest extends FormRequest
     public function toData(): CreateReleaseInput
     {
         $rawFormat = $this->input('format');
-        $format = is_string($rawFormat) && $rawFormat !== ''
-            ? ExchangeFormat::from(strtolower(trim($rawFormat)))
-            : ExchangeFormat::Docx;
+        $normalizedFormat = is_string($rawFormat) && trim($rawFormat) !== ''
+            ? strtolower(trim($rawFormat))
+            : ExchangeFormat::Docx->value;
+        $format = ExchangeFormat::tryFrom($normalizedFormat) ?? $normalizedFormat;
 
         $profile = $this->input('profile_id') ?? $this->input('profile');
         $rawTitle = $this->input('title');
