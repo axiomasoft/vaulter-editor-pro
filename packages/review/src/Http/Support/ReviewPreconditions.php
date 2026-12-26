@@ -47,7 +47,17 @@ final readonly class ReviewPreconditions
         string $nodeId,
         string $commentId,
     ): int {
-        return $this->evaluate($request, $context, $nodeId, $commentId, forAnchor: true, delete: false, authorOnly: false);
+        return $this->expectedAnchorPrecondition($request, $context, $nodeId, $commentId)['version'];
+    }
+
+    /** @return array{version: int, hasAnchor: ?bool} */
+    public function expectedAnchorPrecondition(
+        Request $request,
+        DriveContext $context,
+        string $nodeId,
+        string $commentId,
+    ): array {
+        return $this->evaluateWithMeta($request, $context, $nodeId, $commentId, forAnchor: true, delete: false, authorOnly: false);
     }
 
     private function evaluate(
@@ -59,28 +69,46 @@ final readonly class ReviewPreconditions
         bool $delete,
         bool $authorOnly = false,
     ): int {
+        return $this->evaluateWithMeta($request, $context, $nodeId, $commentId, $forAnchor, $delete, $authorOnly)['version'];
+    }
+
+    /** @return array{version: int, hasAnchor: ?bool} */
+    private function evaluateWithMeta(
+        Request $request,
+        DriveContext $context,
+        string $nodeId,
+        string $commentId,
+        bool $forAnchor,
+        bool $delete,
+        bool $authorOnly = false,
+    ): array {
         $held = null;
         try {
             $item = $this->authorizeAndFetch($context, $nodeId, $commentId, $delete, $authorOnly);
             if ($forAnchor && $item->anchor !== null) {
                 $currentTag = $item->anchor->etag;
                 $held = $item->anchor->version;
+                $hasAnchor = true;
             } else {
                 $currentTag = $item->etag;
                 $held = $item->comment->version;
+                $hasAnchor = $forAnchor ? false : null;
             }
 
             if (! self::matchesIfMatch($request, $currentTag)) {
                 throw StaleWriteException::of('documents.comment', $commentId);
             }
 
-            return $held;
+            return ['version' => $held, 'hasAnchor' => $hasAnchor];
         } catch (StaleWriteException|NodeNotFoundException|CommentNotFoundException $refusal) {
             if (! $request->headers->has('Idempotency-Key')) {
                 throw $refusal;
             }
 
-            return $held === PHP_INT_MAX ? PHP_INT_MAX - 1 : PHP_INT_MAX;
+            return [
+                'version' => $held === PHP_INT_MAX ? PHP_INT_MAX - 1 : PHP_INT_MAX,
+                'hasAnchor' => null,
+            ];
         }
     }
 

@@ -49,12 +49,25 @@ final class ReviewBindings implements ModuleBindings
         $marks = $config->get('vaulter-documents.tiptap.extra_marks', []);
         $attributes = $config->get('vaulter-documents.tiptap.extra_attributes', []);
         if (is_array($marks) && array_is_list($marks)) {
-            $config->set('vaulter-documents.tiptap.extra_marks', [...$marks, 'reviewSuggestion']);
+            $dedupedMarks = [];
+            foreach ([...$marks, 'reviewSuggestion'] as $mark) {
+                if (! in_array($mark, $dedupedMarks, true)) {
+                    $dedupedMarks[] = $mark;
+                }
+            }
+            $config->set('vaulter-documents.tiptap.extra_marks', $dedupedMarks);
         }
+        $requiredSuggestionAttrs = [
+            'suggestionId', 'kind', 'parentId', 'groupId', 'author', 'markName', 'markAttrs', 'operation',
+        ];
         if (is_array($attributes) && is_array($allowed = $attributes['reviewSuggestion'] ?? []) && array_is_list($allowed)) {
-            $attributes['reviewSuggestion'] = [
-                ...$allowed, 'suggestionId', 'kind', 'parentId', 'groupId', 'author', 'markName', 'markAttrs', 'operation',
-            ];
+            $dedupedAttrs = [];
+            foreach ([...$allowed, ...$requiredSuggestionAttrs] as $attr) {
+                if (! in_array($attr, $dedupedAttrs, true)) {
+                    $dedupedAttrs[] = $attr;
+                }
+            }
+            $attributes['reviewSuggestion'] = $dedupedAttrs;
             $config->set('vaulter-documents.tiptap.extra_attributes', $attributes);
         }
 
@@ -88,6 +101,7 @@ final class ReviewBindings implements ModuleBindings
         $app->scoped(CommentAnchorRepository::class);
         $app->scoped(SuggestionRepository::class);
         $app->scopedIf(ProposalMirrorPort::class, ProjectOfficeProposal::class);
+        $app->scoped(RevisionApprovalOperations::class);
         $app->scoped(RevisionApprovalPort::class, RevisionApprovalOperations::class);
         $app->scoped(ReviewCapabilities::class);
         $app->scoped(ReviewMergeGuardContract::class, ReviewMergeGuard::class);
@@ -100,7 +114,6 @@ final class ReviewBindings implements ModuleBindings
 
         $app->bind(RevisionPinOperations::class);
         $app->bind(RevisionHoldOperations::class);
-        $app->bind(RevisionApprovalOperations::class);
         $app->bind(AnchoredCommentOperations::class);
         $app->bind(SuggestionOperations::class);
     }
