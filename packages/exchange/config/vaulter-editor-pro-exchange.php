@@ -39,6 +39,7 @@ return [
     'runtime_timeout_seconds' => 30,
     'runtime_response_bytes' => 50 * 1024 * 1024,
     'node_heap_mb' => 512,
+    'persistent_worker' => env('VAULTER_DOCX_PERSISTENT_WORKER', false),
 
     // Opt-in pilot boundary: restrict DOCX import registration and apply to snapshot write mode.
     'pilot_snapshot_only' => false,

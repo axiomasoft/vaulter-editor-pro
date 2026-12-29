@@ -46,7 +46,7 @@ final readonly class AnchoredCommentController
         $cursor = PageResponse::cursor($request);
 
         $drive = ReviewDriveHandle::fromContext($this->vaulter, $this->contexts->resolve($request, $node));
-        $page = $this->review->comments($drive)->list($node, $status, new ListOptions(cursor: $cursor, perPage: $perPage));
+        $page = $this->review->comments($drive)->list($node, $status, new ListOptions(perPage: $perPage, cursor: $cursor));
 
         return PageResponse::make(
             $page,
@@ -91,10 +91,16 @@ final readonly class AnchoredCommentController
     public function reanchor(ReanchorCommentRequest $request, string $node, string $comment): JsonResponse
     {
         $context = $this->contexts->resolve($request, $node);
-        $expectedAnchorVersion = $this->preconditions->expectedAnchorVersion($request, $context, $node, $comment);
+        $precondition = $this->preconditions->expectedAnchorPrecondition($request, $context, $node, $comment);
 
         $drive = ReviewDriveHandle::fromContext($this->vaulter, $context, withIdempotency: true);
-        $updated = $this->review->comments($drive)->reanchor($node, $comment, $request->toData(), $expectedAnchorVersion);
+        $updated = $this->review->comments($drive)->reanchor(
+            $node,
+            $comment,
+            $request->toData(),
+            $precondition['version'],
+            $precondition['hasAnchor'],
+        );
         $resource = new AnchoredCommentResource($updated);
 
         return $resource->response()->setEtag($resource->etag());

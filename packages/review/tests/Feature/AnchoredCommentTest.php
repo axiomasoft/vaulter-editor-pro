@@ -14,6 +14,7 @@ use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorResolver;
+use Vaulter\EditorPro\Review\Contracts\RevisionApprovalPort;
 use Vaulter\EditorPro\Review\Data\AddAnchoredCommentInput;
 use Vaulter\EditorPro\Review\Data\CommentAnchorInput;
 use Vaulter\EditorPro\Review\Enums\AnchorState;
@@ -22,6 +23,9 @@ use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\Enums\SelectorKind;
 use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
 use Vaulter\EditorPro\Review\Exceptions\InvalidCommentStateException;
+use Vaulter\EditorPro\Review\Idempotency\ReviewCommentReplayAuthorizer;
+use Vaulter\EditorPro\Review\Operations\RevisionApprovalOperations;
+use Vaulter\EditorPro\Review\Providers\ReviewBindings;
 use Vaulter\EditorPro\Review\ReviewManager;
 use Vaulter\Exceptions\Concurrency\StaleWriteException;
 
@@ -670,4 +674,103 @@ test('comment.edit is author-only with CAS and discussion.archive moves thread t
     $unarchived = $review->archive($doc, $created->comment->id, false, $archived->comment->version);
     expect($unarchived->isArchived())->toBeFalse()
         ->and($unarchived->isActive())->toBeTrue();
+});
+
+it('uses dedicated VERB_RESOLVE on resolve replay and enforces reanchor anchor-existence and version CAS', function (): void {
+    expect(ReviewCommentReplayAuthorizer::VERB_RESOLVE)->toBe('resolve');
+
+    $author = AccessTestHelpers::user(1);
+    $editor = AccessTestHelpers::user(2);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::COMMENTER, subjectId: 1);
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 2);
+
+    $driveAuthor = app(Vaulter::class)->drive($storage)->actingAs($author);
+    $driveEditor = app(Vaulter::class)->drive($storage)->actingAs($editor);
+    $doc = app(DocumentsManager::class)->in($driveEditor)->create('resolve-reanchor-cas', 'vaulter/rich-text', makeTextBlockDoc('hello world'));
+    $review = app(ReviewManager::class);
+
+    // Author resolves with Idempotency-Key -> replay succeeds cleanly as author without Edit ability.
+    $plain = $review->comments($driveAuthor)->add($doc, new AddAnchoredCommentInput('Author thread'));
+    $this->actingAs($author);
+    $resolveUrl = 'api/vaulter/v1/review/nodes/'.$doc->id.'/comments/'.$plain->comment->id.'/resolve';
+    $firstResolve = $this->postJson($resolveUrl, [], [
+        'If-Match' => $plain->etag,
+        'Idempotency-Key' => 'author-resolve-1',
+    ])->assertOk();
+    expect($firstResolve->json('data.version'))->toBe(1);
+
+    $replayedResolve = $this->postJson($resolveUrl, [], [
+        'If-Match' => $plain->etag,
+        'Idempotency-Key' => 'author-resolve-1',
+    ])->assertOk();
+    expect($replayedResolve->headers->get('Idempotent-Replayed'))->toBe('true')
+        ->and($replayedResolve->json('data.version'))->toBe(1);
+
+    // Comment is currently unanchored at comment.version = 1.
+    // Expecting an existing anchor must fail with StaleWriteException.
+    $anchorInput = new CommentAnchorInput(
+        generation: 0,
+        sourcePosition: 1,
+        schemaVersion: 2,
+        blockId: 'blk_p42',
+        selectorKind: SelectorKind::SnapshotUtf16,
+        selectorPayload: ['from_utf16' => 0, 'to_utf16' => 5],
+        quoteText: 'hello',
+    );
+    expect(fn () => $review->comments($driveAuthor)->reanchor($doc, $plain->comment->id, $anchorInput, expectedAnchorVersion: 1, expectExistingAnchor: true))
+        ->toThrow(StaleWriteException::class);
+
+    // First-anchor creation succeeds when expectExistingAnchor: false and version matches comment.version (1).
+    $anchored = $review->comments($driveAuthor)->reanchor($doc, $plain->comment->id, $anchorInput, expectedAnchorVersion: 1, expectExistingAnchor: false);
+    expect($anchored->anchor)->not->toBeNull()
+        ->and($anchored->anchor->version)->toBe(1);
+
+    // A concurrent first-anchor racer holding comment.version = 1 with expectExistingAnchor: false MUST fail
+    // even though the newly created anchor also happens to have anchor.version = 1!
+    $racerInput = new CommentAnchorInput(
+        generation: 0,
+        sourcePosition: 1,
+        schemaVersion: 2,
+        blockId: 'blk_p42',
+        selectorKind: SelectorKind::SnapshotUtf16,
+        selectorPayload: ['from_utf16' => 6, 'to_utf16' => 11],
+        quoteText: 'world',
+    );
+    expect(fn () => $review->comments($driveEditor)->reanchor($doc, $plain->comment->id, $racerInput, expectedAnchorVersion: 1, expectExistingAnchor: false))
+        ->toThrow(StaleWriteException::class);
+
+    // Updating the existing anchor with expectExistingAnchor: true and matching anchor.version = 1 succeeds.
+    $moved = $review->comments($driveEditor)->reanchor($doc, $plain->comment->id, $racerInput, expectedAnchorVersion: 1, expectExistingAnchor: true);
+    expect($moved->anchor?->version)->toBe(2)
+        ->and($moved->anchor?->quoteText)->toBe('world');
+});
+
+it('deduplicates reviewSuggestion TipTap marks/attributes across repeated registration and aligns approval bindings to scoped', function (): void {
+    $bindings = new ReviewBindings;
+    $bindings->register(app());
+    $bindings->register(app());
+
+    $marks = config('vaulter-documents.tiptap.extra_marks');
+    $attrs = config('vaulter-documents.tiptap.extra_attributes.reviewSuggestion');
+
+    expect($marks)->toBeArray()
+        ->and(array_keys($marks, 'reviewSuggestion', true))->toHaveCount(1)
+        ->and($attrs)->toBeArray()
+        ->and($attrs)->toBe(array_values(array_unique($attrs)));
+
+    expect(app()->isShared(RevisionApprovalOperations::class))->toBeTrue()
+        ->and(app()->isShared(RevisionApprovalPort::class))->toBeTrue();
+
+    // Per-drive DriveExtension resolution still produces distinct instances scoped to each drive/actor context.
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::READER, subjectId: 2);
+    $drive1 = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $drive2 = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(2));
+    $ops1 = app(ReviewManager::class)->approvals($drive1);
+    $ops2 = app(ReviewManager::class)->approvals($drive2);
+    expect($ops1)->toBeInstanceOf(RevisionApprovalPort::class)
+        ->and($ops2)->toBeInstanceOf(RevisionApprovalPort::class)
+        ->and($ops1)->not->toBe($ops2);
 });

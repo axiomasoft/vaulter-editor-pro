@@ -6,6 +6,7 @@ namespace Vaulter\EditorPro\Review\Http\Requests;
 
 use Illuminate\Validation\Rule;
 use Packman\Attributes\Internal;
+use Vaulter\EditorPro\Review\Anchors\AnchorSelectorRegistry;
 use Vaulter\EditorPro\Review\Data\AddAnchoredCommentInput;
 use Vaulter\EditorPro\Review\Data\CommentAnchorInput;
 use Vaulter\EditorPro\Review\Enums\SelectorKind;
@@ -18,7 +19,9 @@ final class AddAnchoredCommentRequest extends VaulterFormRequest
     /** @return array<string, mixed> */
     public function rules(): array
     {
-        $kinds = array_map(static fn (SelectorKind $k): string => $k->value, SelectorKind::cases());
+        $kinds = $this->container->bound(AnchorSelectorRegistry::class)
+            ? $this->container->make(AnchorSelectorRegistry::class)->kinds()
+            : array_map(static fn (SelectorKind $k): string => $k->value, SelectorKind::cases());
 
         return [
             'body' => ['required', 'string', 'max:5000'],
@@ -54,12 +57,14 @@ final class AddAnchoredCommentRequest extends VaulterFormRequest
         /** @var array<string, mixed> $normalizedPayload */
         $normalizedPayload = is_array($selectorPayload) ? $selectorPayload : [];
 
+        $rawKind = is_string($raw['selector_kind'] ?? null) ? $raw['selector_kind'] : '';
+
         return new CommentAnchorInput(
             generation: is_numeric($raw['generation'] ?? null) ? (int) $raw['generation'] : -1,
             sourcePosition: is_numeric($raw['source_position'] ?? null) ? (int) $raw['source_position'] : -1,
             schemaVersion: is_numeric($raw['schema_version'] ?? null) ? (int) $raw['schema_version'] : 0,
             blockId: is_string($raw['block_id'] ?? null) ? $raw['block_id'] : '',
-            selectorKind: SelectorKind::from(is_string($raw['selector_kind'] ?? null) ? $raw['selector_kind'] : ''),
+            selectorKind: SelectorKind::tryFrom($rawKind) ?? $rawKind,
             selectorPayload: $normalizedPayload,
             quoteText: is_string($raw['quote_text'] ?? null) ? $raw['quote_text'] : '',
             pinRevisionId: is_scalar($raw['pin_revision_id'] ?? null) && (string) $raw['pin_revision_id'] !== ''

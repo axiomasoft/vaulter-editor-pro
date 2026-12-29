@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Vaulter\EditorPro\Exchange\Operations;
 
+use DateTimeImmutable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Carbon;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
+use Throwable;
 use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Contracts\DriveExtension;
@@ -21,16 +23,17 @@ use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Contracts\BatchEmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
+use Vaulter\EditorPro\Contracts\ReleaseArtifactRenderRequest;
 use Vaulter\EditorPro\Contracts\ResolvedEmbeddedSource;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
 use Vaulter\EditorPro\Exchange\Data\DocumentReleaseData;
 use Vaulter\EditorPro\Exchange\Data\ExchangeDownloadData;
-use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Events\ReleaseSourceDenied;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\Http\Support\ExchangeDriveHandle;
@@ -45,6 +48,7 @@ use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
 use Vaulter\EditorPro\Exchange\Runtime\NodeDocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Runtime\PdfRenderer;
+use Vaulter\EditorPro\Exchange\Runtime\ReleaseArtifactRendererRegistry;
 use Vaulter\Idempotency\IdempotentWrite;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\ValueObjects\Cas\BlobScope;
@@ -60,8 +64,6 @@ use Vaulter\Support\Identity;
 #[Api(since: '1.0')]
 final readonly class ReleaseOperations implements DriveExtension
 {
-    private const string DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-
     #[Internal]
     public function __construct(
         private DriveContext $context,
@@ -77,13 +79,27 @@ final readonly class ReleaseOperations implements DriveExtension
         private EmbeddedSourceResolver $sourceResolver,
         private EmbeddedSourceAccessPolicy $sourceAccess,
         private Container $container,
+        private ?ReleaseArtifactRendererRegistry $artifactRenderers = null,
     ) {}
 
     /** @return list<string> Formats the host can currently produce. Delivery still checks each release. */
-    public function availableFormats(): array
+    public function availableFormats(?string $documentType = null): array
     {
-        return array_values(array_filter($this->options->formats, fn (string $format): bool => $format === 'docx'
-            || ($format === 'pdf' && PdfRenderer::resolve($this->container, $this->options) !== null)));
+        $formats = [];
+        if ($documentType === null || $documentType === 'vaulter/rich-text') {
+            foreach ($this->options->formats as $format) {
+                if ($format === 'docx' || ($format === 'pdf' && PdfRenderer::resolve($this->container, $this->options) !== null)) {
+                    $formats[] = $format;
+                }
+            }
+        }
+        foreach ($this->artifactRenderers()->formats($documentType) as $format) {
+            if (! in_array($format, $formats, true)) {
+                $formats[] = $format;
+            }
+        }
+
+        return $formats;
     }
 
     /** @return list<DocumentReleaseData> */
@@ -101,8 +117,12 @@ final readonly class ReleaseOperations implements DriveExtension
         $docMeta = $this->lookup->documentForNode($nodeSnap->id);
 
         $releases = $this->releases->listForDocument($docMeta['id'], $includeRevoked, $includeExpired);
+        $matching = array_values(array_filter(
+            $releases,
+            fn (DocumentReleaseData $release): bool => $this->matchesRecipient($release),
+        ));
 
-        return array_values(array_filter($releases, fn (DocumentReleaseData $release): bool => $this->matchesRecipient($release) && $this->canReadSources($release)));
+        return $this->filterReadableReleases($matching);
     }
 
     public function find(NodeSnapshot|string|int $document, string $releaseId): DocumentReleaseData
@@ -142,6 +162,11 @@ final readonly class ReleaseOperations implements DriveExtension
             throw ExchangeException::invalidCommand('Unsupported DOCX profile "'.$profileId.'".', 'invalid_profile');
         }
 
+        $formatName = $input->formatName();
+        if (preg_match('/^[a-z0-9][a-z0-9._-]{0,31}$/D', $formatName) !== 1) {
+            throw ExchangeException::invalidCommand('Unsupported release format "'.$formatName.'".', 'invalid_format');
+        }
+
         $nodeId = self::nodeIdOf($document);
         $revisionArg = self::revisionIdOf($revision);
         if (array_key_exists('resolved_sources', $input->options) || array_key_exists('resolvedSources', $input->options)) {
@@ -157,12 +182,12 @@ final readonly class ReleaseOperations implements DriveExtension
             fingerprint: [
                 'node' => $nodeId,
                 'revision' => $revisionArg,
-                'format' => $input->format->value,
+                'format' => $formatName,
                 'profile_id' => $profileId,
                 'title' => $input->title,
                 'approval_id' => $input->approvalId,
                 ...($input->recipientSubject === null ? [] : ['recipient_subject' => $input->recipientSubject]),
-                'expires_at' => $input->expiresAt?->format(\DateTimeImmutable::ATOM),
+                'expires_at' => $input->expiresAt?->format(DateTimeImmutable::ATOM),
                 'options' => $input->options,
             ],
         );
@@ -171,11 +196,13 @@ final readonly class ReleaseOperations implements DriveExtension
         $release = $this->runner->write(
             new OperationSpec('exchange.releases.create', new ModuleId('exchange')),
             $this->context->operation,
-            function () use ($document, $revisionArg, $input, $profileId): DocumentReleaseData {
-                $renderer = $input->format === ExchangeFormat::Pdf ? PdfRenderer::resolve($this->container, $this->options) : null;
-                if (! in_array($input->format->value, $this->options->formats, true)
-                    || ($input->format === ExchangeFormat::Pdf && $renderer === null)) {
-                    throw ExchangeException::formatDisabled($input->format->value);
+            function () use ($document, $revisionArg, $input, $profileId, $formatName): DocumentReleaseData {
+                $renderers = $this->artifactRenderers();
+                $pdfRenderer = $formatName === 'pdf' ? PdfRenderer::resolve($this->container, $this->options) : null;
+                $builtinRichTextEnabled = in_array($formatName, $this->options->formats, true)
+                    && ($formatName === 'docx' || ($formatName === 'pdf' && $pdfRenderer !== null));
+                if (! $builtinRichTextEnabled && ! $renderers->hasFormat($formatName)) {
+                    throw ExchangeException::formatDisabled($formatName);
                 }
                 if ($input->expiresAt !== null && $input->expiresAt->getTimestamp() <= Carbon::now()->getTimestamp()) {
                     throw ExchangeException::invalidCommand('expires_at must be in the future.', 'invalid_expires_at');
@@ -194,9 +221,18 @@ final readonly class ReleaseOperations implements DriveExtension
                 if (($revisionArg === null || $input->recipientSubject !== null) && ($abilities[Ability::Edit->value] ?? false) !== true) {
                     throw PermissionDeniedException::forAbility(Ability::Edit->value);
                 }
-                $this->assertExportAllowed($nodeSnap->id, $input->format->value);
+                $this->assertExportAllowed($nodeSnap->id, $formatName);
 
                 $docMeta = $this->lookup->documentForNode($nodeSnap->id);
+                if ($renderers->resolve($docMeta['type'], $formatName) === null) {
+                    if ($docMeta['type'] !== 'vaulter/rich-text') {
+                        throw ExchangeException::unsupportedDocument('unsupported_document_type');
+                    }
+                    if (! $builtinRichTextEnabled) {
+                        throw ExchangeException::formatDisabled($formatName);
+                    }
+                }
+
                 $docs = $this->documents->in($drive);
 
                 if ($revisionArg === null) {
@@ -211,8 +247,14 @@ final readonly class ReleaseOperations implements DriveExtension
                 if ($revisionMeta === null) {
                     throw ExchangeException::sourceUnavailable('revision_not_found');
                 }
-                if ($targetSnap->type !== 'vaulter/rich-text') {
-                    throw ExchangeException::unsupportedDocument('unsupported_document_type');
+                $customRenderer = $renderers->resolve($targetSnap->type, $formatName);
+                if ($customRenderer === null) {
+                    if ($targetSnap->type !== 'vaulter/rich-text') {
+                        throw ExchangeException::unsupportedDocument('unsupported_document_type');
+                    }
+                    if (! $builtinRichTextEnabled) {
+                        throw ExchangeException::formatDisabled($formatName);
+                    }
                 }
 
                 $docArray = $targetSnap->content->toArray();
@@ -273,13 +315,6 @@ final readonly class ReleaseOperations implements DriveExtension
 
                 // Current discussions and section metadata can belong to a newer draft.
                 $fixedProjection = $input->approvalId !== null || $input->recipientSubject !== null;
-                $sections = $fixedProjection ? [] : (isset($input->options['sections'])
-                    ? self::listOfStringMaps($input->options['sections'])
-                    : $this->reviewState->loadSections($docMeta['id'], $revisionMeta->epoch));
-                $discussions = $fixedProjection ? [] : (isset($input->options['discussions'])
-                    ? self::listOfStringMaps($input->options['discussions'])
-                    : $this->reviewState->loadDiscussions($drive, $nodeSnap->id, $docMeta['id'], $revisionMeta->epoch));
-
                 $runtimeOptions = $input->options;
                 if ($fixedProjection) {
                     $runtimeOptions['projection'] = 'original';
@@ -291,37 +326,70 @@ final readonly class ReleaseOperations implements DriveExtension
                     $runtimeOptions['title'] = $input->title;
                 }
 
-                $exportResult = $this->runtime->exportDocx(
-                    document: $docArray,
-                    profileId: $profileId,
-                    sourceMarker: $sourceMarker,
-                    discussions: $discussions,
-                    options: $runtimeOptions,
-                    sections: $sections,
-                );
+                $usedBuiltinPdfRenderer = false;
+                if ($customRenderer !== null) {
+                    $rendered = $customRenderer->render(new ReleaseArtifactRenderRequest(
+                        documentType: $targetSnap->type,
+                        format: $formatName,
+                        profileId: $profileId,
+                        content: $docArray,
+                        sourceMarker: $sourceMarker,
+                        resolvedSources: $resolvedSources,
+                        options: $runtimeOptions,
+                        title: $input->title,
+                    ));
+                    if (strlen($rendered->bytes) > $this->options->maxExportBytes) {
+                        throw ExchangeException::zipLimitExceeded('export_size_limit');
+                    }
+                    $artifactBytes = $rendered->bytes;
+                    $artifactSha256 = hash('sha256', $artifactBytes);
+                    if (! hash_equals($artifactSha256, $rendered->sha256)) {
+                        throw ExchangeException::sourceUnavailable('artifact_digest_mismatch');
+                    }
+                    $converterVersion = $rendered->converterVersion;
+                    $templateVersion = $rendered->templateVersion;
+                    $docxSha256 = $rendered->sourceArtifactSha256;
+                } else {
+                    $sections = $fixedProjection ? [] : (isset($input->options['sections'])
+                        ? self::listOfStringMaps($input->options['sections'])
+                        : $this->reviewState->loadSections($docMeta['id'], $revisionMeta->epoch));
+                    $discussions = $fixedProjection ? [] : (isset($input->options['discussions'])
+                        ? self::listOfStringMaps($input->options['discussions'])
+                        : $this->reviewState->loadDiscussions($drive, $nodeSnap->id, $docMeta['id'], $revisionMeta->epoch));
 
-                if ($exportResult->blocked || $exportResult->docxBytes === null) {
-                    throw ExchangeException::profileBlocked('release_export_blocked');
-                }
+                    $exportResult = $this->runtime->exportDocx(
+                        document: $docArray,
+                        profileId: $profileId,
+                        sourceMarker: $sourceMarker,
+                        discussions: $discussions,
+                        options: $runtimeOptions,
+                        sections: $sections,
+                    );
 
-                $this->assertRenderedWorkbooks($resolvedSources, $exportResult->report);
-                $artifactBytes = $exportResult->docxBytes;
-                $artifactSha256 = hash('sha256', $artifactBytes);
-                if ($exportResult->docxSha256 !== null && ! hash_equals($artifactSha256, $exportResult->docxSha256)) {
-                    throw ExchangeException::sourceUnavailable('artifact_digest_mismatch');
-                }
-                $docxSha256 = $artifactSha256;
-                $converterVersion = $renderer?->converterVersion;
-                $templateVersion = $renderer?->templateVersion;
-                if ($renderer !== null) {
-                    $pdf = $renderer->convert($artifactBytes, $artifactSha256, $runtimeOptions);
-                    $artifactBytes = $pdf->bytes;
-                    $artifactSha256 = $pdf->sha256;
-                } elseif ($this->runtime instanceof NodeDocxExchangeRuntime && is_file($this->options->cliPath)) {
-                    $digest = hash_file('sha256', $this->options->cliPath);
-                    if ($digest !== false) {
-                        $converterVersion = 'docx-cli:'.$digest;
-                        $templateVersion = 'builtin:'.$profileId;
+                    if ($exportResult->blocked || $exportResult->docxBytes === null) {
+                        throw ExchangeException::profileBlocked('release_export_blocked');
+                    }
+
+                    $this->assertRenderedWorkbooks($resolvedSources, $exportResult->report);
+                    $artifactBytes = $exportResult->docxBytes;
+                    $artifactSha256 = hash('sha256', $artifactBytes);
+                    if ($exportResult->docxSha256 !== null && ! hash_equals($artifactSha256, $exportResult->docxSha256)) {
+                        throw ExchangeException::sourceUnavailable('artifact_digest_mismatch');
+                    }
+                    $docxSha256 = $artifactSha256;
+                    $converterVersion = $pdfRenderer?->converterVersion;
+                    $templateVersion = $pdfRenderer?->templateVersion;
+                    if ($pdfRenderer !== null) {
+                        $usedBuiltinPdfRenderer = true;
+                        $pdf = $pdfRenderer->convert($artifactBytes, $artifactSha256, $runtimeOptions);
+                        $artifactBytes = $pdf->bytes;
+                        $artifactSha256 = $pdf->sha256;
+                    } elseif ($this->runtime instanceof NodeDocxExchangeRuntime && is_file($this->options->cliPath)) {
+                        $digest = hash_file('sha256', $this->options->cliPath);
+                        if ($digest !== false) {
+                            $converterVersion = 'docx-cli:'.$digest;
+                            $templateVersion = 'builtin:'.$profileId;
+                        }
                     }
                 }
 
@@ -334,8 +402,9 @@ final readonly class ReleaseOperations implements DriveExtension
                     'document_id' => $targetSnap->documentId,
                     'revision_id' => $revisionMeta->id,
                     'content_hash' => $targetSnap->content->contentHash(),
-                    'format' => $input->format->value,
+                    'format' => $formatName,
                     'profile_id' => $profileId,
+                    ...($targetSnap->type === 'vaulter/rich-text' ? [] : ['document_type' => $targetSnap->type]),
                     'sources' => array_map(
                         static fn (ResolvedEmbeddedSource $s): array => [
                             'kind' => $s->sourceKind,
@@ -358,7 +427,7 @@ final readonly class ReleaseOperations implements DriveExtension
 
                 // A concurrent prune or profile change can have won during conversion. Take the same locks as
                 // Documents now and read the actual rows, even under repeatable read.
-                if ($renderer !== null) {
+                if ($usedBuiltinPdfRenderer) {
                     $currentRenderer = PdfRenderer::resolve($this->container, $this->options);
                     if ($currentRenderer === null
                         || $currentRenderer->converterVersion !== $converterVersion
@@ -367,7 +436,7 @@ final readonly class ReleaseOperations implements DriveExtension
                     }
                 }
                 $docs->lockForRelatedWrite($nodeSnap->id);
-                $this->lockRevision($docMeta['id'], $revisionMeta->id, 'vaulter/rich-text');
+                $this->lockRevision($docMeta['id'], $revisionMeta->id, $targetSnap->type);
                 $this->lockWorkbookSources($drive, $resolvedSources);
                 $holdId = $input->approvalId === null ? null
                     : $approval->hold($input->approvalId, $revisionMeta, $resolvedSources, lock: true);
@@ -416,7 +485,7 @@ final readonly class ReleaseOperations implements DriveExtension
     public function download(NodeSnapshot|string|int $document, string $releaseId): ExchangeDownloadData
     {
         $nodeId = self::nodeIdOf($document);
-        [$release, $documentName] = $this->authorizeDownload($nodeId, $releaseId);
+        [$release, $documentName, $documentType] = $this->authorizeDownload($nodeId, $releaseId);
         $stream = $this->blobs->read($release->artifactBlobId);
         if (! is_resource($stream)) {
             throw ExchangeException::sourceUnavailable('release_blob_missing');
@@ -428,7 +497,7 @@ final readonly class ReleaseOperations implements DriveExtension
             if ($current->artifactBlobId !== $release->artifactBlobId || $current->artifactSha256 !== $release->artifactSha256) {
                 throw ExchangeException::sourceUnavailable('release_changed');
             }
-        } catch (\Throwable $error) {
+        } catch (Throwable $error) {
             fclose($stream);
 
             throw $error;
@@ -437,17 +506,20 @@ final readonly class ReleaseOperations implements DriveExtension
         $baseName = pathinfo($release->title ?? $documentName, PATHINFO_FILENAME);
         $cleaned = preg_replace('/[^A-Za-z0-9._-]+/', '-', $baseName);
         $safeBase = is_string($cleaned) && $cleaned !== '' ? $cleaned : 'release';
-        $mimeType = $release->format === ExchangeFormat::Pdf ? 'application/pdf' : self::DOCX_MIME;
+        $formatName = $release->formatName();
+        $renderers = $this->artifactRenderers();
+        $mimeType = $renderers->mimeTypeForFormat($formatName, $documentType);
+        $extension = $renderers->extensionForFormat($formatName, $documentType);
 
         return new ExchangeDownloadData(
             stream: $stream,
-            filename: $safeBase.'.'.$release->format->value,
+            filename: $safeBase.'.'.$extension,
             mimeType: $mimeType,
             sha256: $release->artifactSha256,
         );
     }
 
-    /** @return array{DocumentReleaseData, string} */
+    /** @return array{DocumentReleaseData, string, string} */
     private function authorizeDownload(string $document, string $releaseId): array
     {
         $drive = $this->drive();
@@ -474,14 +546,16 @@ final readonly class ReleaseOperations implements DriveExtension
             throw ExchangeException::releaseNotFound($releaseId);
         }
 
-        if (! in_array($release->format->value, $this->options->formats, true)) {
-            throw ExchangeException::formatDisabled($release->format->value);
+        $formatName = $release->formatName();
+        if (! in_array($formatName, $this->options->formats, true)
+            && ! $this->artifactRenderers()->has($docMeta['type'], $formatName)) {
+            throw ExchangeException::formatDisabled($formatName);
         }
-        $this->assertExportAllowed($nodeSnap->id, $release->format->value);
+        $this->assertExportAllowed($nodeSnap->id, $formatName);
 
         $this->assertSources($release, 'download');
 
-        return [$release, $nodeSnap->name];
+        return [$release, $nodeSnap->name, $docMeta['type']];
     }
 
     public function revoke(
@@ -539,17 +613,87 @@ final readonly class ReleaseOperations implements DriveExtension
             && $release->expiresAt !== null && $release->expiresAt > Carbon::now()->toImmutable();
     }
 
-    private function canReadSources(DocumentReleaseData $release): bool
+    /**
+     * Batch-evaluate source readability across a listing page, avoiding per-release N+1 ACL lookups.
+     *
+     * @param  list<DocumentReleaseData>  $releases
+     * @return list<DocumentReleaseData>
+     */
+    private function filterReadableReleases(array $releases): array
     {
-        foreach ($release->sources as $source) {
-            if (! $this->sourceAccess->allowsSource(
-                $this->context, $source->sourceKind, $source->sourceNodeId, $source->sourceRevisionId, $source->sourceSelector,
-            )) {
-                return false;
+        if ($releases === []) {
+            return [];
+        }
+
+        /** @var array<string, array{sourceKind: string, sourceNodeId: string, sourceRevisionId: ?string, sourceSelector: array<string, mixed>}> $uniqueSources */
+        $uniqueSources = [];
+        /** @var array<string, list<string>> $releaseSourceKeys */
+        $releaseSourceKeys = [];
+        foreach ($releases as $release) {
+            $keys = [];
+            foreach ($release->sources as $source) {
+                $key = CanonicalJson::sha256Hex([
+                    $source->sourceKind,
+                    $source->sourceNodeId,
+                    $source->sourceRevisionId,
+                    $source->sourceSelector,
+                ]);
+                $keys[] = $key;
+                if (! isset($uniqueSources[$key])) {
+                    $uniqueSources[$key] = [
+                        'sourceKind' => $source->sourceKind,
+                        'sourceNodeId' => $source->sourceNodeId,
+                        'sourceRevisionId' => $source->sourceRevisionId,
+                        'sourceSelector' => $source->sourceSelector,
+                    ];
+                }
+            }
+            $releaseSourceKeys[$release->id] = $keys;
+        }
+
+        if ($uniqueSources === []) {
+            return $releases;
+        }
+
+        if ($this->sourceAccess instanceof BatchEmbeddedSourceAccessPolicy) {
+            $allowedByKey = $this->sourceAccess->allowsSources($this->context, $uniqueSources);
+        } else {
+            $allowedByKey = [];
+            foreach ($uniqueSources as $key => $source) {
+                $allowedByKey[$key] = $this->sourceAccess->allowsSource(
+                    $this->context,
+                    $source['sourceKind'],
+                    $source['sourceNodeId'],
+                    $source['sourceRevisionId'],
+                    $source['sourceSelector'],
+                );
             }
         }
 
-        return true;
+        $visible = [];
+        foreach ($releases as $release) {
+            $readable = true;
+            foreach ($releaseSourceKeys[$release->id] as $key) {
+                if (($allowedByKey[$key] ?? false) !== true) {
+                    $readable = false;
+                    break;
+                }
+            }
+            if ($readable) {
+                $visible[] = $release;
+            }
+        }
+
+        return $visible;
+    }
+
+    private function canReadSources(DocumentReleaseData $release): bool
+    {
+        if ($release->sources === []) {
+            return true;
+        }
+
+        return $this->filterReadableReleases([$release]) !== [];
     }
 
     private function assertSources(DocumentReleaseData $release, string $operation): void
@@ -673,6 +817,18 @@ final readonly class ReleaseOperations implements DriveExtension
         if ($policy !== null && ! $policy->allowsExport($this->context, $nodeId, $format)) {
             throw PermissionDeniedException::forAction('exchange.export');
         }
+    }
+
+    private function artifactRenderers(): ReleaseArtifactRendererRegistry
+    {
+        if ($this->artifactRenderers !== null) {
+            return $this->artifactRenderers;
+        }
+        if ($this->container->bound(ReleaseArtifactRendererRegistry::class)) {
+            return $this->container->make(ReleaseArtifactRendererRegistry::class);
+        }
+
+        return new ReleaseArtifactRendererRegistry;
     }
 
     private function protectionPolicy(): ?ContentProtectionPolicy

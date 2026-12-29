@@ -84,7 +84,7 @@ final readonly class RevisionPinController
 
         $from = $validated['from'];
         $rawTo = $validated['to'] ?? null;
-        $to = ($rawTo === null || $rawTo === '' || $rawTo === 'working') ? null : $rawTo;
+        $to = (in_array($rawTo, [null, '', 'working'], true)) ? null : $rawTo;
 
         $drive = ReviewDriveHandle::fromContext($this->vaulter, $this->contexts->resolve($request, $node));
         $compare = $this->review->pins($drive)->compare($node, $from, $to);

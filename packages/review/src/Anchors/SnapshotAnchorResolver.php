@@ -102,7 +102,7 @@ final readonly class SnapshotAnchorResolver
         [$from, $to] = $bounds;
 
         if ($oldText === $newText) {
-            return $this->sameText($anchor, $oldText, $from, $to);
+            return $this->sameText($anchor, $oldText, $to);
         }
 
         $newUnits = $this->toUtf16Units($newText);
@@ -459,7 +459,7 @@ final readonly class SnapshotAnchorResolver
         return $offsets;
     }
 
-    private function sameText(CommentAnchorData $anchor, string $text, int $from, int $to): SnapshotResolutionResult
+    private function sameText(CommentAnchorData $anchor, string $text, int $to): SnapshotResolutionResult
     {
         if ($to > self::utf16Length($text)) {
             return $this->detach($anchor);

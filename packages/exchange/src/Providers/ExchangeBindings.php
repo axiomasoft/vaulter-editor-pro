@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\EditorPro\Exchange\Providers;
 
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Foundation\Application;
@@ -13,6 +14,7 @@ use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Contracts\DocumentTemplateRenderer;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
+use Vaulter\EditorPro\Contracts\ReleaseArtifactRenderer;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\BeforeArtifactLinkHook;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
@@ -36,9 +38,11 @@ use Vaulter\EditorPro\Exchange\Runtime\ConfigAuthActorResolver;
 use Vaulter\EditorPro\Exchange\Runtime\DocxTemplateRenderer;
 use Vaulter\EditorPro\Exchange\Runtime\LegacyImportRegistry;
 use Vaulter\EditorPro\Exchange\Runtime\NodeDocxExchangeRuntime;
+use Vaulter\EditorPro\Exchange\Runtime\ReleaseArtifactRendererRegistry;
 use Vaulter\EditorPro\Exchange\Security\DocxZipArchiveGuard;
 use Vaulter\EditorPro\Review\Contracts\ApprovedLayoutStore;
 use Vaulter\EditorPro\Review\Contracts\PendingSuggestionReservations;
+use Vaulter\Kernel;
 use Vaulter\Modules\ModuleBindings;
 
 /** Container bindings and configuration validator for `vaulter.exchange`. */
@@ -67,6 +71,25 @@ final class ExchangeBindings implements ModuleBindings
 
         $app->scoped(DocxZipArchiveGuard::class);
         $app->scoped(LegacyImportRegistry::class);
+        $app->scoped(ReleaseArtifactRendererRegistry::class, static function (Container $container): ReleaseArtifactRendererRegistry {
+            $registry = new ReleaseArtifactRendererRegistry;
+            if ($container->bound(Kernel::class)) {
+                foreach ($container->make(Kernel::class)->extensions()->resolve(ReleaseArtifactRenderer::class) as $renderer) {
+                    $registry->register($renderer);
+                }
+            }
+            if ($container instanceof IlluminateContainer) {
+                foreach ([ReleaseArtifactRendererRegistry::TAG, ReleaseArtifactRenderer::class] as $tag) {
+                    foreach ($container->tagged($tag) as $renderer) {
+                        if ($renderer instanceof ReleaseArtifactRenderer) {
+                            $registry->register($renderer);
+                        }
+                    }
+                }
+            }
+
+            return $registry;
+        });
         $app->scoped(ExchangeLookup::class);
         $app->scoped(ExchangeJobRepository::class);
         $app->scoped(ExchangeJobRevisionProtection::class);

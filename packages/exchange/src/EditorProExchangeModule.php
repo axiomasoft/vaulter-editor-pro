@@ -21,6 +21,7 @@ use Packman\Plugins\Laravel\PluginRegistrar;
 use Vaulter\Contracts\Routing\RouteLabelSource;
 use Vaulter\Documents\Contracts\RevisionPruneProtection;
 use Vaulter\Drive\Contracts\DriveExtension;
+use Vaulter\EditorPro\Contracts\ReleaseArtifactRenderer;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Doctor\DocxRuntimeCheck;
 use Vaulter\EditorPro\Exchange\Errors\ExchangeProblemDefinitions;
@@ -37,7 +38,9 @@ use Vaulter\EditorPro\Exchange\Schema\ExchangeSchema;
 use Vaulter\EditorPro\Exchange\Schema\ExchangeSchemaSets;
 use Vaulter\Events\EventSink;
 use Vaulter\Modules\Activation;
+use Vaulter\Modules\Cardinality;
 use Vaulter\Modules\PluginModuleSpec;
+use Vaulter\Modules\SlotKind;
 use Vaulter\Modules\WithModuleRuntime;
 
 /**
@@ -131,6 +134,18 @@ final class EditorProExchangeModule implements ExtensionPlugin, WithConfiguratio
     public function problemProviders(): array
     {
         return [ExchangeProblemDefinitions::class];
+    }
+
+    /** @return array<class-string, array{kind: string, cardinality?: string}> */
+    #[Override]
+    public function definedSlots(): array
+    {
+        return [
+            ReleaseArtifactRenderer::class => [
+                'kind' => SlotKind::Handler->value,
+                'cardinality' => Cardinality::Many->value,
+            ],
+        ];
     }
 
     /** @return list<array{slot: class-string, id: string, implementation: class-string, priority?: int, key?: string|null}> */

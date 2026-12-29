@@ -48,10 +48,7 @@ final readonly class DocxZipArchiveGuard
             throw ExchangeException::unsafeArchive('not_a_zip');
         }
 
-        $tmp = tempnam(sys_get_temp_dir(), 'vedx_');
-        if ($tmp === false) {
-            throw ExchangeException::runtimeFailed('temp_file_failed');
-        }
+        $tmp = $this->createTempFile();
 
         try {
             CheckedStream::writeFile($tmp, $bytes);
@@ -70,6 +67,20 @@ final readonly class DocxZipArchiveGuard
         } finally {
             @unlink($tmp);
         }
+    }
+
+    private function createTempFile(): string
+    {
+        $tmp = tempnam(sys_get_temp_dir(), 'vedx_');
+        if ($tmp === false) {
+            throw ExchangeException::runtimeFailed('temp_file_failed');
+        }
+        if (! @chmod($tmp, 0o600)) {
+            @unlink($tmp);
+            throw ExchangeException::runtimeFailed('temp_file_failed');
+        }
+
+        return $tmp;
     }
 
     private function inspectArchive(ZipArchive $zip): void
@@ -199,7 +210,7 @@ final readonly class DocxZipArchiveGuard
         if ($mode === self::S_IFLNK) {
             throw ExchangeException::unsafeArchive('zip_symlink', $name);
         }
-        if ($mode !== 0 && $mode !== self::S_IFREG && $mode !== self::S_IFDIR) {
+        if (! in_array($mode, [0, self::S_IFREG, self::S_IFDIR], true)) {
             throw ExchangeException::unsafeArchive('zip_special_file', $name);
         }
     }

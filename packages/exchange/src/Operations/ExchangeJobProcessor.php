@@ -130,7 +130,9 @@ final readonly class ExchangeJobProcessor
 
             return $this->jobs->markFailed($jobId, $token, $error->problemCode(), $error->problemDetails());
         } catch (NodeNotFoundException|PermissionDeniedException|ProfileRestrictionException $denied) {
-            return $this->jobs->markFailed($jobId, $token, 'permission_denied', ['reason' => $denied->getMessage()]);
+            $reason = $denied instanceof ProfileRestrictionException ? 'profile_restricted' : 'permission_denied';
+
+            return $this->jobs->markFailed($jobId, $token, 'permission_denied', ['reason' => $reason]);
         } catch (Throwable $unexpected) {
             $this->jobs->releaseLeaseToQueued($jobId, $token);
             throw $unexpected;

@@ -13,12 +13,16 @@ use Vaulter\Configuration\TenancyOptions;
 use Vaulter\Contracts\Tenancy\TenantResolver;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
+use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Contracts\ExchangeActorResolver;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeExportResult;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeImportResult;
+use Vaulter\EditorPro\Exchange\Data\RegisterExchangeJobInput;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
@@ -219,4 +223,81 @@ it('fails closed on missing, central or foreign Packman host scopes without hydr
     $host->scope = new ScopeRef($worker->tenantId);
     $worker->failed(new RuntimeException('exhausted'));
     expect($jobs->findById($worker->jobId)?->state)->toBe(ExchangeJobState::Failed);
+});
+
+it('redacts raw exception messages when access is revoked or the node disappears before processing', function (): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+
+    $owner = AccessTestHelpers::user(1);
+    $reader = AccessTestHelpers::user(2);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $ownerDrive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $docNode = app(DocumentsManager::class)->in($ownerDrive)->create('redacted-diagnostics', 'vaulter/rich-text', [
+        'type' => 'doc',
+        'content' => [['type' => 'paragraph', 'attrs' => ['blockId' => 'blk_p1'], 'content' => [['type' => 'text', 'text' => 'Confidential']]]],
+    ]);
+    $grant = AccessTestHelpers::grant($docNode, RoleRegistry::READER, subjectId: 2);
+
+    $readerDrive = app(Vaulter::class)->drive($storage)->actingAs($reader);
+    $exchange = app(ExchangeManager::class);
+
+    // Job 1: reader loses permission before worker processes -> raw exception message must NOT be stored.
+    $job1 = $exchange->forDrive($readerDrive)->register($docNode, new RegisterExchangeJobInput(
+        requestKey: 'redact-perm-denied',
+        kind: ExchangeJobKind::Export,
+        format: ExchangeFormat::Docx,
+    ))['job'];
+    $ownerDrive->access()->revoke($docNode->id, $grant->id);
+
+    $processed1 = $exchange->forDrive($readerDrive)->process($job1->id);
+    expect($processed1?->state)->toBe(ExchangeJobState::Failed)
+        ->and($processed1?->errorCode)->toBe('permission_denied')
+        ->and($processed1?->diagnosticsReport)->toBe(['reason' => 'permission_denied']);
+
+    // Job 2: owner trashes node before worker processes -> raw node ID / message must NOT be stored.
+    $job2 = $exchange->forDrive($ownerDrive)->register($docNode, new RegisterExchangeJobInput(
+        requestKey: 'redact-node-trashed',
+        kind: ExchangeJobKind::Export,
+        format: ExchangeFormat::Docx,
+    ))['job'];
+    $ownerDrive->nodes()->trash($docNode->id);
+
+    $processed2 = $exchange->forDrive($ownerDrive)->process($job2->id);
+    expect($processed2?->state)->toBe(ExchangeJobState::Failed)
+        ->and($processed2?->errorCode)->toBe('permission_denied')
+        ->and($processed2?->diagnosticsReport)->toBe(['reason' => 'permission_denied']);
+
+    // Job 3: ProfileRestrictionException persists generic 'profile_restricted' without raw message.
+    $ownerDrive->trash()->restore($docNode->id);
+    $job3 = $exchange->forDrive($ownerDrive)->register($docNode, new RegisterExchangeJobInput(
+        requestKey: 'redact-profile-restricted',
+        kind: ExchangeJobKind::Export,
+        format: ExchangeFormat::Docx,
+    ))['job'];
+    app()->forgetScopedInstances();
+    app()->instance(DocxExchangeRuntime::class, new class implements DocxExchangeRuntime
+    {
+        public function importDocx(string $docxBytes, string $profileId, ?array $sourceMarker = null, array $options = []): ExchangeRuntimeImportResult
+        {
+            throw ProfileRestrictionException::forOperation('secret-internal-op-name');
+        }
+
+        public function exportDocx(
+            array $document,
+            string $profileId,
+            ?array $sourceMarker = null,
+            array $discussions = [],
+            array $options = [],
+            array $sections = [],
+            array $revisions = [],
+        ): ExchangeRuntimeExportResult {
+            throw ProfileRestrictionException::forOperation('secret-internal-op-name');
+        }
+    });
+
+    $processed3 = app(ExchangeManager::class)->forDrive($ownerDrive)->process($job3->id);
+    expect($processed3?->state)->toBe(ExchangeJobState::Failed)
+        ->and($processed3?->errorCode)->toBe('permission_denied')
+        ->and($processed3?->diagnosticsReport)->toBe(['reason' => 'profile_restricted']);
 });

@@ -20,7 +20,7 @@ use Vaulter\Idempotency\ResourceRef;
 use Vaulter\Support\Identity;
 
 /**
- * Re-authorizes idempotent replay for review comment mutations (`add`, `reopen`, `reanchor`).
+ * Re-authorizes idempotent replay for review comment mutations (`add`, `edit`, `archive`, `resolve`, `reopen`, `reanchor`).
  */
 #[Internal]
 final class ReviewCommentReplayAuthorizer implements ReplayAuthorizer
@@ -32,6 +32,8 @@ final class ReviewCommentReplayAuthorizer implements ReplayAuthorizer
     public const string VERB_EDIT = 'edit';
 
     public const string VERB_ARCHIVE = 'archive';
+
+    public const string VERB_RESOLVE = 'resolve';
 
     public const string VERB_REOPEN = 'reopen';
 

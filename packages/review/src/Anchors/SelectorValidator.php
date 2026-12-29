@@ -8,12 +8,12 @@ use JsonException;
 use Packman\Attributes\Internal;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
 use Vaulter\EditorPro\Review\Data\CommentAnchorInput;
-use Vaulter\EditorPro\Review\Enums\SelectorKind;
 use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
 
 /**
- * Validates and canonicalizes `snapshot_utf16` and `yjs_relative` anchor payloads,
- * enforcing SQL bounds, JSON depth/size limits, strict `assoc` polarity, and anti-spoofing rules.
+ * Validates and canonicalizes comment anchor payloads via {@see AnchorSelectorRegistry},
+ * enforcing SQL bounds, JSON depth/size limits, and anti-spoofing rules across built-in
+ * and Office-contributed selector codecs.
  */
 #[Internal]
 final readonly class SelectorValidator
@@ -32,7 +32,10 @@ final readonly class SelectorValidator
         'resolved_at',
     ];
 
-    public function __construct(private ReviewOptions $options) {}
+    public function __construct(
+        private ReviewOptions $options,
+        private ?AnchorSelectorRegistry $registry = null,
+    ) {}
 
     /** @return array<string, mixed> sanitized canonical selector payload */
     public function validateAndNormalize(CommentAnchorInput $input): array
@@ -57,10 +60,21 @@ final readonly class SelectorValidator
         $this->assertJsonBounds($input->selectorPayload);
         $this->assertNoSpoofKeys($input->selectorPayload);
 
-        return match ($input->selectorKind) {
-            SelectorKind::SnapshotUtf16 => $this->normalizeSnapshotPayload($input->selectorPayload, $input->blockId),
-            SelectorKind::YjsRelative => $this->normalizeYjsPayload($input->selectorPayload, $input->blockId),
-        };
+        $kind = $input->selectorKindName();
+        $registry = $this->registry ?? AnchorSelectorRegistry::withBuiltins();
+        $codec = $registry->forKind($kind);
+        if ($codec === null) {
+            throw InvalidAnchorSelectorException::because(
+                sprintf('Unsupported selector_kind "%s".', $kind),
+                'unsupported_selector_kind',
+            );
+        }
+
+        $normalized = $codec->validateAndNormalize($input->selectorPayload, $input->blockId);
+        $this->assertJsonBounds($normalized);
+        $this->assertNoSpoofKeys($normalized);
+
+        return $normalized;
     }
 
     /** @param array<string, mixed> $payload */
@@ -101,83 +115,5 @@ final readonly class SelectorValidator
                 $this->assertNoSpoofKeys($value);
             }
         }
-    }
-
-    /**
-     * @param  array<string, mixed>  $payload
-     * @return array<string, mixed>
-     */
-    private function normalizeSnapshotPayload(array $payload, string $blockId): array
-    {
-        $from = $payload['from_utf16'] ?? null;
-        $to = $payload['to_utf16'] ?? null;
-        if (! is_int($from) || ! is_int($to) || $from < 0 || $to <= $from) {
-            throw InvalidAnchorSelectorException::because(
-                'snapshot_utf16 requires integers from_utf16 >= 0 and to_utf16 > from_utf16.',
-                'invalid_utf16_bounds',
-            );
-        }
-
-        $prefix = $payload['prefix'] ?? '';
-        $suffix = $payload['suffix'] ?? '';
-        if (! is_string($prefix) || ! is_string($suffix)) {
-            throw InvalidAnchorSelectorException::because('prefix and suffix must be strings when provided.', 'invalid_context');
-        }
-        if (strlen($prefix) > 512 || strlen($suffix) > 512) {
-            throw InvalidAnchorSelectorException::because('prefix and suffix must each be at most 512 bytes.', 'context_too_large');
-        }
-
-        return [
-            'schema' => 1,
-            'block_id' => $blockId,
-            'from_utf16' => $from,
-            'to_utf16' => $to,
-            'prefix' => $prefix,
-            'suffix' => $suffix,
-        ];
-    }
-
-    /**
-     * @param  array<string, mixed>  $payload
-     * @return array<string, mixed>
-     */
-    private function normalizeYjsPayload(array $payload, string $blockId): array
-    {
-        $start = $payload['start'] ?? null;
-        $end = $payload['end'] ?? null;
-        if (! is_array($start) || ! is_array($end)) {
-            throw InvalidAnchorSelectorException::because('yjs_relative requires start and end relative position objects.', 'missing_yjs_bounds');
-        }
-
-        $startRel = $start['rel'] ?? null;
-        $endRel = $end['rel'] ?? null;
-        if (! is_string($startRel) || $startRel === '' || ! is_string($endRel) || $endRel === '') {
-            throw InvalidAnchorSelectorException::because('start.rel and end.rel must be non-empty base64 strings.', 'invalid_yjs_rel');
-        }
-        if (base64_decode($startRel, true) === false || base64_decode($endRel, true) === false) {
-            throw InvalidAnchorSelectorException::because('start.rel and end.rel must be valid base64.', 'invalid_base64');
-        }
-
-        // The start boundary sticks to the character after it (assoc 0) and the end boundary to the character
-        // before it (assoc -1), so text typed at either edge of the range does not widen the comment.
-        if (($start['assoc'] ?? null) !== 0 || ($end['assoc'] ?? null) !== -1) {
-            throw InvalidAnchorSelectorException::because(
-                'yjs_relative requires start.assoc === 0 and end.assoc === -1 to prevent boundary expansion.',
-                'invalid_yjs_assoc',
-            );
-        }
-
-        return [
-            'schema' => 1,
-            'block_id' => $blockId,
-            'start' => [
-                'rel' => $startRel,
-                'assoc' => 0,
-            ],
-            'end' => [
-                'rel' => $endRel,
-                'assoc' => -1,
-            ],
-        ];
     }
 }

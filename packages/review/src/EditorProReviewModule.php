@@ -23,8 +23,14 @@ use Vaulter\Documents\Contracts\RevisionPruneProtection;
 use Vaulter\Documents\Contracts\SnapshotWriteHook;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\EditorPro\Review\Anchors\SnapshotAnchorReconciler;
+use Vaulter\EditorPro\Review\Anchors\SnapshotUtf16SelectorCodec;
+use Vaulter\EditorPro\Review\Anchors\YjsRelativeSelectorCodec;
+use Vaulter\EditorPro\Review\Approvals\WorkbookApprovalSourceVerifier;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
+use Vaulter\EditorPro\Review\Contracts\AnchorSelectorCodec;
+use Vaulter\EditorPro\Review\Contracts\ApprovalSourceVerifier;
 use Vaulter\EditorPro\Review\Enums\ReviewEventType;
+use Vaulter\EditorPro\Review\Enums\SelectorKind;
 use Vaulter\EditorPro\Review\Errors\ReviewProblemDefinitions;
 use Vaulter\EditorPro\Review\Http\Problems\ReviewProblemCodes;
 use Vaulter\EditorPro\Review\Http\Support\ReviewRouteLabels;
@@ -42,7 +48,9 @@ use Vaulter\EditorPro\Review\Schema\ReviewSchemaSets;
 use Vaulter\EditorPro\Review\Sinks\RestoreAnchorTransitionSink;
 use Vaulter\Events\EventSink;
 use Vaulter\Modules\Activation;
+use Vaulter\Modules\Cardinality;
 use Vaulter\Modules\PluginModuleSpec;
+use Vaulter\Modules\SlotKind;
 use Vaulter\Modules\WithModuleRuntime;
 
 /**
@@ -139,6 +147,18 @@ final class EditorProReviewModule implements ExtensionPlugin, WithConfiguration,
         return [ReviewProblemDefinitions::class];
     }
 
+    /** @return array<class-string, array{kind: string, cardinality?: string}> */
+    #[Override]
+    public function definedSlots(): array
+    {
+        $handler = ['kind' => SlotKind::Handler->value, 'cardinality' => Cardinality::Many->value];
+
+        return [
+            ApprovalSourceVerifier::class => $handler,
+            AnchorSelectorCodec::class => $handler,
+        ];
+    }
+
     /** @return list<array{slot: class-string, id: string, implementation: class-string, priority?: int, key?: string|null}> */
     #[Override]
     public function slotContributions(): array
@@ -154,6 +174,9 @@ final class EditorProReviewModule implements ExtensionPlugin, WithConfiguration,
             ['slot' => SnapshotWriteHook::class, 'id' => 'review.snapshot-anchors', 'implementation' => SnapshotAnchorReconciler::class, 'key' => 'review'],
             ['slot' => RevisionPruneProtection::class, 'id' => 'review.revision-pins', 'implementation' => RevisionPinRepository::class, 'key' => 'review.revision-pins'],
             ['slot' => RevisionPruneProtection::class, 'id' => 'review.revision-holds', 'implementation' => RevisionHoldRepository::class, 'key' => 'review.revision-holds'],
+            ['slot' => ApprovalSourceVerifier::class, 'id' => 'review.approval-verifier.workbook', 'implementation' => WorkbookApprovalSourceVerifier::class, 'key' => RevisionHoldRepository::WORKBOOK],
+            ['slot' => AnchorSelectorCodec::class, 'id' => 'review.selector-codec.snapshot-utf16', 'implementation' => SnapshotUtf16SelectorCodec::class, 'key' => SelectorKind::SnapshotUtf16->value],
+            ['slot' => AnchorSelectorCodec::class, 'id' => 'review.selector-codec.yjs-relative', 'implementation' => YjsRelativeSelectorCodec::class, 'key' => SelectorKind::YjsRelative->value],
         ];
     }
 

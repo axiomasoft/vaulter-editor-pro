@@ -48,7 +48,7 @@ reported by `php artisan packman:config:validate` and `php artisan vaulter:docto
 | `runtime_timeout_seconds` | — | int | `30` | Timeout of one CLI run. |
 | `runtime_response_bytes` | — | int | 50 MiB | Largest CLI JSON response including the NDJSON delimiter. |
 | `node_heap_mb` | — | int | 512 | V8 old-space cap per converter in MiB. Budget additional memory for buffers, archives, native code and PHP. |
-| `persistent_worker` | — | bool | `false` | Keep one CLI process per request or queue job and talk to it over NDJSON instead of starting Node.js per conversion. Not in the shipped config file; add the key to enable it. |
+| `persistent_worker` | `VAULTER_DOCX_PERSISTENT_WORKER` | bool | `false` | Keep one CLI process per request or queue job and talk to it over NDJSON instead of starting Node.js per conversion. |
 
 The exchange section is read leniently: a missing or invalid value (a non-positive number, an
 empty string) falls back to its default instead of failing validation, and `formats` and

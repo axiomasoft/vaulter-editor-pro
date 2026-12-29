@@ -25,7 +25,7 @@ final readonly class DocumentReleaseData
         public ?string $holdId,
         public ?string $approvalId,
         public ?string $title,
-        public ExchangeFormat $format,
+        public ExchangeFormat|string $format,
         public string $profileId,
         public string $artifactBlobId,
         public string $artifactSha256,
@@ -45,6 +45,13 @@ final readonly class DocumentReleaseData
         public ?string $templateVersion = null,
         public ?string $docxSha256 = null,
     ) {}
+
+    public function formatName(): string
+    {
+        return $this->format instanceof ExchangeFormat
+            ? $this->format->value
+            : $this->format;
+    }
 
     /** A document editor may withdraw a release after losing access to its sources. */
     #[Internal]

@@ -35,7 +35,7 @@ final class CommentAnchorResource extends JsonResource
             'source_position' => $anchor->sourcePosition,
             'schema_version' => $anchor->schemaVersion,
             'block_id' => $anchor->blockId,
-            'selector_kind' => $anchor->selectorKind->value,
+            'selector_kind' => $anchor->selectorKindName(),
             'selector_payload' => $anchor->selectorPayload,
             'quote_text' => $anchor->quoteText,
             'anchor_state' => $anchor->anchorState->value,
