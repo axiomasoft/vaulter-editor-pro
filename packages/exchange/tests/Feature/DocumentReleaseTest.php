@@ -94,6 +94,128 @@ it('allows exactly the approved revision while the assignment is held and keeps 
     expect($download->sha256)->toBe($release->artifactSha256);
 });
 
+final class ReleaseTestPdfExporter implements VerifiedDocumentPdfExporter
+{
+    public ?int $level = null;
+
+    public function __construct(private readonly Closure $duringExport) {}
+
+    public function converterVersion(): string
+    {
+        return 'test-pdf/1';
+    }
+
+    public function templateVersion(): string
+    {
+        return 'test-template/1';
+    }
+
+    public function export(PdfExportRequest $request): PdfExportResult
+    {
+        $this->level = DB::transactionLevel();
+        ($this->duringExport)();
+        $bytes = "%PDF-1.4\n%%EOF\n";
+
+        return new PdfExportResult($bytes, hash('sha256', $bytes));
+    }
+}
+
+it('preserves revision history when implicit release rendering fails at the retention limit', function (): void {
+    config()->set('vaulter-documents.revisions.limit', 1);
+    config()->set('vaulter-editor-pro-exchange.formats', ['docx', 'pdf']);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $text = $docs->create('Retention');
+    $previous = $docs->snapshot($text, 'Keep me');
+    $docs->update($text, ['type' => 'doc', 'content' => [[
+        'type' => 'paragraph', 'attrs' => ['blockId' => 'draft'], 'content' => [['type' => 'text', 'text' => 'Draft']],
+    ]]], $previous->stateVersion);
+    $history = static fn () => collect($docs->revisions($text)->items)->pluck('id')->all();
+    $before = $history();
+    expect($before)->toContain($previous->id);
+
+    app()->instance(DocumentPdfExporter::class, new ReleaseTestPdfExporter(
+        static fn (): never => throw ExchangeException::profileBlocked('render_failed'),
+    ));
+    $releases = app(ExchangeManager::class)->releases($drive);
+    expect(fn () => $releases->create($text, null, new CreateReleaseInput(format: ExchangeFormat::Pdf)))
+        ->toThrow(ExchangeException::class, 'render_failed')
+        ->and($history())->toBe($before);
+});
+
+it('rejects a working document changed during release rendering', function (): void {
+    config()->set('vaulter-editor-pro-exchange.formats', ['docx', 'pdf']);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $text = $docs->create('Head race');
+    $version = $docs->content($text)->stateVersion;
+    app()->instance(DocumentPdfExporter::class, new ReleaseTestPdfExporter(static fn () => $docs->update($text, [
+        'type' => 'doc', 'content' => [[
+            'type' => 'paragraph', 'attrs' => ['blockId' => 'edited'], 'content' => [['type' => 'text', 'text' => 'Edited']],
+        ]],
+    ], $version)));
+    $releases = app(ExchangeManager::class)->releases($drive);
+    expect(fn () => $releases->create($text, null, new CreateReleaseInput(format: ExchangeFormat::Pdf)))
+        ->toThrow(ExchangeException::class, 'release_head_changed')
+        ->and(DB::table(app(DatabaseOptions::class)->table('document_releases'))->count())->toBe(0);
+});
+
+it('creates only the winning snapshot when the same key publishes during rendering', function (): void {
+    config()->set('vaulter-editor-pro-exchange.formats', ['docx', 'pdf']);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $text = $docs->create('Receipt race');
+    $before = count($docs->revisions($text)->items);
+    $releases = app(ExchangeManager::class)->releases($drive->withIdempotencyKey('release-race'));
+    $create = static fn () => $releases->create($text, null, new CreateReleaseInput(format: ExchangeFormat::Pdf));
+    $winner = null;
+    $calls = 0;
+    app()->instance(DocumentPdfExporter::class, new ReleaseTestPdfExporter(static function () use (&$calls, &$winner, $create): void {
+        if (++$calls === 1) {
+            $winner = $create();
+        }
+    }));
+
+    $release = $create();
+    expect($release->id)->toBe($winner->id)
+        ->and($create()->id)->toBe($release->id)
+        ->and($calls)->toBe(2)
+        ->and($docs->revisions($text)->items)->toHaveCount($before + 1);
+});
+
+it('converts outside a transaction and refuses publication when the approval hold ends during conversion', function (): void {
+    config()->set('vaulter-editor-pro-exchange.formats', ['docx', 'pdf']);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $text = $docs->create('Approval race');
+    $revision = $docs->snapshot($text, 'Approved');
+    $review = app(ReviewManager::class);
+    $approval = $review->approvals($drive)->bind($text, $revision, new BindRevisionApprovalInput('workflows', 'report', 'user:1'));
+    $workflow = app(Vaulter::class)->drive($storage)->asSystem('workflow');
+    $review->approvals($workflow)->recordOutcome($text, $approval->id, new RecordApprovalOutcomeInput(
+        ApprovalState::Approved, 2, hash('sha256', 'approved'),
+    ));
+
+    $revoke = static fn () => $review->holds($workflow)->release($text, $approval->holdId, true);
+    $renderer = new ReleaseTestPdfExporter($revoke);
+    app()->instance(DocumentPdfExporter::class, $renderer);
+    $releases = app(ExchangeManager::class)->releases($drive);
+    $input = new CreateReleaseInput(format: ExchangeFormat::Pdf, approvalId: $approval->id);
+    expect(fn () => $releases->create($text, $revision, $input))->toThrow(ExchangeException::class, 'approval_unavailable')
+        ->and($renderer->level)->toBe(0)
+        ->and(DB::table(app(DatabaseOptions::class)->table('document_releases'))->count())->toBe(0)
+        ->and(DB::table(app(DatabaseOptions::class)->table('blob_references'))
+            ->where('owner_type', 'editor_pro.release_artifact')->exists())->toBeFalse();
+});
+
 it('creates verifiable DOCX releases with frozen workbook sources, multi-user ACLs, independent pins, prune protection, and revoke', function (): void {
     config()->set('vaulter-documents.revisions.limit', 1);
     config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
