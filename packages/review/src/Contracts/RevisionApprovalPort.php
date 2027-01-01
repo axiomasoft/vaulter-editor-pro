@@ -33,6 +33,12 @@ interface RevisionApprovalPort
         RecordApprovalOutcomeInput $input,
     ): RevisionApprovalData;
 
+    public function releaseRetention(
+        NodeSnapshot|string|int $document,
+        string $approvalId,
+        ?string $reason = null,
+    ): RevisionApprovalData;
+
     /** @return list<RevisionApprovalData> */
     public function list(NodeSnapshot|string|int $document): array;
 

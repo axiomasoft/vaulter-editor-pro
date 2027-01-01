@@ -8,12 +8,17 @@ use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Enums\Access\GrantScope;
+use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
+use Vaulter\EditorPro\Review\Data\RecordApprovalOutcomeInput;
 use Vaulter\EditorPro\Review\Data\TextSuggestionInput;
 use Vaulter\EditorPro\Review\Enums\ApprovalState;
 use Vaulter\EditorPro\Review\Enums\HoldReason;
 use Vaulter\EditorPro\Review\Enums\ReviewEventType;
+use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
+use Vaulter\EditorPro\Review\Exceptions\RevisionApprovalConflictException;
 use Vaulter\EditorPro\Review\ReviewManager;
 use Vaulter\EditorPro\Review\Tests\WithApprovalHttp;
 
@@ -249,3 +254,54 @@ it('keeps a cancelled assignment closed when a late approval arrives', function 
         ->assertJsonPath('data.0.state', 'cancelled')
         ->assertJsonPath('data.0.source_version', 2);
 });
+
+it('reserves direct approval hold release for system actors', function (): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $docs = app(DocumentsManager::class)->in($drive);
+    $node = $docs->create('Protected assignment');
+    $revision = $docs->snapshot($node, 'For approval');
+    $review = app(ReviewManager::class);
+    $approval = $review->approvals($drive)->bind($node, $revision, new BindRevisionApprovalInput('workflow', 'A', 'user:2'));
+    $holds = $review->holds($drive);
+
+    expect(fn () => $holds->release($node, $approval->holdId, true))
+        ->toThrow(function (InvalidAnchorSelectorException $exception): void {
+            expect($exception->problemDetails()['reason'])->toBe('invalid_owner_type');
+        });
+    expect($holds->list($node)[0]->id)->toBe($approval->holdId);
+
+    $system = app(Vaulter::class)->drive($storage)->asSystem('workflow');
+    expect($review->holds($system)->release($node, $approval->holdId))->toBeTrue()
+        ->and($holds->list($node))->toBe([]);
+});
+
+it('requires a terminal decision and decision authority to release assignment retention', function (bool $system): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::WRITER, subjectId: 2);
+    $owner = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $assignee = AccessTestHelpers::user(2);
+    $docs = app(DocumentsManager::class)->in($owner);
+    $node = $docs->create('Decision retention');
+    $revision = $docs->snapshot($node, 'For approval');
+    $review = app(ReviewManager::class);
+    $requester = $review->approvals($owner);
+    $approval = $requester->bind($node, $revision, new BindRevisionApprovalInput('workflow', 'A', $assignee->getMorphClass().':2'));
+    $drive = app(Vaulter::class)->drive($storage);
+    $decider = $review->approvals($system ? $drive->asSystem('workflow') : $drive->actingAs($assignee));
+
+    expect(fn () => $decider->releaseRetention($node, $approval->id))->toThrow(RevisionApprovalConflictException::class);
+    $decider->recordOutcome($node, $approval->id, new RecordApprovalOutcomeInput(
+        ApprovalState::Approved, 2, hash('sha256', 'approved'),
+    ));
+    expect(fn () => $requester->releaseRetention($node, $approval->id))->toThrow(PermissionDeniedException::class);
+    expect($review->holds($owner)->list($node)[0]->id)->toBe($approval->holdId);
+
+    $released = $decider->releaseRetention($node, $approval->id, 'Evidence window ended');
+    expect($released->state)->toBe(ApprovalState::Approved)
+        ->and($review->holds($owner)->list($node))->toBe([])
+        ->and($decider->releaseRetention($node, $approval->id)->id)->toBe($approval->id)
+        ->and(DB::table(app(DatabaseOptions::class)->table('outbox'))->where('type', ReviewEventType::HoldReleased->value)->count())->toBe(1);
+})->with(['assignee' => false, 'system' => true]);

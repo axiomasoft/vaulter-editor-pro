@@ -163,6 +163,21 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
         return $this->hydrate($inserted);
     }
 
+    public function lockForUpdate(int|string $documentId, string|int $nodeId, string $approvalId): RevisionApprovalData
+    {
+        $row = $this->lookup->connection()->table($this->lookup->table('document_revision_approvals'))
+            ->where('id', $approvalId)
+            ->where('document_id', $documentId)
+            ->lockForUpdate()
+            ->first();
+
+        if (! $row instanceof stdClass) {
+            throw RevisionApprovalNotFoundException::forApproval($nodeId, $approvalId);
+        }
+
+        return $this->hydrate($row);
+    }
+
     /**
      * @param  Closure(RevisionApprovalData): void  $authorize
      * @return array{approval: RevisionApprovalData, changed: bool}
@@ -185,24 +200,10 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
         ): array {
             $conn = $this->lookup->connection();
             $table = $this->lookup->table('document_revision_approvals');
-            $row = $conn->table($table)
-                ->where('id', $approvalId)
-                ->where('document_id', $documentId)
-                ->lockForUpdate()
-                ->first();
-
-            if (! $row instanceof stdClass) {
-                throw RevisionApprovalNotFoundException::forApproval($nodeId, $approvalId);
-            }
-
-            $current = $this->hydrate($row);
+            $current = $this->lockForUpdate($documentId, $nodeId, $approvalId);
             $authorize($current);
 
-            $currentVersion = is_numeric($row->source_version ?? null) ? (int) $row->source_version : 0;
-            $currentHash = self::str($row->event_hash ?? null);
-            $currentState = ApprovalState::from(self::str($row->state ?? null, ApprovalState::Pending->value));
-
-            if ($input->sourceVersion === $currentVersion && hash_equals($currentHash, $input->eventHash)) {
+            if ($input->sourceVersion === $current->sourceVersion && hash_equals($current->eventHash, $input->eventHash)) {
                 if ($current->state !== $input->state || $current->decisionNote !== $input->decisionNote
                     || ($input->assigneeSubject !== null && $input->assigneeSubject !== '' && $current->assigneeSubject !== $input->assigneeSubject)) {
                     throw RevisionApprovalConflictException::because(
@@ -213,15 +214,15 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
 
                 return ['approval' => $current, 'changed' => false];
             }
-            if ($input->sourceVersion <= $currentVersion) {
+            if ($input->sourceVersion <= $current->sourceVersion) {
                 throw RevisionApprovalConflictException::because(
-                    sprintf('Outcome source_version [%d] is not newer than stored version [%d].', $input->sourceVersion, $currentVersion),
+                    sprintf('Outcome source_version [%d] is not newer than stored version [%d].', $input->sourceVersion, $current->sourceVersion),
                     'stale_source_version',
                 );
             }
-            if ($currentState->isTerminal()) {
+            if ($current->state->isTerminal()) {
                 throw RevisionApprovalConflictException::because(
-                    sprintf('Approval [%s] is already in terminal state [%s].', $approvalId, $currentState->value),
+                    sprintf('Approval [%s] is already in terminal state [%s].', $approvalId, $current->state->value),
                     'terminal_approval_state',
                 );
             }

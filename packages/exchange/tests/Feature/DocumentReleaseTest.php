@@ -87,7 +87,7 @@ it('allows exactly the approved revision while the assignment is held and keeps 
         )))->toThrow(ExchangeException::class);
     $release = $releases->create($text, $first, $input);
     expect($release->holdId)->toBe($approval->holdId);
-    $review->holds($drive)->release($text, $approval->holdId, true);
+    $review->holds(app(Vaulter::class)->drive($storage)->asSystem('workflow'))->release($text, $approval->holdId, true);
     expect(fn () => $releases->create($text, $first, $input))->toThrow(ExchangeException::class);
     $download = $releases->download($text, $release->id);
     fclose($download->stream);

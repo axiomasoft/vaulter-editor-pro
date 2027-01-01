@@ -200,14 +200,18 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             ->sharedLock()->value('id') !== null;
     }
 
-    public function release(string $holdId, int|string $documentId, string $releasedBySubject): ?RevisionHoldData
-    {
+    public function release(
+        string $holdId,
+        int|string $documentId,
+        string $releasedBySubject,
+        bool $allowApproval = false,
+    ): ?RevisionHoldData {
         if (! $this->lookup->fitsKey($documentId)) {
             return null;
         }
 
         /** @var ?RevisionHoldData $result */
-        $result = $this->database->transaction(function () use ($holdId, $documentId, $releasedBySubject): ?RevisionHoldData {
+        $result = $this->database->transaction(function () use ($holdId, $documentId, $releasedBySubject, $allowApproval): ?RevisionHoldData {
             $conn = $this->lookup->connection();
             $table = $this->lookup->table('document_revision_holds');
             $row = $conn->table($table)
@@ -219,6 +223,10 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
 
             if (! $row instanceof stdClass) {
                 return null;
+            }
+
+            if (! $allowApproval && $row->owner_type === 'review.approval') {
+                throw InvalidAnchorSelectorException::because('Assignment holds belong to the approval binding.', 'invalid_owner_type');
             }
 
             $nowDb = $this->lookup->dbNow();

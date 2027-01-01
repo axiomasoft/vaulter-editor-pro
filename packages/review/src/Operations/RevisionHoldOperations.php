@@ -200,7 +200,12 @@ final readonly class RevisionHoldOperations implements DriveExtension
                 $docOps->lockForRelatedWrite($node->id);
                 $docRow = $this->lookup->documentForNode($node->id);
 
-                $released = $this->holds->release($holdId, $docRow['id'], $this->actorSubject());
+                $released = $this->holds->release(
+                    $holdId,
+                    $docRow['id'],
+                    $this->actorSubject(),
+                    allowApproval: $this->context->actor->isSystem(),
+                );
                 if ($released === null) {
                     if ($this->holds->wasReleased($holdId, $docRow['id'])) {
                         return false;

@@ -212,7 +212,7 @@ it('keeps the approved 41 through new text and a live 44 until both retention re
         $this->docs->snapshot($this->book, 'New head');
     };
     $withdraw = fn () => $this->releases->revoke($this->text, $release->id);
-    $finish = fn () => $this->holds->release($this->text, $binding->holdId);
+    $finish = fn () => $this->workflow->releaseRetention($this->text, $binding->id);
     $prune();
     expect($this->docs->content($this->book, $this->checkpoint)->revision->id)->toBe($this->checkpoint->id);
     $releaseFirst ? $withdraw() : $finish();
