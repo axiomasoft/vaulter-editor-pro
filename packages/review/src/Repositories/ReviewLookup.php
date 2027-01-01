@@ -6,13 +6,17 @@ namespace Vaulter\EditorPro\Review\Repositories;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Connection;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use stdClass;
 use Vaulter\Configuration\DatabaseOptions;
 use Vaulter\Configuration\IdsOptions;
+use Vaulter\Data\Page;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Exceptions\CommentNotFoundException;
+use Vaulter\Drive\Data\ListOptions;
+use Vaulter\Drive\Exceptions\Nodes\InvalidCursorException;
 use Vaulter\EditorPro\Review\Exceptions\InvalidCommentStateException;
 use Vaulter\Support\Identity;
 
@@ -37,6 +41,25 @@ final readonly class ReviewLookup
     public function table(string $entity): string
     {
         return $this->dbOptions->table($entity);
+    }
+
+    /** @return Page<stdClass> */
+    public function uuidPage(Builder $query, ListOptions $options): Page
+    {
+        if ($options->cursor !== null) {
+            if (! Str::isUuid($options->cursor)) {
+                throw InvalidCursorException::invalid();
+            }
+            $query->where('id', '>', strtolower($options->cursor));
+        }
+
+        $rows = array_values($query->orderBy('id')->limit($options->perPage + 1)->get()->all());
+        $more = count($rows) > $options->perPage;
+        if ($more) {
+            array_pop($rows);
+        }
+
+        return new Page($rows, $more && $rows !== [] ? Identity::stringify(array_last($rows)->id) : null);
     }
 
     /**

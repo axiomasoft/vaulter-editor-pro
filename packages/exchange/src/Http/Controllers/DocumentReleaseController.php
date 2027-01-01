@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Packman\Attributes\Internal;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Http\Support\NodeRequestContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Exchange\Data\DocumentReleaseData;
@@ -16,6 +17,7 @@ use Vaulter\EditorPro\Exchange\Http\Requests\CreateReleaseRequest;
 use Vaulter\EditorPro\Exchange\Http\Requests\RevokeReleaseRequest;
 use Vaulter\EditorPro\Exchange\Http\Resources\DocumentReleaseResource;
 use Vaulter\EditorPro\Exchange\Http\Support\ExchangeDriveHandle;
+use Vaulter\Http\Resources\PageResponse;
 
 /** HTTP endpoints for verifiable immutable document releases. */
 #[Internal]
@@ -30,18 +32,17 @@ final readonly class DocumentReleaseController
     public function index(Request $request, string $node): JsonResponse
     {
         $drive = ExchangeDriveHandle::fromContext($this->vaulter, $this->contexts->resolve($request, $node));
-        $releases = $this->exchange->releases($drive)->list(
-            $node,
-            includeRevoked: $request->boolean('include_revoked', true),
-            includeExpired: $request->boolean('include_expired', true),
-        );
+        $releases = $this->exchange->releases($drive);
+        $includeRevoked = $request->boolean('include_revoked', true);
+        $includeExpired = $request->boolean('include_expired', true);
+        $map = static fn (DocumentReleaseData $item): array => (new DocumentReleaseResource($item))->toArray($request);
+        if ($request->query->has('per_page') || $request->query->has('cursor')) {
+            $options = new ListOptions(perPage: PageResponse::perPage($request), cursor: PageResponse::cursor($request));
 
-        return response()->json([
-            'data' => array_map(
-                static fn (DocumentReleaseData $r): array => (new DocumentReleaseResource($r))->toArray($request),
-                $releases,
-            ),
-        ]);
+            return PageResponse::make($releases->page($node, $options, $includeRevoked, $includeExpired), $map, $options->perPage);
+        }
+
+        return response()->json(['data' => array_map($map, $releases->list($node, $includeRevoked, $includeExpired))]);
     }
 
     public function store(CreateReleaseRequest $request, string $node): JsonResponse

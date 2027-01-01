@@ -13,7 +13,9 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use stdClass;
+use Vaulter\Data\Page;
 use Vaulter\Database\VaulterDatabase;
+use Vaulter\Drive\Data\ListOptions;
 use Vaulter\EditorPro\Review\Contracts\ApprovedReleaseLookup;
 use Vaulter\EditorPro\Review\Data\ApprovalSourceData;
 use Vaulter\EditorPro\Review\Data\ApprovalSourceInput;
@@ -260,13 +262,27 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
             return [];
         }
 
-        $rows = $this->lookup->connection()
-            ->table($this->lookup->table('document_revision_approvals'))
-            ->where('document_id', $documentId)
-            ->orderByDesc('created_at')
-            ->get();
+        $rows = $this->listing($documentId)->orderByDesc('created_at')->get();
 
-        return array_values($rows->map(fn (stdClass $row): RevisionApprovalData => $this->hydrate($row))->all());
+        return $this->hydrateRows(array_values($rows->all()));
+    }
+
+    /** @return Page<RevisionApprovalData> */
+    public function pageForDocument(int|string $documentId, ListOptions $options): Page
+    {
+        if (! $this->lookup->fitsKey($documentId)) {
+            return new Page([], null);
+        }
+        $page = $this->lookup->uuidPage($this->listing($documentId), $options);
+
+        return new Page($this->hydrateRows($page->items), $page->nextCursor);
+    }
+
+    private function listing(int|string $documentId): Builder
+    {
+        return $this->lookup->connection()
+            ->table($this->lookup->table('document_revision_approvals'))
+            ->where('document_id', $documentId);
     }
 
     public function findByExternal(
@@ -324,13 +340,28 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
 
     private function hydrate(stdClass $row): RevisionApprovalData
     {
-        $approvalId = Identity::stringify($row->id ?? '');
+        return $this->hydrateRows([$row])[0];
+    }
+
+    /**
+     * @param  list<stdClass>  $rows
+     * @return list<RevisionApprovalData>
+     */
+    private function hydrateRows(array $rows): array
+    {
+        if ($rows === []) {
+            return [];
+        }
+
         $sources = $this->lookup->connection()
             ->table($this->lookup->table('document_revision_approval_sources'))
-            ->where('approval_id', $approvalId)
+            ->whereIn('approval_id', array_column($rows, 'id'))
             ->orderBy('source_kind')
-            ->get()
-            ->map(fn (stdClass $src): ApprovalSourceData => new ApprovalSourceData(
+            ->get();
+        $grouped = [];
+        foreach ($sources as $src) {
+            $approvalId = Identity::stringify($src->approval_id ?? '');
+            $grouped[$approvalId][] = new ApprovalSourceData(
                 id: Identity::stringify($src->id ?? ''),
                 approvalId: $approvalId,
                 sourceKind: self::str($src->source_kind ?? null),
@@ -340,13 +371,22 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
                 resolvedValue: $this->decodeJsonObject($src->resolved_value_json ?? null),
                 valueSha256: self::str($src->value_sha256 ?? null),
                 createdAt: $this->toImmutable($src->created_at ?? null) ?? CarbonImmutable::now()->toDateTimeImmutable(),
-            ))
-            ->all();
+            );
+        }
 
+        return array_map(fn (stdClass $row): RevisionApprovalData => $this->toData(
+            $row,
+            $grouped[Identity::stringify($row->id ?? '')] ?? [],
+        ), $rows);
+    }
+
+    /** @param  list<ApprovalSourceData>  $sources */
+    private function toData(stdClass $row, array $sources): RevisionApprovalData
+    {
         $now = CarbonImmutable::now()->toDateTimeImmutable();
 
         return new RevisionApprovalData(
-            id: $approvalId,
+            id: Identity::stringify($row->id ?? ''),
             documentId: Identity::stringify($row->document_id ?? ''),
             revisionId: Identity::stringify($row->revision_id ?? ''),
             holdId: is_string($row->hold_id ?? null) ? $row->hold_id : null,
@@ -366,7 +406,7 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
             snapshotDigest: self::str($row->snapshot_digest ?? null),
             createdAt: $this->toImmutable($row->created_at ?? null) ?? $now,
             updatedAt: $this->toImmutable($row->updated_at ?? null) ?? $now,
-            sources: array_values($sources),
+            sources: $sources,
         );
     }
 
