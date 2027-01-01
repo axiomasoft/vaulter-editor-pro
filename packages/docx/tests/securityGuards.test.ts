@@ -242,6 +242,46 @@ describe('ZipCentralDirectoryGuard, XML XXE/External-Rel Guard, and Node/Browser
     }
   })
 
+  it.each([
+    '<style>rect { fill: url("https://example.org/a") }</style>',
+    `<rect style="stroke: url('http://example.org/b')"/>`,
+    '<style><![CDATA[rect { filter: url(//host/x) }]]></style>',
+    '<rect style="fill: url(\\68 ttps://host/x)"/>',
+    '<rect fill="url(https://host/x)"/>',
+    '<rect marker-end="URL(&quot;&#47;&#47;host/x&quot;)"/>',
+    '<rect cursor="url(#local), u\\72 l(//host/x), auto"/>',
+    '<style><title>paint</title>rect { fill: url(//host/x) }</style>',
+    '<rect stroke="u\\rl(//host/x)"/>',
+    '<rect mask="url(relative.svg#mask)"/>',
+    '<rect clip-path="url(data:text/html,abc)"/>',
+    '<rect background="url(javascript:evil)"/>',
+    '<rect filter="url(vbscript:evil)"/>',
+    '<rect fill="url(#missing-close"/>',
+    `<rect fill="url('#missing-quote)"/>`,
+    '<rect fill="url()"/>',
+    '<animate attributeName="fill" values="url(#grad);url(relative.svg)"/>',
+    '<rect color-profile="u\\72 l(//host/x)"/>',
+    '<style>rect::before { content: "/*" } rect { fill: url(relative.svg) } /* */</style>',
+    '<style>/* unfinished</style>',
+    '<rect fill="url(#grad\\)"/>',
+  ])('rejects unsafe SVG CSS in %s', (body) => {
+    const svg = encodeUtf8(`<svg xmlns="http://www.w3.org/2000/svg">${body}</svg>`)
+    expect(() => validateMediaAsset(svg, { fileName: 'word/media/css.svg' })).toThrow(/unsafe CSS/)
+  })
+
+  it.each([
+    '<rect aria-label="Example: url(relative.svg)"/>',
+    '<style>/* fill: url(relative.svg) */ rect { fill: red }</style>',
+    '<rect fill="url(#grad\\(dark\\))"/>',
+    '<rect fill="url(#grad)"/>',
+    '<rect style="background: url(data:image/png;base64,AAAA)"/>',
+    `<style>rect { fill: url( '#grad' ); stroke: url("DATA:IMAGE/png;base64,AAAA") }</style>`,
+    '<rect stroke="url(\\23 grad)"/>',
+  ])('allows local and embedded SVG CSS URLs in %s', (body) => {
+    const svg = encodeUtf8(`<svg xmlns="http://www.w3.org/2000/svg">${body}</svg>`)
+    expect(validateMediaAsset(svg, { fileName: 'word/media/css.svg' }).format).toBe('svg')
+  })
+
   it('rejects corrupt media, extension/signature mismatch, scripted/XXE SVGs, image-bomb quotas, and TargetMode="External" images', async () => {
     const validPng = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
