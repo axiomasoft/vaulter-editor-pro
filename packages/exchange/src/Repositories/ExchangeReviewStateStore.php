@@ -14,6 +14,7 @@ use stdClass;
 use Throwable;
 use Vaulter\Configuration\IdsOptions;
 use Vaulter\Drive\Contracts\DriveHandle;
+use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Review\Data\AnchoredCommentData;
@@ -34,6 +35,10 @@ use Vaulter\Support\Identity;
 #[Internal]
 final readonly class ExchangeReviewStateStore
 {
+    public const int MAX_EXPORT_COMMENTS = 5000;
+
+    private const int COMMENT_PAGE_SIZE = 200;
+
     public function __construct(
         private ExchangeLookup $lookup,
         private Container $container,
@@ -84,16 +89,34 @@ final readonly class ExchangeReviewStateStore
         int|string $documentId,
         int $generation,
         ?Connection $connection = null,
+        int $maxComments = self::MAX_EXPORT_COMMENTS,
     ): array {
         $conn = $connection ?? $this->lookup->connection();
         if (class_exists(AnchoredCommentOperations::class)) {
             try {
                 /** @var list<AnchoredCommentData> $items */
-                $items = $drive->extension(AnchoredCommentOperations::class)
-                    ->list($nodeId, CommentFilterStatus::All)
-                    ->items;
+                $items = [];
+                $cursor = null;
+                do {
+                    $page = $drive->extension(AnchoredCommentOperations::class)->list(
+                        $nodeId,
+                        CommentFilterStatus::All,
+                        new ListOptions(perPage: self::COMMENT_PAGE_SIZE, cursor: $cursor),
+                    );
+                    array_push($items, ...$page->items);
+                    if (count($items) > $maxComments || ($page->nextCursor !== null && count($items) >= $maxComments)) {
+                        throw self::commentExportLimitExceeded();
+                    }
+
+                    if ($page->nextCursor === $cursor) {
+                        break;
+                    }
+                    $cursor = $page->nextCursor;
+                } while ($cursor !== null);
 
                 return $this->mapAnchoredComments($items, $generation, $conn);
+            } catch (ExchangeException $e) {
+                throw $e;
             } catch (Throwable) {
                 // Fall through to direct DB read if review extension is not active on this drive.
             }
@@ -107,7 +130,12 @@ final readonly class ExchangeReviewStateStore
             ->where('node_id', $nodeId)
             ->orderBy('created_at')
             ->orderBy('id')
+            ->limit($maxComments + 1)
             ->get(['id', 'parent_id', 'author_type', 'author_id', 'body', 'anchor', 'resolved_at', 'created_at']);
+
+        if ($rows->count() > $maxComments) {
+            throw self::commentExportLimitExceeded();
+        }
 
         if ($rows->isEmpty()) {
             return [];
@@ -694,6 +722,14 @@ final readonly class ExchangeReviewStateStore
         return $newId;
     }
 
+    private static function commentExportLimitExceeded(): ExchangeException
+    {
+        return ExchangeException::invalidCommand(
+            'The document exceeds the maximum number of comments supported for export.',
+            'comment_export_limit_exceeded',
+        );
+    }
+
     /**
      * @param  list<AnchoredCommentData>  $items
      * @return list<array<string, mixed>>
@@ -702,9 +738,9 @@ final readonly class ExchangeReviewStateStore
     {
         $ids = array_map(static fn (AnchoredCommentData $item): string => $item->comment->id, $items);
         $rawAnchors = [];
-        if ($ids !== []) {
+        foreach (array_chunk($ids, 500) as $chunk) {
             $rows = $conn->table($this->lookup->table('node_comments'))
-                ->whereIn('id', $ids)
+                ->whereIn('id', $chunk)
                 ->get(['id', 'anchor']);
             foreach ($rows as $row) {
                 $rawAnchors[Identity::stringify($row->id)] = self::decodeJsonMap($row->anchor ?? null);
