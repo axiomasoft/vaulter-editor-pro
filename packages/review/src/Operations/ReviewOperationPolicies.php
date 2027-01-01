@@ -28,6 +28,7 @@ final class ReviewOperationPolicies implements OperationPolicySource
 
             'review.approvals.bind' => new OperationPolicy('review.revision_approval', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, $approvalHttp === 'assignee' ? ['review.approvals.store'] : []),
             'review.approvals.outcome' => new OperationPolicy('review.revision_approval', ConcurrencyPolicy::Natural, IdempotencyPolicy::Receipt, $approvalHttp === 'assignee' ? ['review.approvals.outcome'] : []),
+            'review.approvals.release_retention' => new OperationPolicy('review.revision_approval', ConcurrencyPolicy::Natural, IdempotencyPolicy::Natural),
 
             'review.comments.add' => new OperationPolicy('review.comment_anchor', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, ['review.comments.store']),
             'review.comments.resolve' => new OperationPolicy('review.comment_anchor', ConcurrencyPolicy::IfMatch, IdempotencyPolicy::Receipt, ['review.comments.resolve']),

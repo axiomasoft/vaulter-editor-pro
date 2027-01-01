@@ -9,7 +9,7 @@ use Vaulter\Documents\Contracts\RevisionPruneProtection;
 use Vaulter\Support\Identity;
 
 /**
- * Protects revision IDs referenced by `v_document_exchange_jobs.source_revision_id` (`ON DELETE RESTRICT`).
+ * Protects exchange job source revisions during history pruning.
  */
 #[Internal]
 final readonly class ExchangeJobRevisionProtection implements RevisionPruneProtection

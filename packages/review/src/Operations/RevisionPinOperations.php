@@ -28,7 +28,6 @@ use Vaulter\EditorPro\Review\Data\PinRevisionInput;
 use Vaulter\EditorPro\Review\Data\RevisionCompareData;
 use Vaulter\EditorPro\Review\Data\RevisionPinData;
 use Vaulter\EditorPro\Review\Data\RevisionPreviewData;
-use Vaulter\EditorPro\Review\Enums\PinReason;
 use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
 use Vaulter\EditorPro\Review\Exceptions\RevisionPinNotFoundException;
 use Vaulter\EditorPro\Review\Idempotency\ReviewNodeReplayAuthorizer;
@@ -38,6 +37,7 @@ use Vaulter\EditorPro\Review\Repositories\RevisionHoldRepository;
 use Vaulter\EditorPro\Review\Repositories\RevisionPinRepository;
 use Vaulter\EditorPro\Review\Support\ContentProtectionGuard;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
+use Vaulter\EditorPro\Review\Support\RevisionRetentionGuard;
 use Vaulter\Idempotency\IdempotentWrite;
 use Vaulter\Modules\ModuleId;
 use Vaulter\Operations\OperationRunner;
@@ -110,7 +110,7 @@ final readonly class RevisionPinOperations implements DriveExtension
         }
         $nodeId = self::nodeIdOf($document);
         $revisionId = self::revisionIdOf($revision);
-        $ability = self::requiredAbilityForReason($input->reason);
+        $ability = RevisionRetentionGuard::requiredAbility($input->reason);
 
         $idempotency = new IdempotentWrite(
             codec: new RevisionPinReceiptCodec($nodeId),
@@ -151,10 +151,11 @@ final readonly class RevisionPinOperations implements DriveExtension
                     sourceGeneration: $revisionMeta->epoch,
                     sourcePosition: $revisionMeta->stateVersion,
                     pinnedBySubject: $this->actorSubject(),
+                    canEdit: $this->context->actor->isSystem() || ($abilities[Ability::Edit->value] ?? false),
                     expiresAt: $input->expiresAt,
                 );
 
-                if ($this->options->enforceRetention && $input->expiresAt === null && ! $revisionMeta->keepForever) {
+                if ($this->options->enforceRetention && $pin->expiresAt === null && ! $revisionMeta->keepForever) {
                     // The Review permission above also allows commenter-created history pins.
                     $systemDrive = $this->vaulter->findDriveById($this->context->operation->scope->id);
                     if ($systemDrive !== null) {
@@ -307,14 +308,6 @@ final readonly class RevisionPinOperations implements DriveExtension
             fromPin: $fromPin,
             toPin: $toPin,
         );
-    }
-
-    private static function requiredAbilityForReason(PinReason $reason): Ability
-    {
-        return match ($reason) {
-            PinReason::ManualVersion, PinReason::ExchangeSource => Ability::Edit,
-            PinReason::ReviewBase, PinReason::CommentHistory => Ability::Comment,
-        };
     }
 
     private function assertActiveDrive(DriveHandle $drive): void

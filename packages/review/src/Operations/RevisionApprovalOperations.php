@@ -187,6 +187,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                     sourcePosition: $revisionMeta->stateVersion,
                     contentSha256: $revisionMeta->contentHash,
                     heldBySubject: $this->actorSubject(),
+                    canEdit: true,
                     expiresAt: $input->retainUntil,
                 );
 
@@ -350,6 +351,67 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
         );
 
         return $this->visibleApproval($result);
+    }
+
+    #[Override]
+    public function releaseRetention(
+        NodeSnapshot|string|int $document,
+        string $approvalId,
+        ?string $reason = null,
+    ): RevisionApprovalData {
+        /** @var RevisionApprovalData $result */
+        $result = $this->runner->write(
+            new OperationSpec('review.approvals.release_retention', new ModuleId('review')),
+            $this->context->operation,
+            function () use ($document, $approvalId, $reason): RevisionApprovalData {
+                $drive = $this->drive();
+                $this->assertActiveDrive($drive);
+                $node = $drive->nodes()->find($document);
+                $abilities = $drive->nodes()->abilities($node->id)->flags;
+                if (! ($abilities[Ability::Edit->value] ?? false)) {
+                    throw PermissionDeniedException::forAbility(Ability::Edit->value);
+                }
+                ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $node->id, 'review.approvals.release_retention');
+
+                $this->documents->forContext($this->context)->lockForRelatedWrite($node->id);
+                $doc = $this->lookup->documentForNode($node->id);
+                $approval = $this->approvals->lockForUpdate($doc['id'], $node->id, $approvalId);
+                if (! $approval->state->isTerminal()) {
+                    throw RevisionApprovalConflictException::because('Pending approvals require retention.', 'approval_retention_conflict');
+                }
+
+                $outcome = new RecordApprovalOutcomeInput(
+                    $approval->state,
+                    $approval->sourceVersion,
+                    $approval->eventHash,
+                    $approval->assigneeSubject,
+                    $approval->decisionNote,
+                );
+                if (! $this->policy->canDecide($this->context, $approval, $outcome)) {
+                    throw PermissionDeniedException::forAbility(Ability::Edit->value);
+                }
+                $this->visibleApproval($approval);
+
+                if ($approval->holdId !== null) {
+                    $released = $this->holds->release($approval->holdId, $doc['id'], $this->actorSubject(), allowApproval: true);
+                    if ($released !== null) {
+                        $this->events->emit($this->context, ReviewEventType::HoldReleased, $node->id, [
+                            'hold_id' => $released->id,
+                            'revision_id' => $released->revisionId,
+                            'hold_reason' => $released->holdReason->value,
+                            'owner_type' => $released->ownerType,
+                            'owner_ref' => $released->ownerRef,
+                            'released_retention' => false,
+                            'reason' => $reason,
+                        ]);
+                    }
+                }
+
+                return $approval;
+            },
+        );
+
+        return $result;
     }
 
     /** @return list<RevisionApprovalData> */

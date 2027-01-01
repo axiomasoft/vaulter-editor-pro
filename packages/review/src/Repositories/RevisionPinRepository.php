@@ -17,6 +17,7 @@ use Vaulter\EditorPro\Review\Data\RevisionPinData;
 use Vaulter\EditorPro\Review\Enums\PinReason;
 use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
 use Vaulter\EditorPro\Review\Models\DocumentRevisionPin;
+use Vaulter\EditorPro\Review\Support\RevisionRetentionGuard;
 use Vaulter\Support\Identity;
 
 /** Persistence repository for `v_document_revision_pins`. */
@@ -49,22 +50,32 @@ final readonly class RevisionPinRepository implements RevisionPruneProtection
         int $sourceGeneration,
         int $sourcePosition,
         string $pinnedBySubject,
+        bool $canEdit,
         ?DateTimeImmutable $expiresAt = null,
     ): RevisionPinData {
         $now = Carbon::now()->toImmutable();
         if ($expiresAt !== null && $expiresAt->getTimestamp() <= $now->getTimestamp()) {
             throw InvalidAnchorSelectorException::because('Retention elapsed before the revision was locked.', 'invalid_expires_at');
         }
-        $existing = $this->findModel($revisionId, $documentId);
+        $existing = $this->findModel($revisionId, $documentId, forUpdate: true);
 
         if ($existing instanceof DocumentRevisionPin) {
+            if (! $canEdit && ($existing->expires_at === null || $existing->expires_at->gt($now))) {
+                $expiresAt = RevisionRetentionGuard::commenterExpiry(
+                    PinReason::from($existing->pin_reason),
+                    $existing->pinned_by_subject,
+                    $pinnedBySubject,
+                    $existing->expires_at?->toDateTimeImmutable(),
+                    $expiresAt,
+                );
+            }
             $existing->forceFill([
                 'pin_reason' => $reason->value,
                 'source_generation' => $sourceGeneration,
                 'source_position' => $sourcePosition,
                 'pinned_by_subject' => $pinnedBySubject,
                 'pinned_at' => $now,
-                'expires_at' => $expiresAt !== null ? Carbon::instance($expiresAt)->toImmutable() : null,
+                'expires_at' => $expiresAt !== null ? Carbon::instance($expiresAt)->utc()->toImmutable() : null,
             ])->save();
 
             return $this->toData($existing->refresh());
@@ -80,7 +91,7 @@ final readonly class RevisionPinRepository implements RevisionPruneProtection
             'source_position' => $sourcePosition,
             'pinned_by_subject' => $pinnedBySubject,
             'pinned_at' => $now,
-            'expires_at' => $expiresAt !== null ? Carbon::instance($expiresAt)->toImmutable() : null,
+            'expires_at' => $expiresAt !== null ? Carbon::instance($expiresAt)->utc()->toImmutable() : null,
         ]);
         $pin->save();
 
@@ -181,16 +192,17 @@ final readonly class RevisionPinRepository implements RevisionPruneProtection
         return is_int($deleted) ? $deleted : 0;
     }
 
-    private function findModel(string|int $revisionId, string|int $documentId): ?DocumentRevisionPin
+    private function findModel(string|int $revisionId, string|int $documentId, bool $forUpdate = false): ?DocumentRevisionPin
     {
         if (! $this->lookup->fitsKey($revisionId) || ! $this->lookup->fitsKey($documentId)) {
             return null;
         }
 
-        return DocumentRevisionPin::query()
+        $query = DocumentRevisionPin::query()
             ->where('revision_id', $revisionId)
-            ->where('document_id', $documentId)
-            ->first();
+            ->where('document_id', $documentId);
+
+        return ($forUpdate ? $query->lockForUpdate() : $query)->first();
     }
 
     private function toData(DocumentRevisionPin $model): RevisionPinData

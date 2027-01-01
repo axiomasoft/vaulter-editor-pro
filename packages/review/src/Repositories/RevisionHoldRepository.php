@@ -18,6 +18,7 @@ use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
 use Vaulter\EditorPro\Review\Data\RevisionHoldData;
 use Vaulter\EditorPro\Review\Enums\HoldReason;
 use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
+use Vaulter\EditorPro\Review\Support\RevisionRetentionGuard;
 use Vaulter\Support\Identity;
 
 /**
@@ -79,6 +80,7 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
         int $sourcePosition,
         ?string $contentSha256,
         string $heldBySubject,
+        bool $canEdit,
         ?DateTimeImmutable $expiresAt = null,
     ): RevisionHoldData {
         /** @var RevisionHoldData $hold */
@@ -93,6 +95,7 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             $sourcePosition,
             $contentSha256,
             $heldBySubject,
+            $canEdit,
             $expiresAt,
         ): RevisionHoldData {
             $conn = $this->lookup->connection();
@@ -113,7 +116,18 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
                 ->first();
 
             if ($existing instanceof stdClass && is_string($existing->id ?? null)) {
-                if ($existing->hold_reason !== $reason->value) {
+                $current = $this->toData($existing);
+                if (! $canEdit && $current->isActive($now)) {
+                    $expiresAt = RevisionRetentionGuard::commenterExpiry(
+                        $current->holdReason,
+                        $current->heldBySubject,
+                        $heldBySubject,
+                        $current->expiresAt,
+                        $expiresAt,
+                    );
+                    $expiresDb = $expiresAt !== null ? Carbon::instance($expiresAt)->utc()->toDateTimeString() : null;
+                }
+                if ($current->holdReason !== $reason) {
                     throw InvalidAnchorSelectorException::because('Use a distinct owner reference for each reason.', 'hold_reason_conflict');
                 }
                 $conn->table($table)
@@ -200,14 +214,18 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             ->sharedLock()->value('id') !== null;
     }
 
-    public function release(string $holdId, int|string $documentId, string $releasedBySubject): ?RevisionHoldData
-    {
+    public function release(
+        string $holdId,
+        int|string $documentId,
+        string $releasedBySubject,
+        bool $allowApproval = false,
+    ): ?RevisionHoldData {
         if (! $this->lookup->fitsKey($documentId)) {
             return null;
         }
 
         /** @var ?RevisionHoldData $result */
-        $result = $this->database->transaction(function () use ($holdId, $documentId, $releasedBySubject): ?RevisionHoldData {
+        $result = $this->database->transaction(function () use ($holdId, $documentId, $releasedBySubject, $allowApproval): ?RevisionHoldData {
             $conn = $this->lookup->connection();
             $table = $this->lookup->table('document_revision_holds');
             $row = $conn->table($table)
@@ -219,6 +237,10 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
 
             if (! $row instanceof stdClass) {
                 return null;
+            }
+
+            if (! $allowApproval && $row->owner_type === 'review.approval') {
+                throw InvalidAnchorSelectorException::because('Assignment holds belong to the approval binding.', 'invalid_owner_type');
             }
 
             $nowDb = $this->lookup->dbNow();

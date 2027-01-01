@@ -22,7 +22,6 @@ use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
 use Vaulter\EditorPro\Review\Data\AcquireHoldInput;
 use Vaulter\EditorPro\Review\Data\RevisionHoldData;
-use Vaulter\EditorPro\Review\Enums\HoldReason;
 use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\Exceptions\InvalidAnchorSelectorException;
 use Vaulter\EditorPro\Review\Exceptions\RevisionHoldNotFoundException;
@@ -34,6 +33,7 @@ use Vaulter\EditorPro\Review\Repositories\RevisionHoldRepository;
 use Vaulter\EditorPro\Review\Support\ContentProtectionGuard;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
 use Vaulter\EditorPro\Review\Support\ReviewEventEmitter;
+use Vaulter\EditorPro\Review\Support\RevisionRetentionGuard;
 use Vaulter\Idempotency\IdempotentWrite;
 use Vaulter\Modules\ModuleId;
 use Vaulter\Operations\OperationRunner;
@@ -88,7 +88,7 @@ final readonly class RevisionHoldOperations implements DriveExtension
 
         $nodeId = self::nodeIdOf($document);
         $revisionId = self::revisionIdOf($revision);
-        $ability = self::requiredAbilityForReason($input->reason);
+        $ability = RevisionRetentionGuard::requiredAbility($input->reason);
 
         $idempotency = new IdempotentWrite(
             codec: new RevisionHoldReceiptCodec($nodeId),
@@ -137,10 +137,11 @@ final readonly class RevisionHoldOperations implements DriveExtension
                     sourcePosition: $revisionMeta->stateVersion,
                     contentSha256: $contentSha,
                     heldBySubject: $this->actorSubject(),
+                    canEdit: $this->context->actor->isSystem() || ($abilities[Ability::Edit->value] ?? false),
                     expiresAt: $input->expiresAt,
                 );
 
-                if ($this->options->enforceRetention && $input->expiresAt === null && ! $revisionMeta->keepForever) {
+                if ($this->options->enforceRetention && $hold->expiresAt === null && ! $revisionMeta->keepForever) {
                     $systemDrive = $this->vaulter->findDriveById($this->context->operation->scope->id);
                     if ($systemDrive !== null) {
                         $this->documents->in($systemDrive->asSystem('review.hold_retention'))
@@ -200,7 +201,12 @@ final readonly class RevisionHoldOperations implements DriveExtension
                 $docOps->lockForRelatedWrite($node->id);
                 $docRow = $this->lookup->documentForNode($node->id);
 
-                $released = $this->holds->release($holdId, $docRow['id'], $this->actorSubject());
+                $released = $this->holds->release(
+                    $holdId,
+                    $docRow['id'],
+                    $this->actorSubject(),
+                    allowApproval: $this->context->actor->isSystem(),
+                );
                 if ($released === null) {
                     if ($this->holds->wasReleased($holdId, $docRow['id'])) {
                         return false;
@@ -229,14 +235,6 @@ final readonly class RevisionHoldOperations implements DriveExtension
         );
 
         return $result;
-    }
-
-    private static function requiredAbilityForReason(HoldReason $reason): Ability
-    {
-        return match ($reason) {
-            HoldReason::ReviewBase, HoldReason::CommentHistory => Ability::Comment,
-            HoldReason::ManualVersion, HoldReason::ExchangeSource, HoldReason::ApprovalAssignment, HoldReason::ReleasedReport => Ability::Edit,
-        };
     }
 
     private function assertActiveDrive(DriveHandle $drive): void

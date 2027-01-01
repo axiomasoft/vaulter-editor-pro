@@ -6,6 +6,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Vaulter\Collaboration\Persistence\CommandActor;
 use Vaulter\Collaboration\Persistence\CommandJournal;
@@ -1010,6 +1011,42 @@ it('applies imports through the journal and recovers receipts after the head adv
     expect($reservations->count((string) $head->documentId, 0))->toBe(0)
         ->and(DB::table($tables->table('document_suggestions'))->where('document_id', $head->documentId)->count())->toBe($scenario === 'legacy' ? 0 : 5);
 })->with(['new', 'legacy', 'stale']);
+
+it('protects a queued historical export from pruning without blocking document purge', function (): void {
+    config()->set('vaulter-documents.revisions.limit', 1);
+    Queue::fake();
+    $owner = AccessTestHelpers::user(1);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $docs = app(DocumentsManager::class)->in($drive);
+    $node = $docs->create('historical-export', 'vaulter/rich-text', sampleRichDocument('Original'));
+    $source = $docs->snapshot($node, 'Original', keepForever: false);
+    $docs->update($node, sampleRichDocument('Next'), expectedStateVersion: $docs->content($node)->stateVersion);
+    $next = $docs->snapshot($node, 'Next', keepForever: false);
+
+    $jobId = $this->actingAs($owner)->withHeaders(['Idempotency-Key' => 'historical-export'])
+        ->postJson('api/vaulter/v1/documents/'.$node->id.'/exchange-jobs', [
+            'kind' => 'export',
+            'profile_id' => 'standard',
+            'source_revision_id' => $source->id,
+        ])->assertAccepted()->json('data.id');
+
+    foreach (['Later', 'Latest'] as $label) {
+        $docs->update($node, sampleRichDocument($label), expectedStateVersion: $docs->content($node)->stateVersion);
+        $docs->snapshot($node, $label, keepForever: false);
+    }
+    $jobs = app(ExchangeJobRepository::class);
+    $job = $jobs->findById($jobId);
+    expect(array_column($docs->revisions($node)->items, 'id'))->toContain($source->id)->not->toContain($next->id)
+        ->and($job?->state)->toBe(ExchangeJobState::Queued)
+        ->and($job?->sourceRevisionId)->toBe($source->id)
+        ->and($job?->sourceBlobId)->not->toBeNull();
+
+    $drive->nodes()->trash($node->id);
+    expect($drive->withIdempotencyKey('historical-purge')->trash()->empty())->toBe(1)
+        ->and($jobs->findById($jobId))->toBeNull();
+});
 
 it('releases exchange source/output pins on document trash purge and retention cleanup without touching sibling docs', function (): void {
     $owner = AccessTestHelpers::user(1);
