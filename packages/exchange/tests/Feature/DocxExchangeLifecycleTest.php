@@ -202,6 +202,29 @@ function commitDocxToBlob(BlobStore $blobs, int|string|null $tenantId, int|strin
     }
 }
 
+it('rejects server-owned and unknown export options at registration', function (array $options, string $reason): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $owner = AccessTestHelpers::user(1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $doc = app(DocumentsManager::class)->in($drive)->create('Export', 'vaulter/rich-text', sampleRichDocument());
+
+    $this->actingAs($owner)->withHeaders(['Idempotency-Key' => 'invalid-export'])
+        ->postJson('api/vaulter/v1/documents/'.$doc->id.'/exchange-jobs', [
+            'kind' => 'export',
+            'options' => $options,
+        ])
+        ->assertUnprocessable()
+        ->assertJsonPath('code', 'exchange_invalid_command')
+        ->assertJsonPath('meta.reason', $reason);
+})->with([
+    'workbook values' => [['resolved_sources' => ['x' => ['displayText' => '44']]], 'reserved_source_options'],
+    'camel case alias even when null' => [['resolvedSources' => null], 'reserved_source_options'],
+    'sections' => [['sections' => [['blockCount' => 1]]], 'invalid_export_options'],
+    'discussions' => [['discussions' => [['author' => 'Someone else']]], 'invalid_export_options'],
+    'unexpected option alongside valid metadata' => [['title' => 'Report', 'unexpected' => true], 'invalid_export_options'],
+]);
+
 it('roundtrips rich documents through server DOCX export, download, import preview, explicit apply, and re-export', function (): void {
     $owner = AccessTestHelpers::user(1);
     $storage = AccessTestHelpers::storage();
@@ -218,6 +241,7 @@ it('roundtrips rich documents through server DOCX export, download, import previ
     $exportRes = $this->withHeaders(['Idempotency-Key' => 'http-export-1'])
         ->postJson('api/vaulter/v1/documents/'.$docNode->id.'/exchange-jobs', [
             'request_key' => 'exp-1',
+            'options' => ['title' => 'Agreement', 'creator' => 'Author', 'projection' => 'original'],
             'kind' => 'export',
             'format' => 'docx',
             'profile_id' => 'standard',

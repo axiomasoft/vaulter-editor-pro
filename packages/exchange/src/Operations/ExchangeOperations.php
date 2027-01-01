@@ -52,6 +52,7 @@ use Vaulter\EditorPro\Exchange\Http\Support\ExchangeDriveHandle;
 use Vaulter\EditorPro\Exchange\Idempotency\ExchangeJobReceiptCodec;
 use Vaulter\EditorPro\Exchange\Idempotency\ExchangeJobReplayAuthorizer;
 use Vaulter\EditorPro\Exchange\Jobs\RunDocxExchangeJob;
+use Vaulter\EditorPro\Exchange\Policies\ExportJobOptions;
 use Vaulter\EditorPro\Exchange\Policies\PilotDocxSnapshotPolicy;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
@@ -167,6 +168,8 @@ final readonly class ExchangeOperations implements DriveExtension
                 throw PermissionDeniedException::forAbility(Ability::Download->value);
             }
 
+            ExportJobOptions::assertAllowed($input->options);
+
             if ($input->sourceRevisionId !== null) {
                 $targetSnap = $docs->content($nodeSnap, $input->sourceRevisionId);
                 $revision = $targetSnap->revision;
@@ -194,12 +197,8 @@ final readonly class ExchangeOperations implements DriveExtension
                 throw ExchangeException::unsupportedDocument('unsupported_document_type');
             }
 
-            $sections = is_array($input->options['sections'] ?? null)
-                ? array_values(array_filter($input->options['sections'], is_array(...)))
-                : $this->reviewState->loadSections($docMeta['id'], $sourceGeneration);
-            $discussions = is_array($input->options['discussions'] ?? null)
-                ? array_values(array_filter($input->options['discussions'], is_array(...)))
-                : $this->reviewState->loadDiscussions($drive, $nodeSnap->id, $docMeta['id'], $sourceGeneration);
+            $sections = $this->reviewState->loadSections($docMeta['id'], $sourceGeneration);
+            $discussions = $this->reviewState->loadDiscussions($drive, $nodeSnap->id, $docMeta['id'], $sourceGeneration);
             $revisions = $sourceRevisionId === null
                 ? $this->reviewState->loadOpenSuggestions($docMeta['id'], $sourceGeneration, viewer: $this->context)
                 : [];

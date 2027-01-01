@@ -26,6 +26,7 @@ use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
+use Vaulter\EditorPro\Exchange\Policies\ExportJobOptions;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
@@ -342,6 +343,8 @@ final readonly class ExchangeJobProcessor
             fn (array $revision): bool => $this->reviewState->canExportSuggestion($viewer, $job->documentId, $revision),
         ));
         $rawOptions = is_array($snapshotPayload['options'] ?? null) ? self::stringMap($snapshotPayload['options']) : [];
+        // Older queued snapshots may contain client overrides copied into the review data.
+        ExportJobOptions::assertAllowed($rawOptions);
 
         $started = hrtime(true);
         $result = $this->runtime->exportDocx(
