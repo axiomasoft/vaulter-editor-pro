@@ -156,7 +156,7 @@ export function useDocxExchange(options: UseDocxExchangeOptions): UseDocxExchang
 
   function schedulePollIfActive(current: ExchangeJob | null): void {
     stopPolling()
-    if (!current) {
+    if (!current || current.state === 'failed' || current.error_code === 'apply_rejected') {
       return
     }
     const active = current.state === 'queued' || current.state === 'running'
@@ -180,11 +180,17 @@ export function useDocxExchange(options: UseDocxExchangeOptions): UseDocxExchang
       applyConfirmed.value = false
       applyReceipt.value = null
     }
-    if (
+    if (next.kind === 'import' && next.error_code === 'apply_rejected') {
+      staleJob.value = next.id
+      applyConfirmed.value = false
+      applyReceipt.value = null
+      pendingApplyCommands.delete(next.id)
+      error.value = new Error('The import was rejected. Upload the original DOCX again for a new comparison.')
+    } else if (
       next.state === 'applied' &&
       next.apply_command_id &&
       next.apply_receipt_id &&
-      !applyReceipt.value &&
+      (!applyReceipt.value || applyReceipt.value.pending_commit) &&
       next.write_mode != null &&
       next.applied_generation != null &&
       next.applied_position != null

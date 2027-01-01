@@ -15,6 +15,7 @@ use Vaulter\Database\VaulterDatabase;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\Support\Identity;
+use Vaulter\ValueObjects\Access\ActorRef;
 
 /**
  * Parameterized lookup, clock, binary fingerprint codec, and document metadata helper
@@ -83,16 +84,25 @@ final readonly class ExchangeLookup
      */
     public function nodeIdForDocument(int|string $documentId): ?string
     {
+        return $this->documentIdentity($documentId)['node_id'] ?? null;
+    }
+
+    /** @return array{node_id: string, tenant_id: ?string}|null */
+    public function documentIdentity(int|string $documentId): ?array
+    {
         if (! $this->fitsKey($documentId)) {
             return null;
         }
 
-        $value = $this->connection()
+        $row = $this->database->read(fn (Connection $conn) => $conn
             ->table($this->table('documents'))
             ->where('id', $documentId)
-            ->value('node_id');
+            ->first(['node_id', 'tenant_id']));
 
-        return is_int($value) || is_string($value) ? (string) $value : null;
+        return $row === null ? null : [
+            'node_id' => Identity::stringify($row->node_id),
+            'tenant_id' => $row->tenant_id === null ? null : Identity::stringify($row->tenant_id),
+        ];
     }
 
     public function fitsKey(int|string $value): bool
@@ -136,12 +146,33 @@ final readonly class ExchangeLookup
 
     public static function effectiveSubject(DriveContext $context): string
     {
-        $ref = $context->actor->ref();
+        return self::subjectFor($context->actor->ref());
+    }
+
+    public static function subjectFor(ActorRef $ref): string
+    {
         $idPart = $ref->id !== null ? (string) $ref->id : ($ref->reason ?? 'system');
 
         $subject = $ref->type.':'.$idPart;
 
         return strlen($subject) > 255 ? mb_strcut($subject, 0, 255, 'UTF-8') : $subject;
+    }
+
+    public static function journalProposalId(string $jobId, string $commandId): string
+    {
+        $hash = hash('sha256', 'proposal:'.$jobId.':'.$commandId);
+        $b = substr($hash, 0, 32);
+        $timeHi = (hexdec(substr($b, 12, 4)) & 0x0FFF) | 0x4000;
+        $clockSeq = (hexdec(substr($b, 16, 4)) & 0x3FFF) | 0x8000;
+
+        return sprintf(
+            '%s-%s-%04x-%04x-%s',
+            substr($b, 0, 8),
+            substr($b, 8, 4),
+            $timeHi,
+            $clockSeq,
+            substr($b, 20, 12),
+        );
     }
 
     public function encodeFingerprintHex(string $hex, ?Connection $connection = null): string
