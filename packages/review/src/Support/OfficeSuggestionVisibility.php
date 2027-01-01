@@ -7,6 +7,7 @@ namespace Vaulter\EditorPro\Review\Support;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Query\Builder;
 use Vaulter\Drive\Operations\DriveContext;
+use Vaulter\EditorPro\Review\Contracts\BatchProposalVisibilityPolicy;
 use Vaulter\EditorPro\Review\Contracts\ProposalVisibilityPolicy;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 
@@ -54,6 +55,23 @@ final readonly class OfficeSuggestionVisibility
     public function canRead(?DriveContext $viewer, string $document, string $proposal, string $block): bool
     {
         return $viewer !== null && $this->policy($viewer)?->canRead($viewer, $document, $proposal, $block) === true;
+    }
+
+    /** @param list<array{office_proposal_id:string,target_block_id:string}> $targets */
+    public function canReadAll(DriveContext $viewer, string $document, array $targets): bool
+    {
+        $policy = $this->policy($viewer);
+        if ($policy === null) {
+            return false;
+        }
+        if ($policy instanceof BatchProposalVisibilityPolicy) {
+            return $policy->canReadAll($viewer, $document, $targets);
+        }
+
+        // Older hosts expose only a scalar authorization decision.
+        return array_all($targets, static fn (array $target): bool => $policy->canRead(
+            $viewer, $document, $target['office_proposal_id'], $target['target_block_id'],
+        ));
     }
 
     private function policy(?DriveContext $viewer): ?ProposalVisibilityPolicy

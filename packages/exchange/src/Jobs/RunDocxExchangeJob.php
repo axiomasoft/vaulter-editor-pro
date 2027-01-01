@@ -33,7 +33,7 @@ final class RunDocxExchangeJob implements ShouldBeUnique, ShouldQueue
     /** Long enough to write one terminal state; a real worker lease is never this short-lived. */
     private const int TERMINAL_WRITE_LEASE_SECONDS = 10;
 
-    public int $timeout = 60;
+    public int $timeout = 45;
 
     public int $uniqueFor = 60;
 
@@ -54,9 +54,8 @@ final class RunDocxExchangeJob implements ShouldBeUnique, ShouldQueue
     ): void {
         // ExchangeLookup stores the registering scope as "<kind>:<id>".
         $job = new self($jobId, Str::after($projectScope, ':'), $tenantId, $projectScope, $effectiveSubject);
-        $timeout = max($options->leaseSeconds, $options->runtimeTimeoutSeconds + 15);
-        $job->timeout = $timeout;
-        $job->uniqueFor = $timeout;
+        $job->timeout = $options->jobTimeoutSeconds;
+        $job->uniqueFor = $options->leaseSeconds;
         dispatch($job->onConnection($options->queueConnection)->onQueue($options->queueName));
     }
 
@@ -85,7 +84,7 @@ final class RunDocxExchangeJob implements ShouldBeUnique, ShouldQueue
         } else {
             $user = $actorResolver->resolve($this->tenantId, $this->projectScope, $this->effectiveSubject);
             if ($user === null) {
-                $token = $jobs->claimLease($this->jobId, self::TERMINAL_WRITE_LEASE_SECONDS);
+                $token = $jobs->claimLease($this->jobId, self::TERMINAL_WRITE_LEASE_SECONDS, countAttempt: false);
                 if ($token !== null) {
                     $jobs->markFailed($this->jobId, $token, 'actor_unavailable', ['reason' => 'actor_unavailable']);
                 }
@@ -132,7 +131,7 @@ final class RunDocxExchangeJob implements ShouldBeUnique, ShouldQueue
         if (! $this->matchesDelivery($jobs)) {
             return;
         }
-        $token = $jobs->claimLease($this->jobId, self::TERMINAL_WRITE_LEASE_SECONDS);
+        $token = $jobs->claimLease($this->jobId, self::TERMINAL_WRITE_LEASE_SECONDS, countAttempt: false);
         if ($token === null) {
             return;
         }

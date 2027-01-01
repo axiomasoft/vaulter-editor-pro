@@ -26,6 +26,7 @@ use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
+use Vaulter\EditorPro\Exchange\Policies\ExportJobOptions;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
@@ -161,22 +162,21 @@ final readonly class ExchangeJobProcessor
         }
 
         try {
-            $raw = $this->readBlobBounded($job->sourceBlobId, $this->options->maxExportBytes);
-            $snapshot = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
-            $revisions = is_array($snapshot) ? ($snapshot['revisions'] ?? null) : null;
-            if (! is_array($revisions) || ! array_is_list($revisions)) {
-                return false;
-            }
-            foreach ($revisions as $revision) {
-                if (! is_array($revision) || ! $this->reviewState->canExportSuggestion($viewer, $job->documentId, self::stringMap($revision))) {
+            $targets = $this->jobs->exportTargets($job);
+            if ($targets === null) {
+                $raw = $this->readBlobBounded($job->sourceBlobId, $this->options->maxExportBytes);
+                $snapshot = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+                $targets = $this->reviewState->exportTargets(is_array($snapshot) ? ($snapshot['revisions'] ?? null) : null);
+                if ($targets === null) {
                     return false;
                 }
+                $this->jobs->backfillExportTargets($job, $targets);
             }
+
+            return $this->reviewState->canExportSuggestions($viewer, $job->documentId, $targets);
         } catch (JsonException|ExchangeException|BlobUnavailableException|PermissionDeniedException|NodeNotFoundException|ProfileRestrictionException) {
             return false;
         }
-
-        return true;
     }
 
     private function processImport(
@@ -342,6 +342,8 @@ final readonly class ExchangeJobProcessor
             fn (array $revision): bool => $this->reviewState->canExportSuggestion($viewer, $job->documentId, $revision),
         ));
         $rawOptions = is_array($snapshotPayload['options'] ?? null) ? self::stringMap($snapshotPayload['options']) : [];
+        // Older queued snapshots may contain client overrides copied into the review data.
+        ExportJobOptions::assertAllowed($rawOptions);
 
         $started = hrtime(true);
         $result = $this->runtime->exportDocx(

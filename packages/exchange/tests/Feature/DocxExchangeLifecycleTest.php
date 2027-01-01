@@ -32,6 +32,7 @@ use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
+use Vaulter\EditorPro\Exchange\Operations\ExchangeJobProcessor;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
@@ -202,6 +203,48 @@ function commitDocxToBlob(BlobStore $blobs, int|string|null $tenantId, int|strin
     }
 }
 
+it('polls a completed export without opening the source envelope when there are no proposals', function (): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $node = app(DocumentsManager::class)->in($drive)->create('poll', 'vaulter/rich-text', sampleRichDocument());
+    $blobs = Mockery::mock(BlobStore::class);
+    $blobs->shouldNotReceive('read');
+    app()->instance(ExchangeJobProcessor::class, app()->makeWith(ExchangeJobProcessor::class, ['blobs' => $blobs]));
+    $operations = app(ExchangeManager::class)->forDrive($drive);
+    $job = $operations->register($node, new RegisterExchangeJobInput('poll', ExchangeJobKind::Export))['job'];
+    $jobs = app(ExchangeJobRepository::class);
+    $output = commitDocxToBlob(app(BlobStore::class), $storage->tenantId, $storage->id, 'output');
+    $report = ['semantic' => ['paragraphs' => ['visible']]];
+    $jobs->finalizeOutput($job->id, $jobs->claimLease($job->id, 60), ExchangeJobState::Completed, $output->id, $report);
+
+    expect($operations->status($node, $job->id)->job->diagnosticsReport)->toBe($report);
+});
+
+it('rejects server-owned and unknown export options at registration', function (array $options, string $reason): void {
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $owner = AccessTestHelpers::user(1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $doc = app(DocumentsManager::class)->in($drive)->create('Export', 'vaulter/rich-text', sampleRichDocument());
+
+    $this->actingAs($owner)->withHeaders(['Idempotency-Key' => 'invalid-export'])
+        ->postJson('api/vaulter/v1/documents/'.$doc->id.'/exchange-jobs', [
+            'kind' => 'export',
+            'options' => $options,
+        ])
+        ->assertUnprocessable()
+        ->assertJsonPath('code', 'exchange_invalid_command')
+        ->assertJsonPath('meta.reason', $reason);
+})->with([
+    'workbook values' => [['resolved_sources' => ['x' => ['displayText' => '44']]], 'reserved_source_options'],
+    'camel case alias even when null' => [['resolvedSources' => null], 'reserved_source_options'],
+    'sections' => [['sections' => [['blockCount' => 1]]], 'invalid_export_options'],
+    'discussions' => [['discussions' => [['author' => 'Someone else']]], 'invalid_export_options'],
+    'unexpected option alongside valid metadata' => [['title' => 'Report', 'unexpected' => true], 'invalid_export_options'],
+]);
+
 it('roundtrips rich documents through server DOCX export, download, import preview, explicit apply, and re-export', function (): void {
     $owner = AccessTestHelpers::user(1);
     $storage = AccessTestHelpers::storage();
@@ -218,6 +261,7 @@ it('roundtrips rich documents through server DOCX export, download, import previ
     $exportRes = $this->withHeaders(['Idempotency-Key' => 'http-export-1'])
         ->postJson('api/vaulter/v1/documents/'.$docNode->id.'/exchange-jobs', [
             'request_key' => 'exp-1',
+            'options' => ['title' => 'Agreement', 'creator' => 'Author', 'projection' => 'original'],
             'kind' => 'export',
             'format' => 'docx',
             'profile_id' => 'standard',

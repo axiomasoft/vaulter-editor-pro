@@ -14,6 +14,11 @@ use Packman\Config\Laravel\ConfigurationValidator;
 #[Api(since: '1.0')]
 final readonly class ExchangeOptions implements OptionsFactory
 {
+    /** @var int<1, max> */
+    public int $leaseSeconds;
+
+    public int $jobTimeoutSeconds;
+
     /**
      * @param  list<string>  $formats
      * @param  list<string>  $profiles
@@ -25,6 +30,7 @@ final readonly class ExchangeOptions implements OptionsFactory
      * @param  int<1, max>  $zipMaxRatio
      * @param  int<1, max>  $zipMaxRelsBytes
      * @param  int<1, max>  $leaseSeconds
+     * @param  int<1, max>  $maxAttempts
      * @param  int<1, max>  $jobRetentionSeconds
      * @param  int<1, max>  $runtimeTimeoutSeconds
      * @param  int<1, max>  $runtimeResponseBytes
@@ -41,7 +47,7 @@ final readonly class ExchangeOptions implements OptionsFactory
         public int $zipMaxTotalBytes = 150 * 1024 * 1024,
         public int $zipMaxRatio = 100,
         public int $zipMaxRelsBytes = 256 * 1024,
-        public int $leaseSeconds = 60,
+        int $leaseSeconds = 60,
         public int $jobRetentionSeconds = 7 * 86_400,
         public bool $autoDispatch = true,
         public ?string $queueConnection = null,
@@ -53,7 +59,11 @@ final readonly class ExchangeOptions implements OptionsFactory
         public bool $pilotSnapshotOnly = false,
         public int $runtimeResponseBytes = 50 * 1024 * 1024,
         public int $nodeHeapMb = 512,
-    ) {}
+        public int $maxAttempts = 5,
+    ) {
+        $this->jobTimeoutSeconds = max($leaseSeconds, $runtimeTimeoutSeconds + 15);
+        $this->leaseSeconds = $this->jobTimeoutSeconds + 10;
+    }
 
     /** @param array<array-key, mixed> $config */
     public static function fromArray(array $config, string $path = 'vaulter-editor-pro-exchange'): self
@@ -67,6 +77,7 @@ final readonly class ExchangeOptions implements OptionsFactory
             'max_export_bytes',
             'zip',
             'lease_seconds',
+            'max_attempts',
             'job_retention_seconds',
             'auto_dispatch',
             'queue_connection',
@@ -177,6 +188,8 @@ final readonly class ExchangeOptions implements OptionsFactory
             pilotSnapshotOnly: $pilotSnapshotOnly,
             runtimeResponseBytes: self::positiveInt($config['runtime_response_bytes'] ?? null, 50 * 1024 * 1024),
             nodeHeapMb: self::positiveInt($config['node_heap_mb'] ?? null, 512),
+            // PostgreSQL stores unsignedSmallInteger as a signed smallint.
+            maxAttempts: min(32767, self::positiveInt($config['max_attempts'] ?? null, 5)),
         );
     }
 

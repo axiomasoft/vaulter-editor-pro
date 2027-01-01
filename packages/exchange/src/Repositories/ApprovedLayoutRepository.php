@@ -116,7 +116,7 @@ final readonly class ApprovedLayoutRepository implements ApprovedLayoutStore
             'source_digests_json' => json_encode($sourceDigests, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
             'snapshot_json' => json_encode((object) $sanitized, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES),
             'required_layout' => $requiredLayout,
-            'created_by_subject' => substr($createdBySubject, 0, 255),
+            'created_by_subject' => mb_strcut($createdBySubject, 0, 255, 'UTF-8'),
             'created_at' => $nowDb,
         ]);
 

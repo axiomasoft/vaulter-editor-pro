@@ -28,9 +28,12 @@ use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
 use Vaulter\EditorPro\Exchange\Data\RegisterExchangeJobInput;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Events\ReleaseSourceDenied;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Tests\TestCase;
 use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
 use Vaulter\EditorPro\Review\Data\RecordApprovalOutcomeInput;
@@ -119,6 +122,71 @@ final class ReleaseTestPdfExporter implements VerifiedDocumentPdfExporter
         return new PdfExportResult($bytes, hash('sha256', $bytes));
     }
 }
+
+it('recovers stale leases and purges expired jobs with optional release cleanup', function (array $options, int $purged): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $node = app(DocumentsManager::class)->in($drive)->create('Recovery');
+    $exchange = app(ExchangeManager::class);
+    $releases = $exchange->releases($drive);
+    $releases->create($node, null, new CreateReleaseInput(expiresAt: new DateTimeImmutable('+10 minutes')));
+    $releases->create($node, null, new CreateReleaseInput(expiresAt: new DateTimeImmutable('+20 minutes')));
+
+    $jobs = $exchange->forDrive($drive);
+    $completed = $jobs->register($node, new RegisterExchangeJobInput('completed', ExchangeJobKind::Export))['job'];
+    $jobs->process($completed->id);
+    $running = $jobs->register($node, new RegisterExchangeJobInput('running', ExchangeJobKind::Export))['job'];
+    $repo = app(ExchangeJobRepository::class);
+    expect($repo->claimLease($running->id, 5))->toBeString();
+
+    Carbon::setTestNow(Carbon::now()->addDays(8));
+    try {
+        $this->artisan('vaulter-editor-pro-exchange:recover', ['--limit' => 1] + $options)
+            ->expectsOutputToContain("{$purged} expired release(s)")
+            ->assertSuccessful();
+
+        expect($repo->findById($running->id)?->state)->toBe(ExchangeJobState::Queued)
+            ->and($repo->findById($completed->id))->toBeNull()
+            ->and(DB::table(app(DatabaseOptions::class)->table('document_releases'))->count())->toBe(2 - $purged);
+    } finally {
+        Carbon::setTestNow();
+    }
+})->with([
+    'purge up to the phase limit' => [[], 1],
+    'retain expired releases' => [['--skip-releases' => true], 0],
+]);
+
+it('stores all 255 Cyrillic characters of a release revocation reason', function (): void {
+    config()->set('vaulter-editor-pro-exchange.formats', ['docx', 'pdf']);
+    app()->instance(DocumentPdfExporter::class, new ReleaseTestPdfExporter(static function (): void {}));
+    $storage = AccessTestHelpers::storage();
+    $owner = AccessTestHelpers::user(1);
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $node = app(DocumentsManager::class)->in($drive)->create('Revocation');
+    $release = app(ExchangeManager::class)->releases($drive)->create($node, null, new CreateReleaseInput(format: ExchangeFormat::Pdf));
+    $reason = str_repeat('Я', 255);
+
+    $this->actingAs($owner)->withHeaders(['Idempotency-Key' => 'revoke-cyrillic'])
+        ->postJson("api/vaulter/v1/documents/{$node->id}/releases/{$release->id}/revoke", ['reason' => $reason])
+        ->assertOk()
+        ->assertJsonPath('data.revoke_reason', $reason);
+
+    $stored = DB::table(app(DatabaseOptions::class)->table('document_releases'))->where('id', $release->id)->value('revoke_reason');
+    expect($stored)->toBe($reason);
+});
+
+it('keeps effective subjects valid UTF-8 at the byte limit', function (): void {
+    $user = AccessTestHelpers::user(1);
+    $prefix = $user->getMorphClass().':';
+    $id = str_repeat('a', 254 - strlen($prefix));
+    $user->setKeyType('string')->forceFill(['id' => $id.'Я']);
+    $context = DriveContext::for(AccessTestHelpers::storage(), Actor::user($user), 'exchange-subject');
+
+    expect(ExchangeLookup::effectiveSubject($context))->toBe($prefix.$id);
+});
 
 it('preserves revision history when implicit release rendering fails at the retention limit', function (): void {
     config()->set('vaulter-documents.revisions.limit', 1);

@@ -514,6 +514,13 @@ const SVG_FORBIDDEN_ELEMENTS = new Set([
   'listener',
 ])
 
+const SVG_CSS_URL_ATTRIBUTES = new Set([
+  'fill', 'stroke', 'filter', 'clip-path', 'mask', 'mask-image', 'cursor', 'color-profile',
+  'marker', 'marker-start', 'marker-mid', 'marker-end',
+  'background', 'background-image', 'shape-inside', 'shape-subtract',
+  'values', 'from', 'to', 'by',
+])
+
 const SVG_FORBIDDEN_XML_RE = /<!\s*(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST)\b|<[A-Za-z0-9_-]*:include\b|http:\/\/www\.w3\.org\/2001\/XInclude/i
 
 function isSafeSvgUri(raw: string): boolean {
@@ -525,17 +532,87 @@ function isSafeSvgUri(raw: string): boolean {
   return /^data:image\/(?:png|jpe?g|gif|bmp);base64,[A-Za-z0-9+/=]+$/i.test(cleaned)
 }
 
-function hasUnsafeSvgCss(raw: string): boolean {
-  const normalized = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase()
+const CSS_ESCAPE_RE = /\\(?:([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?|\r\n|([\s\S]))/gi
+
+function decodeCssEscapes(raw: string): string {
+  return raw.replace(CSS_ESCAPE_RE, (_, hex, char) => {
+    if (!hex) return char && !/[\r\n\f]/.test(char) ? char : ''
+    const code = Number.parseInt(hex, 16)
+    return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)
+      ? '\uFFFD'
+      : String.fromCodePoint(code)
+  })
+}
+
+// Return the position after the closing parenthesis, or -1 for unsafe or malformed URLs.
+function readSafeCssUrl(css: string, offset: number): number {
+  const whitespace = /[ \t\r\n\f]/
+  while (whitespace.test(css[offset])) offset++
+  const quote = css[offset] === '"' || css[offset] === "'" ? css[offset++] : ''
+  const start = offset
+  const escape = new RegExp(CSS_ESCAPE_RE.source, 'iy')
+  while (offset < css.length) {
+    const ch = css[offset]
+    if (ch === '\\') {
+      escape.lastIndex = offset
+      if (!escape.test(css)) return -1
+      offset = escape.lastIndex
+    } else if (quote ? ch === quote || /[\r\n\f]/.test(ch) : /["'() \t\r\n\f]/.test(ch)) {
+      break
+    } else {
+      offset++
+    }
+  }
+  const value = decodeCssEscapes(css.slice(start, offset)).replace(/^[ \t\r\n\f]+/, '')
+  if (!/^(?:#.+|data:image\/[^;,\s]+(?:;[^,]*)?,.+)$/i.test(value)) return -1
+  if (quote && css[offset++] !== quote) return -1
+  while (whitespace.test(css[offset])) offset++
+  return css[offset] === ')' ? offset + 1 : -1
+}
+
+function hasUnsafeSvgCss(raw: string, urlsOnly = false): boolean {
+  if (urlsOnly && !/url|\\|\/\*/i.test(raw)) return false
+  const tokens = /\\(?:\r\n|[\s\S])|\/\*|["'(\r\n\f]/g
+  let quote = ''
+  let css = ''
+  let start = 0
+  let segment = ''
+  let token
+  while ((token = tokens.exec(raw))) {
+    const ch = token[0]
+    if (quote) {
+      if (ch === quote || /^[\r\n\f]/.test(ch)) quote = ''
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '/*') {
+      const end = raw.indexOf('*/', tokens.lastIndex)
+      if (end === -1) return true
+      segment += raw.slice(start, token.index)
+      start = tokens.lastIndex = end + 2
+    } else if (ch === '(') {
+      segment += raw.slice(start, token.index)
+      const decoded = decodeCssEscapes(segment)
+      css += decoded + '('
+      segment = ''
+      if (/url[ \t\r\n\f]*$/i.test(decoded)) {
+        const end = readSafeCssUrl(raw, tokens.lastIndex)
+        if (end === -1) return true
+        css += decodeCssEscapes(raw.slice(tokens.lastIndex, end))
+        tokens.lastIndex = end
+      }
+      start = tokens.lastIndex
+    }
+  }
+  if (urlsOnly) return false
+  css += decodeCssEscapes(segment + raw.slice(start))
+  const normalized = css.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase()
   return (
     normalized.includes('javascript:') ||
     normalized.includes('vbscript:') ||
     normalized.includes('expression(') ||
     normalized.includes('@import') ||
     normalized.includes('-moz-binding') ||
-    normalized.includes('data:text/html') ||
-    normalized.includes('url(http:') ||
-    normalized.includes('url(https:')
+    normalized.includes('data:text/html')
   )
 }
 
@@ -556,7 +633,7 @@ function assertSafeSvgBytes(
 
   let depth = 0
   let rootLocal = ''
-  let inStyleTag = false
+  let styleDepth = 0
   let styleText = ''
   let widthPx: number | undefined
   let heightPx: number | undefined
@@ -597,8 +674,8 @@ function assertSafeSvgBytes(
       securityError = new DocxSecurityError('media_svg_unsafe', `SVG "${label}" contains forbidden <${local}> element.`)
       return
     }
-    if (local === 'style') {
-      inStyleTag = true
+    if (local === 'style' && !styleDepth) {
+      styleDepth = depth
       styleText = ''
     }
 
@@ -623,21 +700,25 @@ function assertSafeSvgBytes(
           return
         }
       }
-      if (attrLocal === 'style' && hasUnsafeSvgCss(rawVal)) {
-        securityError = new DocxSecurityError('media_svg_unsafe', `SVG "${label}" contains unsafe CSS in style attribute.`)
+      if (
+        attrLocal === 'style'
+          ? hasUnsafeSvgCss(rawVal, false)
+          : SVG_CSS_URL_ATTRIBUTES.has(attrLocal) && hasUnsafeSvgCss(rawVal, true)
+      ) {
+        securityError = new DocxSecurityError('media_svg_unsafe', `SVG "${label}" contains unsafe CSS in "${rawKey}" attribute.`)
         return
       }
     }
   })
   parser.on('text', (chunk) => {
-    if (inStyleTag) styleText += chunk
+    if (styleDepth) styleText += chunk
   })
   parser.on('cdata', (chunk) => {
-    if (inStyleTag) styleText += chunk
+    if (styleDepth) styleText += chunk
   })
   parser.on('closetag', () => {
-    if (inStyleTag) {
-      inStyleTag = false
+    if (depth === styleDepth) {
+      styleDepth = 0
       if (!securityError && hasUnsafeSvgCss(styleText)) {
         securityError = new DocxSecurityError('media_svg_unsafe', `SVG "${label}" contains unsafe CSS in <style>.`)
       }
