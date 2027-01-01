@@ -51,7 +51,7 @@ if ($app === null) {
     Gate::define('use-direct-approval-routes', static fn (): bool => false);
     foreach (['index', 'store', 'outcome'] as $action) {
         Route::getRoutes()->getByName('vaulter.v1.review.approvals.'.$action)
-            ->middleware(Authorize::using('use-direct-approval-routes'));
+            ?->middleware(Authorize::using('use-direct-approval-routes'));
     }
 }
 
