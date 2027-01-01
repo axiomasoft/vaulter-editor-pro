@@ -17,7 +17,10 @@ use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
 use Vaulter\EditorPro\Review\Data\RecordApprovalOutcomeInput;
 use Vaulter\EditorPro\Review\Enums\ApprovalState;
 use Vaulter\EditorPro\Review\ReviewManager;
+use Vaulter\EditorPro\Review\Tests\WithApprovalHttp;
 use Vaulter\Exceptions\Idempotency\IdempotencyKeyReusedException;
+
+uses(WithApprovalHttp::class);
 
 it('reserves the Workflows bridge for the host and reauthorizes each source when showing a card', function (): void {
     // All browser writes go to Workflows. Only its trusted projection calls the port.
@@ -43,7 +46,7 @@ it('reserves the Workflows bridge for the host and reauthorizes each source when
         'assignee_subject' => 'user:1',
     ])->assertForbidden();
 
-    $port = app(ReviewManager::class)->approvals($drive);
+    $port = app(ReviewManager::class)->approvals(app(Vaulter::class)->drive($storage)->asSystem('workflow'));
     expect($port)->toBeInstanceOf(RevisionApprovalPort::class);
     $source = $docs->create('Companion document');
     $snapshot = $docs->snapshot($source, 'Pinned');

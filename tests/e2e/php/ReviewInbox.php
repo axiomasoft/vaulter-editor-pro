@@ -184,7 +184,8 @@ final class ReviewInbox
     /** Stand-in for delivery by the host outbox worker, after commit. */
     private function project(object $task): void
     {
-        $port = app(ReviewManager::class)->approvals($this->drive($task->node));
+        $storage = DriveTestHelpers::model($task->node)->storage()->firstOrFail();
+        $port = app(ReviewManager::class)->approvals(Vaulter::drive($storage)->asSystem('workflow'));
         $binding = $port->findByExternal($task->node, 'workflows', $task->id);
         $port->recordOutcome($task->node, $binding->id, new RecordApprovalOutcomeInput(
             $task->voter === null ? ApprovalState::Pending : ApprovalState::Approved,

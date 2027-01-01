@@ -3,6 +3,10 @@
 declare(strict_types=1);
 
 return [
+    'approvals' => [
+        // Set to 'assignee' to expose approval binding and outcome routes.
+        'http' => 'disabled',
+    ],
     'pins' => [
         // Protect active pins during pruning and mark indefinite pins keep_forever.
         'enforce_retention' => true,

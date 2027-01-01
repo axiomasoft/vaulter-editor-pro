@@ -35,6 +35,7 @@ final readonly class ReviewOptions implements OptionsFactory
         public int $maxSelectorBytes = 16384,
         public int $maxSelectorDepth = 16,
         public int $maxQuoteBytes = 4096,
+        public string $approvalsHttp = 'disabled',
     ) {}
 
     /**
@@ -45,12 +46,19 @@ final readonly class ReviewOptions implements OptionsFactory
     public static function fromArray(array $config, string $path = 'vaulter-editor-pro-review'): self
     {
         $validator = new ConfigurationValidator;
-        $validator->rejectUnknownKeys($config, ['pins', 'anchors'], $path);
+        $validator->rejectUnknownKeys($config, ['pins', 'anchors', 'approvals'], $path);
 
         $pins = self::section($config, 'pins', ['enforce_retention'], $path, $validator);
         $anchors = self::section($config, 'anchors', ['max_selector_bytes', 'max_selector_depth', 'max_quote_bytes'], $path, $validator);
 
+        $approvals = self::section($config, 'approvals', ['http'], $path, $validator);
         $defaults = new self;
+        $http = array_key_exists('http', $approvals) ? $approvals['http'] : $defaults->approvalsHttp;
+        if (! in_array($http, ['disabled', 'assignee'], true)) {
+            $validator->add($path.'.approvals.http', 'must be disabled or assignee.');
+            $http = $defaults->approvalsHttp;
+        }
+
         $enforceRetention = array_key_exists('enforce_retention', $pins) ? $pins['enforce_retention'] : $defaults->enforceRetention;
         if (! is_bool($enforceRetention)) {
             $validator->add($path.'.pins.enforce_retention', 'must be a boolean.');
@@ -62,6 +70,7 @@ final readonly class ReviewOptions implements OptionsFactory
             maxSelectorBytes: self::atLeast($anchors, 'max_selector_bytes', self::MIN_SELECTOR_BYTES, $defaults->maxSelectorBytes, $path.'.anchors', $validator),
             maxSelectorDepth: self::atLeast($anchors, 'max_selector_depth', self::MIN_SELECTOR_DEPTH, $defaults->maxSelectorDepth, $path.'.anchors', $validator),
             maxQuoteBytes: self::atLeast($anchors, 'max_quote_bytes', self::MIN_QUOTE_BYTES, $defaults->maxQuoteBytes, $path.'.anchors', $validator),
+            approvalsHttp: $http,
         );
 
         $validator->failIfAny();

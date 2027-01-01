@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
 use Vaulter\Configuration\RoutesOptions;
+use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
 use Vaulter\EditorPro\Review\Http\Controllers\AnchoredCommentController;
 use Vaulter\EditorPro\Review\Http\Controllers\RevisionApprovalController;
 use Vaulter\EditorPro\Review\Http\Controllers\RevisionHoldController;
@@ -38,12 +39,14 @@ Route::prefix($routes->versionedPrefix())
 
         Route::get('review/documents/{node}/approvals', [RevisionApprovalController::class, 'index'])
             ->name('review.approvals.index');
-        Route::post('review/documents/{node}/revisions/{revision}/approvals', [RevisionApprovalController::class, 'store'])
-            ->name('review.approvals.store')
-            ->middleware('vaulter.idempotency');
-        Route::post('review/documents/{node}/approvals/{approval}/outcome', [RevisionApprovalController::class, 'outcome'])
-            ->name('review.approvals.outcome')
-            ->middleware('vaulter.idempotency');
+        if (app(ReviewOptions::class)->approvalsHttp === 'assignee') {
+            Route::post('review/documents/{node}/revisions/{revision}/approvals', [RevisionApprovalController::class, 'store'])
+                ->name('review.approvals.store')
+                ->middleware('vaulter.idempotency');
+            Route::post('review/documents/{node}/approvals/{approval}/outcome', [RevisionApprovalController::class, 'outcome'])
+                ->name('review.approvals.outcome')
+                ->middleware('vaulter.idempotency');
+        }
 
         Route::get('review/documents/{node}/revisions/{revision}/preview', [RevisionPinController::class, 'preview'])
             ->name('review.revisions.preview');

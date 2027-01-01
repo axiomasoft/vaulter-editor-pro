@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Vaulter\EditorPro\Review\Repositories;
 
 use Carbon\CarbonImmutable;
+use Closure;
 use DateTimeImmutable;
 use DateTimeInterface;
 use Illuminate\Database\Query\Builder;
@@ -162,13 +163,17 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
         return $this->hydrate($inserted);
     }
 
-    /** @return array{approval: RevisionApprovalData, changed: bool} */
+    /**
+     * @param  Closure(RevisionApprovalData): void  $authorize
+     * @return array{approval: RevisionApprovalData, changed: bool}
+     */
     public function recordOutcome(
         int|string $documentId,
         string|int $nodeId,
         string $approvalId,
         RecordApprovalOutcomeInput $input,
         string $decidedBySubject,
+        Closure $authorize,
     ): array {
         return $this->database->transaction(function () use (
             $documentId,
@@ -176,6 +181,7 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
             $approvalId,
             $input,
             $decidedBySubject,
+            $authorize,
         ): array {
             $conn = $this->lookup->connection();
             $table = $this->lookup->table('document_revision_approvals');
@@ -189,12 +195,14 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
                 throw RevisionApprovalNotFoundException::forApproval($nodeId, $approvalId);
             }
 
+            $current = $this->hydrate($row);
+            $authorize($current);
+
             $currentVersion = is_numeric($row->source_version ?? null) ? (int) $row->source_version : 0;
             $currentHash = self::str($row->event_hash ?? null);
             $currentState = ApprovalState::from(self::str($row->state ?? null, ApprovalState::Pending->value));
 
             if ($input->sourceVersion === $currentVersion && hash_equals($currentHash, $input->eventHash)) {
-                $current = $this->hydrate($row);
                 if ($current->state !== $input->state || $current->decisionNote !== $input->decisionNote
                     || ($input->assigneeSubject !== null && $input->assigneeSubject !== '' && $current->assigneeSubject !== $input->assigneeSubject)) {
                     throw RevisionApprovalConflictException::because(

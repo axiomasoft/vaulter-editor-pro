@@ -77,6 +77,7 @@ beforeEach(function (): void {
         ]],
     ]);
     $this->revision = $this->docs->snapshot($this->text, 'For approval');
+    $this->workflow = app(ReviewManager::class)->approvals(app(Vaulter::class)->drive($storage)->asSystem('workflow'));
     $this->approvals = app(ReviewManager::class)->approvals($drive);
     $this->holds = app(ReviewManager::class)->holds($drive);
     $this->assignment = new BindRevisionApprovalInput(
@@ -115,7 +116,7 @@ it('keeps the approved 41 through new text and a live 44 until both retention re
         'workflow', 'tampered', 'user:1', sources: [new ApprovalSourceInput(...$changed)],
     )))->toThrow(RevisionApprovalConflictException::class);
     $binding = $this->approvals->bind($this->text, $this->revision, $this->assignment);
-    $this->approvals->recordOutcome($this->text, $binding->id, new RecordApprovalOutcomeInput(
+    $this->workflow->recordOutcome($this->text, $binding->id, new RecordApprovalOutcomeInput(
         ApprovalState::Approved, 2, hash('sha256', 'budget:2'),
     ));
     $input = new CreateReleaseInput(approvalId: $binding->id);

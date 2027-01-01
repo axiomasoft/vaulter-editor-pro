@@ -17,7 +17,10 @@ use Vaulter\EditorPro\Review\Data\RecordApprovalOutcomeInput;
 use Vaulter\EditorPro\Review\Enums\ApprovalState;
 use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\ReviewManager;
+use Vaulter\EditorPro\Review\Tests\WithApprovalHttp;
 use Vaulter\Testing\Concurrency\ForkRace;
+
+uses(WithApprovalHttp::class);
 
 it('serializes an expiring assignment against pruning the same checkpoint', function (): void {
     ForkRace::skipUnlessSupported($this);
@@ -68,7 +71,7 @@ it('accepts one of two concurrent outcomes and lets the other window read the de
     $node = $docs->create('Approval race');
     $revision = $docs->snapshot($node, 'For review');
     $port = app(ReviewManager::class)->approvals($drive);
-    $approval = $port->bind($node, $revision, new BindRevisionApprovalInput('workflows', 'task-8', 'user:1'));
+    $approval = app(ReviewManager::class)->approvals(app(Vaulter::class)->drive($storage)->asSystem('workflow'))->bind($node, $revision, new BindRevisionApprovalInput('workflows', 'task-8', $owner->getMorphClass().':1'));
     $url = "api/vaulter/v1/review/documents/{$node->id}/approvals";
     $this->actingAs($owner);
 
@@ -167,7 +170,7 @@ it('arbitrates votes at the workflow owner and projects only its committed resul
             ApprovalState::from($event->state), $event->version, hash('sha256', json_encode($event, JSON_THROW_ON_ERROR)),
         );
         foreach ([1, 2] as $attempt) {
-            $delivery = app(ReviewManager::class)->approvals($drive->withIdempotencyKey('delivery-'.$attempt));
+            $delivery = app(ReviewManager::class)->approvals(app(Vaulter::class)->drive($storage)->asSystem('workflow')->withIdempotencyKey('delivery-'.$attempt));
             $delivery->recordOutcome($node, $binding->id, $input);
         }
         expect($port->findByExternal($node, 'workflows', 'slot-9')->state)->toBe($input->state)

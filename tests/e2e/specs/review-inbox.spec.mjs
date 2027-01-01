@@ -32,7 +32,7 @@ test('notification opens A, compares with working B and approves only A', async 
   const direct = process.env.E2E_BASE_URL + '/api/vaulter/v1/review/documents/' + f.node
   expect((await request.get(direct + '/approvals', { headers: user(2) })).status()).toBe(403)
   for (const path of ['/revisions/' + f.assigned + '/approvals', '/approvals/' + f.id + '/outcome']) {
-    expect((await request.post(direct + path, { headers: user(1), data: {} })).status()).toBe(403)
+    expect((await request.post(direct + path, { headers: user(1), data: {} })).status()).toBe(404)
   }
   const premature = await request.post(f.url + '/vote', { headers: user(2), data: { revision: f.assigned } })
   expect(premature.status()).toBe(409)
