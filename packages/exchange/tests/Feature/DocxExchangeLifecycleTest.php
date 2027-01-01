@@ -32,6 +32,7 @@ use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
+use Vaulter\EditorPro\Exchange\Operations\ExchangeJobProcessor;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
@@ -201,6 +202,25 @@ function commitDocxToBlob(BlobStore $blobs, int|string|null $tenantId, int|strin
         fclose($stream);
     }
 }
+
+it('polls a completed export without opening the source envelope when there are no proposals', function (): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $node = app(DocumentsManager::class)->in($drive)->create('poll', 'vaulter/rich-text', sampleRichDocument());
+    $blobs = Mockery::mock(BlobStore::class);
+    $blobs->shouldNotReceive('read');
+    app()->instance(ExchangeJobProcessor::class, app()->makeWith(ExchangeJobProcessor::class, ['blobs' => $blobs]));
+    $operations = app(ExchangeManager::class)->forDrive($drive);
+    $job = $operations->register($node, new RegisterExchangeJobInput('poll', ExchangeJobKind::Export))['job'];
+    $jobs = app(ExchangeJobRepository::class);
+    $output = commitDocxToBlob(app(BlobStore::class), $storage->tenantId, $storage->id, 'output');
+    $report = ['semantic' => ['paragraphs' => ['visible']]];
+    $jobs->finalizeOutput($job->id, $jobs->claimLease($job->id, 60), ExchangeJobState::Completed, $output->id, $report);
+
+    expect($operations->status($node, $job->id)->job->diagnosticsReport)->toBe($report);
+});
 
 it('rejects server-owned and unknown export options at registration', function (array $options, string $reason): void {
     $storage = AccessTestHelpers::storage();

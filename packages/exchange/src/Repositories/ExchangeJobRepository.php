@@ -22,6 +22,7 @@ use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\Media\Contracts\Cas\BlobPins;
 use Vaulter\Support\Identity;
+use WeakMap;
 
 /** Persistence repository for `v_document_exchange_jobs` with lease/fencing and pin safety. */
 #[Internal]
@@ -31,16 +32,48 @@ final readonly class ExchangeJobRepository
 
     public const string OUTPUT_PIN_OWNER = 'editor_pro.exchange_output';
 
+    private const string TARGETS = '_exchange_export_targets';
+
+    /** @var WeakMap<ExchangeJobData, mixed> Private metadata excluded from reports and receipts. */
+    private WeakMap $targets;
+
     public function __construct(
         private VaulterDatabase $database,
         private ExchangeLookup $lookup,
         private BlobPins $pins,
         private ExchangeOptions $options,
-    ) {}
+    ) {
+        $this->targets = new WeakMap;
+    }
+
+    public function exportTargets(ExchangeJobData $job): mixed
+    {
+        return $this->targets[$job] ?? null;
+    }
+
+    /** @param list<array<string,string>> $targets */
+    public function backfillExportTargets(ExchangeJobData $job, array $targets): void
+    {
+        $this->database->transaction(function () use ($job, $targets): void {
+            $query = $this->table()->where('id', $job->id)->where('source_blob_id', $job->sourceBlobId);
+            $row = $query->lockForUpdate()->first();
+            if (! $row instanceof stdClass) {
+                return;
+            }
+            $report = $this->decodeReport($row);
+            if (isset($report[self::TARGETS]) || ($report === null && $row->diagnostics_report !== null)) {
+                return;
+            }
+            $report[self::TARGETS] = $targets;
+            $query->update(['diagnostics_report' => json_encode($report, JSON_THROW_ON_ERROR)]);
+        });
+        $this->targets[$job] = $targets;
+    }
 
     /**
      * Find or register an exchange job inside the current transaction.
      *
+     * @param  list<array<string,string>>|null  $exportTargets
      * @return array{created: bool, job: ExchangeJobData}
      */
     public function findOrCreate(
@@ -57,6 +90,7 @@ final readonly class ExchangeJobRepository
         ?string $sourceRevisionId,
         ?int $sourceGeneration,
         ?int $sourcePosition,
+        ?array $exportTargets = null,
     ): array {
         $conn = $this->lookup->connection();
         $scope = [
@@ -89,6 +123,7 @@ final readonly class ExchangeJobRepository
                 $sourceRevisionId,
                 $sourceGeneration,
                 $sourcePosition,
+                $exportTargets,
                 $now,
             ): bool {
                 return $this->table($conn)->insert($scope + [
@@ -105,7 +140,8 @@ final readonly class ExchangeJobRepository
                     'apply_command_id' => null,
                     'apply_receipt_id' => null,
                     'state' => ExchangeJobState::Queued->value,
-                    'diagnostics_report' => null,
+                    'diagnostics_report' => $exportTargets === null ? null
+                        : json_encode([self::TARGETS => $exportTargets], JSON_THROW_ON_ERROR),
                     'error_code' => null,
                     'lease_token' => null,
                     'lease_until' => null,
@@ -294,7 +330,7 @@ final readonly class ExchangeJobRepository
             $this->pins->pin($outputBlobId, self::OUTPUT_PIN_OWNER, $jobId);
 
             $now = $this->lookup->dbNow($conn);
-            $encodedReport = json_encode((object) $diagnosticsReport, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $encodedReport = $this->encodeReport($row, $diagnosticsReport);
             $finishedAt = $targetState === ExchangeJobState::Completed ? $now : null;
 
             $affected = $this->table($conn)
@@ -347,9 +383,7 @@ final readonly class ExchangeJobRepository
             $this->assertActiveLease($conn, $row, $leaseToken);
 
             $now = $this->lookup->dbNow($conn);
-            $encodedReport = $diagnosticsReport !== null
-                ? json_encode((object) $diagnosticsReport, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)
-                : null;
+            $encodedReport = $this->encodeReport($row, $diagnosticsReport);
 
             $affected = $this->table($conn)
                 ->where('id', $jobId)
@@ -671,7 +705,24 @@ final readonly class ExchangeJobRepository
             ->table($this->lookup->table('document_exchange_jobs'));
     }
 
-    private function toData(stdClass $row): ExchangeJobData
+    /** @param array<string, mixed>|null $report */
+    private function encodeReport(mixed $row, ?array $report): ?string
+    {
+        // Only the registered snapshot can supply authorization metadata.
+        unset($report[self::TARGETS]);
+        if ($row instanceof stdClass && $row->kind === ExchangeJobKind::Export->value) {
+            $targets = $this->decodeReport($row)[self::TARGETS] ?? null;
+            if ($targets !== null) {
+                $report[self::TARGETS] = $targets;
+            }
+        }
+
+        return $report === null ? null
+            : json_encode((object) $report, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }
+
+    /** @return array<string,mixed>|null */
+    private function decodeReport(stdClass $row): ?array
     {
         $report = null;
         if (is_string($row->diagnostics_report ?? null) && $row->diagnostics_report !== '') {
@@ -689,7 +740,16 @@ final readonly class ExchangeJobRepository
             }
         }
 
-        return new ExchangeJobData(
+        return $report;
+    }
+
+    private function toData(stdClass $row): ExchangeJobData
+    {
+        $report = $this->decodeReport($row);
+        $targets = $report[self::TARGETS] ?? null;
+        unset($report[self::TARGETS]);
+
+        $job = new ExchangeJobData(
             id: Identity::stringify($row->id),
             documentId: Identity::stringify($row->document_id),
             requestKey: Identity::stringify($row->request_key),
@@ -704,11 +764,17 @@ final readonly class ExchangeJobRepository
             outputBlobId: $row->output_blob_id !== null ? Identity::stringify($row->output_blob_id) : null,
             applyCommandId: $row->apply_command_id !== null ? Identity::stringify($row->apply_command_id) : null,
             applyReceiptId: $row->apply_receipt_id !== null ? Identity::stringify($row->apply_receipt_id) : null,
-            diagnosticsReport: $report,
+            diagnosticsReport: $targets !== null && $report === [] ? null : $report,
             errorCode: $row->error_code !== null ? Identity::stringify($row->error_code) : null,
             createdAt: CarbonImmutable::parse(Identity::stringify($row->created_at), 'UTC'),
             updatedAt: CarbonImmutable::parse(Identity::stringify($row->updated_at), 'UTC'),
             finishedAt: $row->finished_at !== null ? CarbonImmutable::parse(Identity::stringify($row->finished_at), 'UTC') : null,
         );
+
+        if ($targets !== null) {
+            $this->targets[$job] = $targets;
+        }
+
+        return $job;
     }
 }

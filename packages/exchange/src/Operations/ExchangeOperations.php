@@ -130,6 +130,7 @@ final readonly class ExchangeOperations implements DriveExtension
         }
         $docMeta = $this->lookup->documentForNode($nodeSnap->id);
         $docs = $this->documents->in($drive);
+        $exportTargets = null;
 
         if ($input->kind === ExchangeJobKind::Import) {
             if (($abilities[Ability::Edit->value] ?? false) !== true) {
@@ -203,6 +204,7 @@ final readonly class ExchangeOperations implements DriveExtension
                 ? $this->reviewState->loadOpenSuggestions($docMeta['id'], $sourceGeneration, viewer: $this->context)
                 : [];
 
+            $exportTargets = $this->reviewState->exportTargets($revisions);
             $snapshotEnvelope = CanonicalJson::encode([
                 'document' => $targetSnap->content->toArray(),
                 'source_marker' => [
@@ -270,6 +272,7 @@ final readonly class ExchangeOperations implements DriveExtension
                 $sourceRevisionId,
                 $sourceGeneration,
                 $sourcePosition,
+                $exportTargets,
             ): array {
                 try {
                     $res = $this->jobs->findOrCreate(
@@ -286,6 +289,7 @@ final readonly class ExchangeOperations implements DriveExtension
                         sourceRevisionId: $sourceRevisionId,
                         sourceGeneration: $sourceGeneration,
                         sourcePosition: $sourcePosition,
+                        exportTargets: $exportTargets,
                     );
                 } catch (ModelNotFoundException|BlobUnavailableException $e) {
                     throw ExchangeException::sourceUnavailable('blob_unavailable', $e);
@@ -407,6 +411,9 @@ final readonly class ExchangeOperations implements DriveExtension
             if ($currentBlob !== $blobId || $current->sourceBlobId !== $job->sourceBlobId) {
                 throw ExchangeException::sourceUnavailable('job_changed');
             }
+            if (! $this->processor->canReadExportSnapshot($current, $this->context)) {
+                throw PermissionDeniedException::forAbility(Ability::Download->value);
+            }
         } catch (Throwable $error) {
             fclose($stream);
 
@@ -462,10 +469,6 @@ final readonly class ExchangeOperations implements DriveExtension
             throw ExchangeException::formatDisabled($job->format->value);
         }
         $this->assertExportAllowed($nodeSnap->id, $job->format->value);
-
-        if (! $this->processor->canReadExportSnapshot($job, $this->context)) {
-            throw PermissionDeniedException::forAbility(Ability::Download->value);
-        }
 
         return [$job, $job->outputBlobId, $nodeSnap->name];
     }

@@ -32,6 +32,7 @@ use Vaulter\EditorPro\Review\Support\OfficeSuggestionVisibility;
 use Vaulter\Exceptions\Access\MissingActorException;
 use Vaulter\Kernel;
 use Vaulter\Support\Identity;
+use WeakMap;
 
 /**
  * Persistence and export hydration bridge for D2 sections (`v_document_sections`),
@@ -45,17 +46,29 @@ final readonly class ExchangeReviewStateStore
 
     private const int COMMENT_PAGE_SIZE = 200;
 
+    /** @var WeakMap<Connection, array<string, bool>> */
+    private WeakMap $tables;
+
     public function __construct(
         private ExchangeLookup $lookup,
         private Container $container,
-    ) {}
+    ) {
+        $this->tables = new WeakMap;
+    }
+
+    private function hasTable(Connection $connection, string $table): bool
+    {
+        $this->tables[$connection] ??= [];
+
+        return $this->tables[$connection][$table] ??= $connection->getSchemaBuilder()->hasTable($table);
+    }
 
     /** @return list<array<string, mixed>> */
     public function loadSections(int|string $documentId, int $generation, ?Connection $connection = null): array
     {
         $conn = $connection ?? $this->lookup->connection();
         $table = $this->lookup->table('document_sections');
-        if (! $conn->getSchemaBuilder()->hasTable($table)) {
+        if (! $this->hasTable($conn, $table)) {
             return [];
         }
 
@@ -123,7 +136,7 @@ final readonly class ExchangeReviewStateStore
         $anchorsTable = $this->lookup->table('document_comment_anchors');
         /** @var array<string, stdClass> $anchorsByComment */
         $anchorsByComment = [];
-        if ($conn->getSchemaBuilder()->hasTable($anchorsTable)) {
+        if ($this->hasTable($conn, $anchorsTable)) {
             $anchorRows = $conn->table($anchorsTable)
                 ->where('document_id', $documentId)
                 ->where('generation', $generation)
@@ -175,7 +188,7 @@ final readonly class ExchangeReviewStateStore
     {
         $conn = $connection ?? $this->lookup->connection();
         $table = $this->lookup->table('document_suggestions');
-        if (! $conn->getSchemaBuilder()->hasTable($table)) {
+        if (! $this->hasTable($conn, $table)) {
             return [];
         }
 
@@ -300,38 +313,80 @@ final readonly class ExchangeReviewStateStore
         }
     }
 
+    /**
+     * Keep only authorization inputs. A missing Office ID still requires proof of a native row.
+     *
+     * @return list<array{target_block_id:string,office_proposal_id?:string,id?:string}>|null
+     */
+    public function exportTargets(mixed $revisions): ?array
+    {
+        if (! is_array($revisions) || ! array_is_list($revisions)) {
+            return null;
+        }
+        $targets = [];
+        foreach ($revisions as $revision) {
+            if (! is_array($revision)) {
+                return null;
+            }
+            $block = $revision['target_block_id'] ?? null;
+            $proposal = $revision['office_proposal_id'] ?? null;
+            $id = $proposal ?? $revision['id'] ?? null;
+            if (! is_string($block) || $block === '' || ! is_string($id) || $id === ''
+                || ($proposal === null && ! $this->lookup->isUuid($id))) {
+                return null;
+            }
+            $key = $proposal === null ? 'id' : 'office_proposal_id';
+            $targets[json_encode([$key, $id, $block], JSON_THROW_ON_ERROR)] = [$key => $id, 'target_block_id' => $block];
+        }
+
+        return array_values($targets);
+    }
+
     /** @param array<string, mixed> $revision */
     public function canExportSuggestion(?DriveContext $viewer, string $documentId, array $revision): bool
     {
-        $proposal = $revision['office_proposal_id'] ?? null;
-        $block = $revision['target_block_id'] ?? null;
-        if (! is_string($block) || $block === '') {
+        return $this->canExportSuggestions($viewer, $documentId, [$revision]);
+    }
+
+    public function canExportSuggestions(?DriveContext $viewer, string $documentId, mixed $revisions): bool
+    {
+        $targets = $this->exportTargets($revisions);
+        if ($targets === null) {
             return false;
         }
-        if ($proposal !== null) {
-            return is_string($proposal) && $proposal !== '' && class_exists(OfficeSuggestionVisibility::class)
-                && $this->container->make(OfficeSuggestionVisibility::class)->canRead($viewer, $documentId, $proposal, $block);
+        $office = $native = [];
+        foreach ($targets as $target) {
+            if (isset($target['office_proposal_id'])) {
+                $office[] = $target;
+            } elseif (isset($target['id'])) {
+                $native[$target['id']] = $target['target_block_id'];
+            }
+        }
+        if ($office !== [] && ($viewer === null || ! class_exists(OfficeSuggestionVisibility::class)
+            || ! $this->container->make(OfficeSuggestionVisibility::class)->canReadAll($viewer, $documentId, $office))) {
+            return false;
+        }
+        if ($native === []) {
+            return true;
         }
 
-        // Historical snapshots may lack Office metadata. Prove the revision is a native Review row.
-        $id = $revision['id'] ?? null;
-        if (! is_string($id) || ! $this->lookup->isUuid($id)) {
-            return false;
-        }
         $conn = $this->lookup->connection();
         $table = $this->lookup->table('document_suggestions');
-        if (! $conn->getSchemaBuilder()->hasTable($table)) {
+        if (! $this->hasTable($conn, $table)) {
             return false;
         }
-        $query = $conn->table($table)->where('id', $id)->where('document_id', $documentId)
-            ->where('target_block_id', $block)->whereNull('proposal_id');
+        $query = $conn->table($table)->whereIn('id', array_keys($native))->where('document_id', $documentId)
+            ->whereNull('proposal_id');
         $mirrors = $this->lookup->table('review_proposal_mirrors');
-        if ($conn->getSchemaBuilder()->hasTable($mirrors)) {
+        if ($this->hasTable($conn, $mirrors)) {
             $query->whereNotExists(static fn (Builder $binding) => $binding->selectRaw('1')->from($mirrors)
                 ->whereColumn('suggestion_id', $table.'.id'));
         }
 
-        return $query->exists();
+        $rows = $query->pluck('target_block_id', 'id');
+
+        return $rows->count() === count($targets) - count($office)
+            && array_all($native, static fn (string $block, string $id): bool => $rows->get($id) === $block);
     }
 
     /** @param array<string, mixed> $preview */
@@ -343,7 +398,7 @@ final readonly class ExchangeReviewStateStore
             return 0;
         }
         $table = $this->lookup->table('document_suggestions');
-        if (! $connection->getSchemaBuilder()->hasTable($table)) {
+        if (! $this->hasTable($connection, $table)) {
             return 0;
         }
         if (! class_exists(SuggestionOperations::class)) {
@@ -381,7 +436,7 @@ final readonly class ExchangeReviewStateStore
         string $now,
     ): void {
         $table = $this->lookup->table('document_sections');
-        if (! $conn->getSchemaBuilder()->hasTable($table)) {
+        if (! $this->hasTable($conn, $table)) {
             return;
         }
 
@@ -435,7 +490,7 @@ final readonly class ExchangeReviewStateStore
     ): void {
         $commentsTable = $this->lookup->table('node_comments');
         $anchorsTable = $this->lookup->table('document_comment_anchors');
-        if (! $conn->getSchemaBuilder()->hasTable($anchorsTable)) {
+        if (! $this->hasTable($conn, $anchorsTable)) {
             return;
         }
 
@@ -573,7 +628,7 @@ final readonly class ExchangeReviewStateStore
         string $now,
     ): void {
         $table = $this->lookup->table('document_suggestions');
-        if (! $conn->getSchemaBuilder()->hasTable($table)) {
+        if (! $this->hasTable($conn, $table)) {
             return;
         }
 

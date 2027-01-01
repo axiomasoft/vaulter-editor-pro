@@ -21,6 +21,7 @@ use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
 use Vaulter\EditorPro\Exchange\Schema\ExchangeSchema;
+use Vaulter\EditorPro\Review\Contracts\BatchProposalVisibilityPolicy;
 use Vaulter\EditorPro\Review\Contracts\LegacyAttachResult;
 use Vaulter\EditorPro\Review\Contracts\MirrorPhase;
 use Vaulter\EditorPro\Review\Contracts\MirrorResult;
@@ -132,13 +133,21 @@ it('projects monotonic phases and filters protected mirrors before list, page an
         ->and($this->docs->content($this->node)->content->toArray()['content'][0]['content'][0]['text'])->toBe('😀 15 days');
 });
 
-it('rechecks cached export status, process results and downloads against current mirror visibility', function (bool $missingProposalId, bool $hasRevisions = true): void {
+it('rechecks cached export status, process results and downloads against current mirror visibility', function (bool $missingProposalId, bool $hasRevisions = true, bool $batch = false): void {
     $target = new MirrorTextTarget('p42', 3, 5, '15', '30');
     $revisions = [];
     if ($hasRevisions) {
         expect($this->port->project(reviewMirrorEvent($this, target: $target), $this->edit))->toBe(MirrorResult::Projected);
+        if ($batch) {
+            $this->proposal = (string) Str::uuid7();
+            $second = new MirrorTextTarget('p42', 6, 10, 'days', 'weeks');
+            expect($this->port->project(reviewMirrorEvent($this, target: $second), $this->edit))->toBe(MirrorResult::Projected);
+        }
         $export = app(ExchangeReviewStateStore::class);
         $revisions = $export->loadOpenSuggestions($this->meta->documentId, $this->meta->generation, viewer: $this->edit);
+        if ($batch) {
+            $revisions[] = $revisions[0];
+        }
         if ($missingProposalId) {
             unset($revisions[0]['office_proposal_id']);
         }
@@ -197,6 +206,48 @@ it('rechecks cached export status, process results and downloads against current
             return;
         }
 
+        if ($batch) {
+            $policy = new class($this->lookup) implements BatchProposalVisibilityPolicy
+            {
+                public int $queries = 0;
+
+                public ?string $denied = null;
+
+                public function __construct(private ReviewLookup $lookup) {}
+
+                public function canRead(DriveContext $viewer, string $documentId, string $proposalId, string $blockId): bool
+                {
+                    throw new LogicException('Unexpected scalar visibility check');
+                }
+
+                public function canReadAll(DriveContext $viewer, string $documentId, array $targets): bool
+                {
+                    $this->queries++;
+                    expect($targets)->toHaveCount(2);
+
+                    return $this->lookup->connection()->table($this->lookup->table('document_suggestions'))
+                        ->where('document_id', $documentId)->where('target_block_id', 'p42')
+                        ->whereIn('proposal_id', array_column($targets, 'office_proposal_id'))
+                        ->where('proposal_id', '!=', $this->denied)->count() === count($targets);
+                }
+            };
+            app()->instance(ProposalVisibilityPolicy::class, $policy);
+            expect($jobs->exportTargets($jobs->findById($job->id)))->toBeNull();
+            expect($operations->status($this->node->id, $job->id)->semantic['revisions'])->toEqual($diff)
+                ->and($policy->queries)->toBe(1)
+                ->and($jobs->exportTargets($jobs->findById($job->id)))->toHaveCount(2);
+            fclose($operations->download($this->node->id, $job->id)->stream);
+            expect($policy->queries)->toBe(2);
+
+            $policy->denied = $this->proposal;
+            expect($operations->status($this->node->id, $job->id)->semantic)->toBeNull()
+                ->and($policy->queries)->toBe(3);
+            expect(fn () => $operations->download($this->node->id, $job->id))->toThrow(PermissionDeniedException::class);
+            expect($policy->queries)->toBe(4);
+
+            return;
+        }
+
         if (! $missingProposalId) {
             $visible = $operations->status($this->node->id, $job->id);
             expect($visible->semantic['revisions'])->toEqual($diff)
@@ -228,6 +279,7 @@ it('rechecks cached export status, process results and downloads against current
         $schema->drop('document_exchange_jobs');
     }
 })->with([
+    'legacy export backfills and batch checks both proposals' => [false, true, true],
     'revoked mirror visibility after export' => [false],
     'historical snapshot without Office proposal ID' => [true],
     'revoked document access after export with no revisions' => [false, false],
