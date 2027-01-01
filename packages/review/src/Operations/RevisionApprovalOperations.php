@@ -187,6 +187,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                     sourcePosition: $revisionMeta->stateVersion,
                     contentSha256: $revisionMeta->contentHash,
                     heldBySubject: $this->actorSubject(),
+                    canEdit: true,
                     expiresAt: $input->retainUntil,
                 );
 
