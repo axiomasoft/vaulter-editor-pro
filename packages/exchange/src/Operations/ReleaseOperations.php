@@ -985,7 +985,7 @@ final readonly class ReleaseOperations implements DriveExtension
 
     private function protectionPolicy(): ?ContentProtectionPolicy
     {
-        if (! interface_exists(ContentProtectionPolicy::class) || ! $this->container->bound(ContentProtectionPolicy::class)) {
+        if (! $this->container->bound(ContentProtectionPolicy::class)) {
             return null;
         }
 

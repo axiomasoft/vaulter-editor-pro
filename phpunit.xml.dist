@@ -17,6 +17,7 @@
 
     <source>
         <include>
+            <directory>packages/contracts/src</directory>
             <directory>packages/review/src</directory>
             <directory>packages/exchange/src</directory>
         </include>

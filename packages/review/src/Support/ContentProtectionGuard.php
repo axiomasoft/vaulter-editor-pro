@@ -22,10 +22,7 @@ final class ContentProtectionGuard
         string $nodeId,
         string $operation,
     ): void {
-        if ($container === null || ! interface_exists(ContentProtectionPolicy::class)) {
-            return;
-        }
-        if (! $container->bound(ContentProtectionPolicy::class)) {
+        if ($container === null || ! $container->bound(ContentProtectionPolicy::class)) {
             return;
         }
 

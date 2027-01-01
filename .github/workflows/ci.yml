@@ -149,6 +149,7 @@ jobs:
       - name: Validate composer.json
         run: |
           composer validate --no-check-publish --no-check-version --strict --no-interaction
+          composer validate --no-check-publish --no-check-version --strict --no-interaction packages/contracts/composer.json
           composer validate --no-check-publish --no-check-version --strict --no-interaction packages/review/composer.json
           composer validate --no-check-publish --no-check-version --strict --no-interaction packages/exchange/composer.json
 

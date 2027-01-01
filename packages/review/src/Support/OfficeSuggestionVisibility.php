@@ -6,14 +6,18 @@ namespace Vaulter\EditorPro\Review\Support;
 
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Query\Builder;
+use Packman\Attributes\Api;
+use Packman\Attributes\Internal;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Review\Contracts\BatchProposalVisibilityPolicy;
 use Vaulter\EditorPro\Review\Contracts\ProposalVisibilityPolicy;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 
 /** Applies the host's current Office visibility policy before hydrating suggestion payloads. */
+#[Api(since: '1.0')]
 final readonly class OfficeSuggestionVisibility
 {
+    #[Internal]
     public function __construct(private Container $container, private ReviewLookup $lookup) {}
 
     public function apply(Builder $query, ?DriveContext $viewer): Builder

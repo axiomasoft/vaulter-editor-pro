@@ -18,6 +18,7 @@
         "axiomasoft/vaulter-core": "^1.0",
         "axiomasoft/vaulter-documents": "^1.0",
         "axiomasoft/vaulter-drive": "^1.0",
+        "axiomasoft/vaulter-editor-pro-contracts": "^1.0",
         "axiomasoft/vaulter-media": "^1.0",
         "ext-libxml": "*",
         "ext-mbstring": "*",
@@ -42,7 +43,6 @@
     },
     "autoload": {
         "psr-4": {
-            "Vaulter\\EditorPro\\Contracts\\": "src/PublicContracts/",
             "Vaulter\\EditorPro\\Exchange\\": "src/"
         }
     },
