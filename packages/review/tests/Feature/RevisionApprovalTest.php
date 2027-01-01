@@ -15,6 +15,7 @@ use Vaulter\EditorPro\Review\Enums\ApprovalState;
 use Vaulter\EditorPro\Review\Enums\HoldReason;
 use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\ReviewManager;
+use Vaulter\EditorPro\Review\Tests\WithApprovalHttp;
 
 function approvalDocContent(string $text, string $blockId = 'blk_approval'): array
 {
@@ -31,6 +32,8 @@ function approvalDocContent(string $text, string $blockId = 'blk_approval'): arr
         ],
     ];
 }
+
+uses(WithApprovalHttp::class);
 
 it('binds external revision approvals with holds and companion source digests, enforces monotonic terminal transitions, ACLs, and outbox events', function (): void {
     $owner = AccessTestHelpers::user(1);
@@ -51,7 +54,7 @@ it('binds external revision approvals with holds and companion source digests, e
     $bindPayload = [
         'external_system' => 'approval-hub',
         'external_assignment_id' => 'assign-42',
-        'assignee_subject' => 'user:10',
+        'assignee_subject' => AccessTestHelpers::user(20)->getMorphClass().':20',
         'anchor_block_id' => 'blk_approval',
         'source_version' => 1,
         'sources' => [
@@ -106,24 +109,27 @@ it('binds external revision approvals with holds and companion source digests, e
         ->assertConflict()
         ->assertJsonPath('code', 'revision_approval_conflict');
 
-    // Reassign while still pending (source_version = 2).
-    $reassignHash = hash('sha256', 'event-reassign-2');
-    $reassignPayload = [
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::WRITER, subjectId: 20);
+    $this->actingAs(AccessTestHelpers::user(20));
+
+    // Confirm the assignment while still pending (source_version = 2).
+    $pendingHash = hash('sha256', 'event-pending-2');
+    $pendingPayload = [
         'state' => ApprovalState::Pending->value,
         'source_version' => 2,
-        'event_hash' => $reassignHash,
-        'assignee_subject' => 'user:20',
-        'decision_note' => 'Reassigned to CFO',
+        'event_hash' => $pendingHash,
+        'assignee_subject' => AccessTestHelpers::user(20)->getMorphClass().':20',
+        'decision_note' => 'Received by CFO',
     ];
     $this->withHeaders(['Idempotency-Key' => 'outcome-v2'])
-        ->postJson("api/vaulter/v1/review/documents/{$doc->id}/approvals/{$approvalId}/outcome", $reassignPayload)
+        ->postJson("api/vaulter/v1/review/documents/{$doc->id}/approvals/{$approvalId}/outcome", $pendingPayload)
         ->assertOk()
         ->assertJsonPath('data.source_version', 2)
-        ->assertJsonPath('data.assignee_subject', 'user:20');
+        ->assertJsonPath('data.assignee_subject', AccessTestHelpers::user(20)->getMorphClass().':20');
 
     // Duplicate delivery of the same (source_version, event_hash) under a different Idempotency-Key is idempotent.
     $this->withHeaders(['Idempotency-Key' => 'outcome-v2-dup'])
-        ->postJson("api/vaulter/v1/review/documents/{$doc->id}/approvals/{$approvalId}/outcome", $reassignPayload)
+        ->postJson("api/vaulter/v1/review/documents/{$doc->id}/approvals/{$approvalId}/outcome", $pendingPayload)
         ->assertOk()
         ->assertJsonPath('data.source_version', 2);
 
@@ -155,7 +161,7 @@ it('binds external revision approvals with holds and companion source digests, e
     expect((clone $outbox)->where('type', ReviewEventType::ApprovalBound->value)->count())->toBe(1)
         ->and((clone $outbox)->where('type', ReviewEventType::ApprovalDecided->value)->count())->toBe(2);
 
-    foreach (['state' => 'rejected', 'assignee_subject' => 'user:11', 'decision_note' => 'Changed'] as $field => $value) {
+    foreach (['state' => 'rejected', 'decision_note' => 'Changed'] as $field => $value) {
         $this->withHeaders(['Idempotency-Key' => 'changed-'.$field])
             ->postJson($outcomeUrl, [...$accepted, $field => $value])
             ->assertConflict()->assertJsonPath('code', 'revision_approval_conflict');
@@ -179,7 +185,7 @@ it('binds external revision approvals with holds and companion source digests, e
         ->assertJsonPath('data.0.state', ApprovalState::Approved->value)
         ->assertJsonPath('data.0.revision_id', (string) $rev1->id)
         ->assertJsonPath('data.0.snapshot_digest', $digest)
-        ->assertJsonPath('data.0.assignee_subject', 'user:20')
+        ->assertJsonPath('data.0.assignee_subject', AccessTestHelpers::user(20)->getMorphClass().':20')
         ->assertJsonPath('data.0.decision_note', 'Signed off');
 
     $ownerDrive->access()->revoke($doc->id, $readerGrant->id);
@@ -224,8 +230,10 @@ it('keeps a cancelled assignment closed when a late approval arrives', function 
     $id = $this->postJson($base.'/revisions/'.$revision->id.'/approvals', [
         'external_system' => 'workflows',
         'external_assignment_id' => 'withdrawn-1',
-        'assignee_subject' => 'user:3',
+        'assignee_subject' => AccessTestHelpers::user(3)->getMorphClass().':3',
     ], ['Idempotency-Key' => 'bind-withdrawn'])->assertCreated()->json('data.id');
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::WRITER, subjectId: 3);
+    $this->actingAs(AccessTestHelpers::user(3));
     $url = $base.'/approvals/'.$id.'/outcome';
     $this->postJson($url, [
         'state' => 'cancelled',

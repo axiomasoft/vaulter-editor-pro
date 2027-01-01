@@ -21,8 +21,10 @@ use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Approvals\ApprovalSourceVerifierRegistry;
+use Vaulter\EditorPro\Review\Approvals\DefaultApprovalDecisionPolicy;
 use Vaulter\EditorPro\Review\Approvals\WorkbookApprovalSourceVerifier;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
+use Vaulter\EditorPro\Review\Contracts\ApprovalDecisionPolicy;
 use Vaulter\EditorPro\Review\Contracts\ApprovedLayoutStore;
 use Vaulter\EditorPro\Review\Contracts\RevisionApprovalPort;
 use Vaulter\EditorPro\Review\Data\ApprovalSourceInput;
@@ -66,6 +68,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
         private RevisionApprovalRepository $approvals,
         private ReviewOptions $options,
         private ReviewEventEmitter $events,
+        private ApprovalDecisionPolicy $policy,
         private ?Container $container = null,
         private ?ApprovalSourceVerifierRegistry $sourceVerifiers = null,
     ) {}
@@ -138,6 +141,9 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
 
                 $docOps = $this->documents->forContext($this->context);
                 $docOps->lockForRelatedWrite($node->id);
+                if (! $this->policy->canBind($this->context, $node, $input)) {
+                    throw PermissionDeniedException::forAbility(Ability::Edit->value);
+                }
                 $snapshot = $docOps->content($node->id, $revisionId);
                 $revisionMeta = $snapshot->revision
                     ?? throw RevisionPinNotFoundException::forRevision($node->id, $revisionId);
@@ -312,6 +318,11 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
                     approvalId: $approvalId,
                     input: $input,
                     decidedBySubject: $this->actorSubject(),
+                    authorize: function (RevisionApprovalData $approval) use ($input): void {
+                        if (! $this->policy->canDecide($this->context, $approval, $input)) {
+                            throw PermissionDeniedException::forAbility(Ability::Edit->value);
+                        }
+                    },
                 );
 
                 $updated = $outcome['approval'];
@@ -468,12 +479,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
 
     private function actorSubject(): string
     {
-        $ref = $this->context->actor->ref();
-        if ($this->context->actor->isSystem()) {
-            return substr('system:'.($ref->reason ?? 'review'), 0, 255);
-        }
-
-        return substr(($ref->type ?? 'user').':'.Identity::stringify($ref->id), 0, 255);
+        return DefaultApprovalDecisionPolicy::actorSubject($this->context);
     }
 
     private static function nodeIdOf(NodeSnapshot|string|int $node): string

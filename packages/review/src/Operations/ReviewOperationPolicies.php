@@ -16,6 +16,8 @@ final class ReviewOperationPolicies implements OperationPolicySource
 {
     public function policies(): array
     {
+        $approvalHttp = config('vaulter-editor-pro-review.approvals.http', 'disabled');
+
         return [
             'review.pins.pin' => new OperationPolicy('review.revision_pin', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, ['review.pins.store']),
             'review.pins.unpin' => new OperationPolicy('review.revision_pin', ConcurrencyPolicy::Natural, IdempotencyPolicy::Receipt, ['review.pins.destroy']),
@@ -24,8 +26,8 @@ final class ReviewOperationPolicies implements OperationPolicySource
             'review.holds.acquire' => new OperationPolicy('review.revision_hold', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, ['review.holds.store']),
             'review.holds.release' => new OperationPolicy('review.revision_hold', ConcurrencyPolicy::Natural, IdempotencyPolicy::Receipt, ['review.holds.destroy']),
 
-            'review.approvals.bind' => new OperationPolicy('review.revision_approval', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, ['review.approvals.store']),
-            'review.approvals.outcome' => new OperationPolicy('review.revision_approval', ConcurrencyPolicy::Natural, IdempotencyPolicy::Receipt, ['review.approvals.outcome']),
+            'review.approvals.bind' => new OperationPolicy('review.revision_approval', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, $approvalHttp === 'assignee' ? ['review.approvals.store'] : []),
+            'review.approvals.outcome' => new OperationPolicy('review.revision_approval', ConcurrencyPolicy::Natural, IdempotencyPolicy::Receipt, $approvalHttp === 'assignee' ? ['review.approvals.outcome'] : []),
 
             'review.comments.add' => new OperationPolicy('review.comment_anchor', ConcurrencyPolicy::Append, IdempotencyPolicy::Receipt, ['review.comments.store']),
             'review.comments.resolve' => new OperationPolicy('review.comment_anchor', ConcurrencyPolicy::IfMatch, IdempotencyPolicy::Receipt, ['review.comments.resolve']),

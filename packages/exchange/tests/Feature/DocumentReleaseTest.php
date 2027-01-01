@@ -78,7 +78,7 @@ it('allows exactly the approved revision while the assignment is held and keeps 
     $releases = app(ExchangeManager::class)->releases($drive);
     $input = new CreateReleaseInput(approvalId: $approval->id);
     expect(fn () => $releases->create($text, $first, $input))->toThrow(ExchangeException::class);
-    $review->approvals($drive)->recordOutcome($text, $approval->id, new RecordApprovalOutcomeInput(
+    $review->approvals(app(Vaulter::class)->drive($storage)->asSystem('workflow'))->recordOutcome($text, $approval->id, new RecordApprovalOutcomeInput(
         ApprovalState::Approved, 2, hash('sha256', 'approved'),
     ));
     expect(fn () => $releases->create($text, $next, $input))->toThrow(ExchangeException::class)

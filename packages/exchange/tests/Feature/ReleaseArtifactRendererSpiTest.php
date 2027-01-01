@@ -260,7 +260,7 @@ it('emits governed releases for Slides, Board, HTML, and PDF via ReleaseArtifact
     $pdfRev = $docs->snapshot($pdfDoc, 'Contract v1');
     $review = app(ReviewManager::class);
     $approval = $review->approvals($drive)->bind($pdfDoc, $pdfRev, new BindRevisionApprovalInput('workflows', 'pdf-signoff', 'user:1'));
-    $review->approvals($drive)->recordOutcome($pdfDoc, $approval->id, new RecordApprovalOutcomeInput(
+    $review->approvals(app(Vaulter::class)->drive($storage)->asSystem('workflow'))->recordOutcome($pdfDoc, $approval->id, new RecordApprovalOutcomeInput(
         ApprovalState::Approved, 2, hash('sha256', 'pdf-approved'),
     ));
     $pdfRelease = $releases->create($pdfDoc, $pdfRev, new CreateReleaseInput(format: ExchangeFormat::Pdf, approvalId: $approval->id));

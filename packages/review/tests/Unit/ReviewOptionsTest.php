@@ -78,3 +78,7 @@ it('distinguishes explicit nulls and invalid root values from omitted defaults',
     config()->set('vaulter-editor-pro-review', false);
     expect(fn () => app(ReviewOptions::class))->toThrow(InvalidConfiguration::class, 'vaulter-editor-pro-review: must be an array.');
 });
+
+it('rejects invalid approval HTTP modes', function (): void {
+    ReviewOptions::fromArray(['approvals' => ['http' => 'enabled']]);
+})->throws(InvalidConfiguration::class, 'approvals.http');
