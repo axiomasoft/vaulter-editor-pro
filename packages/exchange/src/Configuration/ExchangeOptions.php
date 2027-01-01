@@ -21,10 +21,14 @@ final readonly class ExchangeOptions implements OptionsFactory
 
     public string $tempDir;
 
+    /** @var int<1, max> */
+    public int $maxPreviewBytes;
+
     /**
      * @param  list<string>  $formats
      * @param  list<string>  $profiles
      * @param  int<1, max>  $maxImportBytes
+     * @param  int<1, max>|null  $maxPreviewBytes
      * @param  int<1, max>  $maxExportBytes
      * @param  int<1, max>  $zipMaxEntries
      * @param  int<1, max>  $zipMaxEntryBytes
@@ -63,7 +67,9 @@ final readonly class ExchangeOptions implements OptionsFactory
         public int $nodeHeapMb = 512,
         public int $maxAttempts = 5,
         ?string $tempDir = null,
+        ?int $maxPreviewBytes = null,
     ) {
+        $this->maxPreviewBytes = $maxPreviewBytes ?? $maxImportBytes;
         $this->tempDir = $tempDir ?? sys_get_temp_dir().'/vaulter-exchange-'.substr(hash('sha256', __DIR__.':'.(function_exists('posix_geteuid') ? (string) posix_geteuid() : '0')), 0, 16);
         $this->jobTimeoutSeconds = max($leaseSeconds, $runtimeTimeoutSeconds + 15);
         $this->leaseSeconds = $this->jobTimeoutSeconds + 10;
@@ -78,6 +84,7 @@ final readonly class ExchangeOptions implements OptionsFactory
             'default_profile',
             'profiles',
             'max_import_bytes',
+            'max_preview_bytes',
             'max_export_bytes',
             'zip',
             'lease_seconds',
@@ -175,11 +182,13 @@ final readonly class ExchangeOptions implements OptionsFactory
 
         $validator->failIfAny();
 
+        $maxImportBytes = self::positiveInt($config['max_import_bytes'] ?? null, 50 * 1024 * 1024);
+
         return new self(
             formats: $formats,
             defaultProfile: $defaultProfile,
             profiles: $profiles,
-            maxImportBytes: self::positiveInt($config['max_import_bytes'] ?? null, 50 * 1024 * 1024),
+            maxImportBytes: $maxImportBytes,
             maxExportBytes: self::positiveInt($config['max_export_bytes'] ?? null, 50 * 1024 * 1024),
             zipMaxEntries: self::positiveInt($zip['max_entries'] ?? null, 2_000),
             zipMaxEntryBytes: self::positiveInt($zip['max_entry_bytes'] ?? null, 50 * 1024 * 1024),
@@ -201,6 +210,7 @@ final readonly class ExchangeOptions implements OptionsFactory
             // PostgreSQL stores unsignedSmallInteger as a signed smallint.
             maxAttempts: min(32767, self::positiveInt($config['max_attempts'] ?? null, 5)),
             tempDir: is_string($tempDir) ? $tempDir : null,
+            maxPreviewBytes: self::positiveInt($config['max_preview_bytes'] ?? null, $maxImportBytes),
         );
     }
 

@@ -16,6 +16,9 @@ return [
     'max_import_bytes' => 50 * 1024 * 1024,
     'max_export_bytes' => 50 * 1024 * 1024,
 
+    // Encoded import preview envelope, including its report. Null inherits max_import_bytes.
+    'max_preview_bytes' => null,
+
     // ZIP quotas checked before any entry is parsed: entry count, per-entry and total uncompressed bytes,
     // compression ratio (zip-bomb guard) and the size of each .rels part.
     'zip' => [

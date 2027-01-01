@@ -272,6 +272,10 @@ final readonly class ExchangeJobProcessor
             'report' => $report,
         ]);
 
+        if (strlen($previewEnvelope) > $this->options->maxPreviewBytes) {
+            return $this->jobs->markFailed($job->id, $token, 'zip_limit_exceeded', ['reason' => 'preview_size_limit']);
+        }
+
         // Commit output preview artifact to Media BEFORE acquiring finalize lock and pinning.
         // If worker dies before finalize transaction commits, Media GC cleans the unpinned orphan.
         $outputBlob = $this->commitBlobBytes($blobScope, $previewEnvelope);

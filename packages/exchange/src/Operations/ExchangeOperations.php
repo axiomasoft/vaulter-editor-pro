@@ -996,7 +996,7 @@ final readonly class ExchangeOperations implements DriveExtension
      */
     private function readImportPreviewArtifact(string $blobId): array
     {
-        return $this->readJsonArtifact($blobId, $this->options->maxImportBytes);
+        return $this->readJsonArtifact($blobId, $this->options->maxPreviewBytes);
     }
 
     /** @return array<string, mixed> */

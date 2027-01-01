@@ -592,6 +592,53 @@ it('enforces request_key idempotency, repeat apply replay with identical apply_r
         ->assertJsonPath('code', 'exchange_already_applied');
 });
 
+it('enforces the encoded import preview limit before publishing the job', function (?int $previewLimit): void {
+    $text = str_repeat('Preview content ', 256).'end';
+    $bytes = makeDocxZip('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        .'<w:body><w:p><w:r><w:t>'.$text.'</w:t></w:r></w:p></w:body></w:document>');
+    expect(strlen($bytes))->toBeLessThan(strlen($text));
+    config()->set('vaulter-editor-pro-exchange.max_import_bytes', strlen($bytes));
+    config()->set('vaulter-editor-pro-exchange.max_preview_bytes', $previewLimit);
+
+    $owner = AccessTestHelpers::user(1);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $docs = app(DocumentsManager::class)->in($drive);
+    $doc = $docs->create('preview-limit', 'vaulter/rich-text', sampleRichDocument());
+    $head = $docs->content($doc);
+    $url = 'api/vaulter/v1/documents/'.$doc->id.'/exchange-jobs';
+    $registered = $this->actingAs($owner)->withHeaders(['Idempotency-Key' => 'preview-limit'])
+        ->postJson($url, [
+            'kind' => 'import',
+            'profile_id' => 'standard',
+            'docx_b64' => base64_encode($bytes),
+        ])->assertAccepted();
+    $jobUrl = $url.'/'.$registered->json('data.id');
+
+    if ($previewLimit === null) {
+        $registered->assertJsonPath('data.state', 'failed')
+            ->assertJsonPath('data.error_code', 'zip_limit_exceeded')
+            ->assertJsonPath('data.diagnostics_report.reason', 'preview_size_limit');
+        $this->getJson($jobUrl)->assertOk()->assertJsonPath('data.state', 'failed');
+        expect($docs->content($doc)->stateVersion)->toBe($head->stateVersion);
+
+        return;
+    }
+
+    $registered->assertJsonPath('data.state', 'preview_ready');
+    $this->getJson($jobUrl)->assertOk()
+        ->assertJsonPath('data.state', 'preview_ready')
+        ->assertJsonPath('data.preview.type', 'doc');
+    $this->withHeaders(['Idempotency-Key' => 'preview-limit-apply'])
+        ->postJson($jobUrl.'/apply', [
+            'apply_command_id' => 'preview-limit-apply',
+            'expected_generation' => $head->epoch,
+            'expected_position' => $head->stateVersion,
+        ])->assertOk()->assertJsonPath('data.state', 'applied');
+    expect(json_encode($docs->content($doc)->content->toArray(), JSON_THROW_ON_ERROR))->toContain($text);
+})->with(['inherited limit' => [null], 'larger preview limit' => [65536]]);
+
 it('rejects stale preview on apply when document head advanced after preview generation (10.2-B)', function (): void {
     $owner = AccessTestHelpers::user(1);
     $storage = AccessTestHelpers::storage();
