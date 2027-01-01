@@ -211,6 +211,7 @@ final class ExchangeSchema implements ModuleSchema
 
         $table->jsonb('diagnostics_report')->nullable();
         $table->string('error_code', 64)->nullable();
+        $table->unsignedSmallInteger('attempts')->default(0);
         $table->uuid('lease_token')->nullable();
         $table->timestampTz('lease_until')->nullable();
         $table->timestampTz('created_at')->useCurrent();
@@ -218,6 +219,15 @@ final class ExchangeSchema implements ModuleSchema
         $table->timestampTz('finished_at')->nullable();
 
         $this->defineJobKeys($table, $driver);
+    }
+
+    public function addJobAttempts(): void
+    {
+        $schema = $this->helpers->schemaConnection();
+        $name = $this->helpers->table('document_exchange_jobs');
+        if (! $schema->hasColumn($name, 'attempts')) {
+            $schema->table($name, static fn (Blueprint $table) => $table->unsignedSmallInteger('attempts')->default(0));
+        }
     }
 
     public function nullifyDeletedJobRevisions(): void

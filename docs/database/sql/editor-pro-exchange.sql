@@ -25,6 +25,7 @@ CREATE TABLE v_document_exchange_jobs (
     )),
     diagnostics_report jsonb CHECK (diagnostics_report IS NULL OR jsonb_typeof(diagnostics_report) = 'object'),
     error_code varchar(64),
+    attempts smallint NOT NULL DEFAULT 0,
     lease_token uuid,
     lease_until timestamptz,
     created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,

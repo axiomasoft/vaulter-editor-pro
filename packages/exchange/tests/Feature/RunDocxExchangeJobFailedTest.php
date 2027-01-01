@@ -16,6 +16,7 @@ use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Contracts\ExchangeActorResolver;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeExportResult;
@@ -150,6 +151,92 @@ it('redelivers expired and unpublished work to the original queue with its origi
     $this->travel(2)->minutes();
     expect($manager->reclaimExpiredLeases())->toBe([$worker->jobId]);
     Queue::assertPushed(RunDocxExchangeJob::class, 3);
+});
+
+it('initializes existing jobs once when upgrading the attempts column', function (): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    $worker = registerExportJob($this, 'upgrade-attempts');
+    $table = app(DatabaseOptions::class)->table('document_exchange_jobs');
+    DB::connection()->getSchemaBuilder()->dropColumns($table, 'attempts');
+    $migration = require __DIR__.'/../../database/migrations/0001_01_01_000814_add_exchange_job_attempts.php';
+    $migration->up();
+    $row = DB::table($table)->where('id', $worker->jobId);
+    expect($row->value('attempts'))->toEqual(0);
+    (clone $row)->update(['attempts' => 2]);
+    $migration->up();
+    expect($row->value('attempts'))->toEqual(2);
+});
+
+it('counts only successful claims and stops redelivery after the last timeout', function (): void {
+    Queue::fake();
+    config()->set('vaulter-editor-pro-exchange.max_attempts', 2);
+    $worker = registerExportJob($this, 'bounded-timeouts');
+    $jobs = app(ExchangeJobRepository::class);
+    $manager = app(ExchangeManager::class);
+    $row = DB::table(app(DatabaseOptions::class)->table('document_exchange_jobs'))->where('id', $worker->jobId);
+    expect((int) $row->value('attempts'))->toBe(0);
+
+    foreach ([1, 2] as $attempt) {
+        expect($jobs->claimLease($worker->jobId, 60))->toBeString();
+        $worker->failed(new RuntimeException('timed out'));
+        expect((int) $row->value('attempts'))->toBe($attempt)
+            ->and($jobs->findById($worker->jobId)?->state)->toBe(ExchangeJobState::Running);
+        $this->travel(2)->minutes();
+        if ($attempt === 1) {
+            expect($manager->reclaimExpiredLeases())->toBe([$worker->jobId])
+                ->and($jobs->findById($worker->jobId)?->state)->toBe(ExchangeJobState::Queued);
+            Queue::assertPushed(RunDocxExchangeJob::class, 2);
+        }
+    }
+
+    expect($manager->reclaimExpiredLeases())->toBe([]);
+    $job = $jobs->findById($worker->jobId);
+    expect($job?->state)->toBe(ExchangeJobState::Failed)
+        ->and($job?->errorCode)->toBe('attempts_exhausted')
+        ->and($job?->finishedAt)->not->toBeNull()
+        ->and($row->value('lease_token'))->toBeNull()
+        ->and($row->value('lease_until'))->toBeNull()
+        ->and($jobs->claimLease($worker->jobId, 60))->toBeNull();
+    Queue::assertPushed(RunDocxExchangeJob::class, 2);
+});
+
+it('blocks direct redelivery of an exhausted expired lease before recovery', function (): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    config()->set('vaulter-editor-pro-exchange.max_attempts', 1);
+    $worker = registerExportJob($this, 'direct-redelivery');
+    $jobs = app(ExchangeJobRepository::class);
+    expect($jobs->claimLease($worker->jobId, 60))->toBeString();
+    $this->travel(2)->minutes();
+    expect($jobs->claimLease($worker->jobId, 60))->toBeNull()
+        ->and($jobs->findById($worker->jobId)?->errorCode)->toBe('attempts_exhausted');
+});
+
+it('keeps the processing lease live beyond the dispatched timeout', function (int $lease, int $runtime): void {
+    Queue::fake();
+    config()->set('vaulter-editor-pro-exchange.lease_seconds', $lease);
+    config()->set('vaulter-editor-pro-exchange.runtime_timeout_seconds', $runtime);
+    registerExportJob($this, 'lease-buffer');
+    $options = app(ExchangeOptions::class);
+    $delivery = Queue::pushed(RunDocxExchangeJob::class)->first();
+    expect($delivery->timeout)->toBeGreaterThan($runtime)
+        ->and($delivery->timeout)->toBeGreaterThanOrEqual($lease)
+        ->and($options->leaseSeconds)->toBeGreaterThan($delivery->timeout);
+})->with([[60, 30], [5, 90], [120, 30]]);
+
+it('preserves failure diagnostics when failed() records the final processing attempt', function (): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    config()->set('vaulter-editor-pro-exchange.max_attempts', 1);
+    $worker = registerExportJob($this, 'final-attempt-diagnostics');
+    $jobs = app(ExchangeJobRepository::class);
+    $token = $jobs->claimLease($worker->jobId, 60);
+    expect($token)->toBeString();
+    $jobs->releaseLeaseToQueued($worker->jobId, $token);
+
+    $worker->failed(ExchangeException::runtimeFailed('process_failed', 'Conversion failed.'));
+
+    $stored = $jobs->findById($worker->jobId);
+    expect($stored?->state)->toBe(ExchangeJobState::Failed)
+        ->and($stored?->errorCode)->toBe('exchange_runtime_failed');
 });
 
 it('keeps a later attempt queued when a fenced worker exhausts its own retries', function (): void {

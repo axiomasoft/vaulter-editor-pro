@@ -14,6 +14,7 @@ use JsonException;
 use Packman\Attributes\Internal;
 use stdClass;
 use Vaulter\Database\VaulterDatabase;
+use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Data\ExchangeJobData;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
@@ -34,6 +35,7 @@ final readonly class ExchangeJobRepository
         private VaulterDatabase $database,
         private ExchangeLookup $lookup,
         private BlobPins $pins,
+        private ExchangeOptions $options,
     ) {}
 
     /**
@@ -210,7 +212,7 @@ final readonly class ExchangeJobRepository
      * Atomically acquire or reclaim a lease on a queued or expired-running job.
      * Uses random UUIDv4 for `lease_token` (never timestamp-leaking UUIDv7).
      */
-    public function claimLease(string $jobId, int $leaseSeconds): ?string
+    public function claimLease(string $jobId, int $leaseSeconds, bool $countAttempt = true): ?string
     {
         if (! $this->lookup->isUuid($jobId)) {
             return null;
@@ -218,7 +220,7 @@ final readonly class ExchangeJobRepository
 
         $token = (string) Str::uuid();
 
-        return $this->database->transaction(function () use ($jobId, $token, $leaseSeconds): ?string {
+        return $this->database->transaction(function () use ($jobId, $token, $leaseSeconds, $countAttempt): ?string {
             $conn = $this->lookup->connection();
             $row = $this->table($conn)->where('id', $jobId)->lockForUpdate()->first();
             if (! $row instanceof stdClass) {
@@ -236,17 +238,26 @@ final readonly class ExchangeJobRepository
             }
 
             $now = $this->lookup->dbNow($conn);
-            $until = $this->lookup->dbFutureTimestamp($leaseSeconds, $conn);
+            // A broker redelivery can beat scheduled recovery to an expired lease.
+            if ($countAttempt && $this->failIfExhausted($conn, $row, $now)) {
+                return null;
+            }
 
-            $updated = $this->table($conn)
+            $until = $this->lookup->dbFutureTimestamp($leaseSeconds, $conn);
+            $attributes = [
+                'state' => ExchangeJobState::Running->value,
+                'lease_token' => $token,
+                'lease_until' => $until,
+                'updated_at' => $now,
+            ];
+
+            $query = $this->table($conn)
                 ->where('id', $jobId)
-                ->where('state', $state)
-                ->update([
-                    'state' => ExchangeJobState::Running->value,
-                    'lease_token' => $token,
-                    'lease_until' => $until,
-                    'updated_at' => $now,
-                ]);
+                ->where('state', $state);
+
+            $updated = $countAttempt
+                ? $query->increment('attempts', 1, $attributes)
+                : $query->update($attributes);
 
             return $updated === 1 ? $token : null;
         });
@@ -493,10 +504,13 @@ final readonly class ExchangeJobRepository
             }
 
             $rows = $query->orderBy('updated_at')->orderBy('id')->limit($limit)->lockForUpdate()
-                ->get(['id', 'tenant_id', 'project_scope', 'effective_subject']);
+                ->get(['id', 'tenant_id', 'project_scope', 'effective_subject', 'attempts']);
             $ids = [];
             foreach ($rows as $row) {
                 $jobId = Identity::stringify($row->id);
+                if ($this->failIfExhausted($connection, $row, $now)) {
+                    continue;
+                }
                 $ids[] = $jobId;
                 if ($dispatch !== null) {
                     $tenant = Identity::stringify($row->tenant_id);
@@ -516,6 +530,25 @@ final readonly class ExchangeJobRepository
 
             return $ids;
         });
+    }
+
+    /** The caller holds the row lock and has ruled out a live lease. */
+    private function failIfExhausted(Connection $connection, stdClass $row, string $now): bool
+    {
+        if ((int) Identity::stringify($row->attempts) < $this->options->maxAttempts) {
+            return false;
+        }
+
+        $this->table($connection)->where('id', $row->id)->update([
+            'state' => ExchangeJobState::Failed->value,
+            'error_code' => 'attempts_exhausted',
+            'lease_token' => null,
+            'lease_until' => null,
+            'updated_at' => $now,
+            'finished_at' => $now,
+        ]);
+
+        return true;
     }
 
     /**

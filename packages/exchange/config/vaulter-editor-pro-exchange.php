@@ -27,7 +27,9 @@ return [
     ],
 
     // Worker lease TTL, job/idempotency retention, and automatic queue dispatch.
+    // The effective lease lasts at least 10 seconds beyond the queue timeout.
     'lease_seconds' => 60,
+    'max_attempts' => 5,
     'job_retention_seconds' => 7 * 86_400,
     'auto_dispatch' => true,
     'queue_connection' => env('VAULTER_EXCHANGE_QUEUE_CONNECTION'),
