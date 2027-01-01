@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Vaulter\EditorPro\Exchange\Repositories;
 
+use Closure;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
@@ -11,10 +12,14 @@ use Illuminate\Support\Str;
 use JsonException;
 use Packman\Attributes\Internal;
 use stdClass;
-use Throwable;
 use Vaulter\Configuration\IdsOptions;
+use Vaulter\Data\Page;
+use Vaulter\Documents\Data\Snapshots\CommentSnapshot;
+use Vaulter\Documents\DocumentsManager;
+use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Drive\Contracts\DriveHandle;
 use Vaulter\Drive\Data\ListOptions;
+use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Review\Data\AnchoredCommentData;
@@ -25,6 +30,7 @@ use Vaulter\EditorPro\Review\Operations\AnchoredCommentOperations;
 use Vaulter\EditorPro\Review\Operations\SuggestionOperations;
 use Vaulter\EditorPro\Review\Support\OfficeSuggestionVisibility;
 use Vaulter\Exceptions\Access\MissingActorException;
+use Vaulter\Kernel;
 use Vaulter\Support\Identity;
 
 /**
@@ -91,59 +97,33 @@ final readonly class ExchangeReviewStateStore
         ?Connection $connection = null,
         int $maxComments = self::MAX_EXPORT_COMMENTS,
     ): array {
-        $conn = $connection ?? $this->lookup->connection();
-        if (class_exists(AnchoredCommentOperations::class)) {
-            try {
-                /** @var list<AnchoredCommentData> $items */
-                $items = [];
-                $cursor = null;
-                do {
-                    $page = $drive->extension(AnchoredCommentOperations::class)->list(
-                        $nodeId,
-                        CommentFilterStatus::All,
-                        new ListOptions(perPage: self::COMMENT_PAGE_SIZE, cursor: $cursor),
-                    );
-                    array_push($items, ...$page->items);
-                    if (count($items) > $maxComments || ($page->nextCursor !== null && count($items) >= $maxComments)) {
-                        throw self::commentExportLimitExceeded();
-                    }
+        try {
+            if (class_exists(AnchoredCommentOperations::class)
+                && in_array(AnchoredCommentOperations::class, $this->container->make(Kernel::class)->extensions()->handlerKeys(DriveExtension::class), true)) {
+                $review = $drive->extension(AnchoredCommentOperations::class);
+                $items = self::commentPages(
+                    static fn (ListOptions $options) => $review->list($nodeId, CommentFilterStatus::All, $options),
+                    $maxComments,
+                );
 
-                    if ($page->nextCursor === $cursor) {
-                        break;
-                    }
-                    $cursor = $page->nextCursor;
-                } while ($cursor !== null);
-
-                return $this->mapAnchoredComments($items, $generation, $conn);
-            } catch (ExchangeException $e) {
-                throw $e;
-            } catch (Throwable) {
-                // Fall through to direct DB read if review extension is not active on this drive.
+                return $this->mapAnchoredComments($items, $generation);
             }
-        }
 
-        $commentsTable = $this->lookup->table('node_comments');
-        $anchorsTable = $this->lookup->table('document_comment_anchors');
-        $hasAnchors = $conn->getSchemaBuilder()->hasTable($anchorsTable);
-
-        $rows = $conn->table($commentsTable)
-            ->where('node_id', $nodeId)
-            ->orderBy('created_at')
-            ->orderBy('id')
-            ->limit($maxComments + 1)
-            ->get(['id', 'parent_id', 'author_type', 'author_id', 'body', 'anchor', 'resolved_at', 'created_at']);
-
-        if ($rows->count() > $maxComments) {
-            throw self::commentExportLimitExceeded();
-        }
-
-        if ($rows->isEmpty()) {
+            $comments = $this->container->make(DocumentsManager::class)->comments($drive);
+            $rows = self::commentPages(static fn (ListOptions $options) => $comments->list($nodeId, $options), $maxComments);
+        } catch (ProfileRestrictionException) {
             return [];
         }
 
+        if ($rows === []) {
+            return [];
+        }
+
+        $conn = $connection ?? $this->lookup->connection();
+        $anchorsTable = $this->lookup->table('document_comment_anchors');
         /** @var array<string, stdClass> $anchorsByComment */
         $anchorsByComment = [];
-        if ($hasAnchors) {
+        if ($conn->getSchemaBuilder()->hasTable($anchorsTable)) {
             $anchorRows = $conn->table($anchorsTable)
                 ->where('document_id', $documentId)
                 ->where('generation', $generation)
@@ -156,19 +136,17 @@ final readonly class ExchangeReviewStateStore
         $roots = [];
         $repliesByRoot = [];
         foreach ($rows as $row) {
-            $id = Identity::stringify($row->id);
-            $parentId = $row->parent_id !== null ? Identity::stringify($row->parent_id) : null;
-            if ($parentId === null) {
-                $roots[$id] = $row;
+            if ($row->parentId === null) {
+                $roots[$row->id] = $row;
             } else {
-                $repliesByRoot[$parentId][] = $row;
+                $repliesByRoot[$row->parentId][] = $row;
             }
         }
 
         $discussions = [];
         foreach ($roots as $rootId => $root) {
             $anchorRow = $anchorsByComment[$rootId] ?? null;
-            if ($anchorRow !== null && Identity::stringify($anchorRow->anchor_state) === AnchorState::Historical->value) {
+            if ($anchorRow !== null && $anchorRow->anchor_state === 'historical') {
                 continue;
             }
             $payload = $anchorRow !== null ? self::decodeJsonMap($anchorRow->selector_payload ?? null) : [];
@@ -184,7 +162,7 @@ final readonly class ExchangeReviewStateStore
                 'blockId' => $anchorRow !== null ? Identity::stringify($anchorRow->block_id ?? '') : null,
                 'sourcePosition' => is_int($payload['from_utf16'] ?? null) ? $payload['from_utf16'] : null,
                 'generation' => $generation,
-                'resolved' => $root->resolved_at !== null,
+                'resolved' => $root->resolvedAt !== null,
                 'comments' => $comments,
             ];
         }
@@ -731,22 +709,37 @@ final readonly class ExchangeReviewStateStore
     }
 
     /**
+     * @template T
+     *
+     * @param  Closure(ListOptions): Page<T>  $list
+     * @return list<T>
+     */
+    private static function commentPages(Closure $list, int $maxComments): array
+    {
+        $items = [];
+        $cursor = null;
+        do {
+            $page = $list(new ListOptions(perPage: self::COMMENT_PAGE_SIZE, cursor: $cursor));
+            array_push($items, ...$page->items);
+            if (count($items) > $maxComments || ($page->nextCursor !== null && count($items) >= $maxComments)) {
+                throw self::commentExportLimitExceeded();
+            }
+
+            if ($page->nextCursor === $cursor) {
+                break;
+            }
+            $cursor = $page->nextCursor;
+        } while ($cursor !== null);
+
+        return $items;
+    }
+
+    /**
      * @param  list<AnchoredCommentData>  $items
      * @return list<array<string, mixed>>
      */
-    private function mapAnchoredComments(array $items, int $generation, Connection $conn): array
+    private function mapAnchoredComments(array $items, int $generation): array
     {
-        $ids = array_map(static fn (AnchoredCommentData $item): string => $item->comment->id, $items);
-        $rawAnchors = [];
-        foreach (array_chunk($ids, 500) as $chunk) {
-            $rows = $conn->table($this->lookup->table('node_comments'))
-                ->whereIn('id', $chunk)
-                ->get(['id', 'anchor']);
-            foreach ($rows as $row) {
-                $rawAnchors[Identity::stringify($row->id)] = self::decodeJsonMap($row->anchor ?? null);
-            }
-        }
-
         $roots = [];
         $repliesByRoot = [];
         foreach ($items as $item) {
@@ -763,27 +756,9 @@ final readonly class ExchangeReviewStateStore
             if ($anchor !== null && ($anchor->generation !== $generation || $anchor->anchorState === AnchorState::Historical)) {
                 continue;
             }
-            $formatEntry = static function (AnchoredCommentData $entry) use ($rawAnchors): array {
-                $meta = $rawAnchors[$entry->comment->id] ?? [];
-                $author = is_string($meta['imported_author'] ?? null) && $meta['imported_author'] !== ''
-                    ? $meta['imported_author']
-                    : $entry->comment->authorType.'#'.$entry->comment->authorId;
-                $createdAt = is_string($meta['imported_created_at'] ?? null) && $meta['imported_created_at'] !== ''
-                    ? $meta['imported_created_at']
-                    : $entry->comment->createdAt->format('c');
-
-                return [
-                    'id' => $entry->comment->id,
-                    'parentId' => $entry->comment->parentId,
-                    'author' => $author,
-                    'createdAt' => $createdAt,
-                    'body' => $entry->comment->body,
-                ];
-            };
-
-            $comments = [$formatEntry($root)];
+            $comments = [$this->formatCommentRow($root->comment)];
             foreach ($repliesByRoot[$rootId] ?? [] as $reply) {
-                $comments[] = $formatEntry($reply);
+                $comments[] = $this->formatCommentRow($reply->comment);
             }
 
             $out[] = [
@@ -802,22 +777,22 @@ final readonly class ExchangeReviewStateStore
     }
 
     /** @return array<string, mixed> */
-    private function formatCommentRow(stdClass $row): array
+    private function formatCommentRow(CommentSnapshot $row): array
     {
-        $meta = self::decodeJsonMap($row->anchor ?? null);
+        $meta = $row->anchor;
         $author = is_string($meta['imported_author'] ?? null) && $meta['imported_author'] !== ''
             ? $meta['imported_author']
-            : Identity::stringify($row->author_type).'#'.Identity::stringify($row->author_id);
+            : $row->authorType.'#'.$row->authorId;
         $createdAt = is_string($meta['imported_created_at'] ?? null) && $meta['imported_created_at'] !== ''
             ? $meta['imported_created_at']
-            : Identity::stringify($row->created_at);
+            : $row->createdAt->format('c');
 
         return [
-            'id' => Identity::stringify($row->id),
-            'parentId' => $row->parent_id !== null ? Identity::stringify($row->parent_id) : null,
+            'id' => $row->id,
+            'parentId' => $row->parentId,
             'author' => $author,
             'createdAt' => $createdAt,
-            'body' => Identity::stringify($row->body ?? ''),
+            'body' => $row->body,
         ];
     }
 

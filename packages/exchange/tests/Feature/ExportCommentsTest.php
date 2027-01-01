@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
+use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
@@ -37,6 +38,10 @@ it('exports every discussion and reply across pages and rejects comment overflow
     }
 
     $store = app(ExchangeReviewStateStore::class);
+    $outsider = $drive->actingAs(AccessTestHelpers::user(2));
+    expect(fn () => $store->loadDiscussions($outsider, $node->id, $document['id'], $document['collab_epoch']))
+        ->toThrow(NodeNotFoundException::class);
+
     $threads = $store->loadDiscussions($drive, $node->id, $document['id'], $document['collab_epoch']);
     expect($threads)->toHaveCount($rootCount);
     foreach ($threads as $thread) {
