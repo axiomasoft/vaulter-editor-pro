@@ -26,7 +26,7 @@ final readonly class ImportPreviewReader
     {
         $maxBytes = $this->options->maxPreviewBytes;
         try {
-            $stream = $this->database->read(fn () => $this->blobs->read($blobId));
+            $stream = $this->database->transaction(fn () => $this->blobs->read($blobId));
             if (! is_resource($stream)) {
                 throw ExchangeException::sourceUnavailable('preview_blob_missing');
             }

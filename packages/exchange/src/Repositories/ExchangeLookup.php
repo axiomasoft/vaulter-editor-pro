@@ -94,7 +94,7 @@ final readonly class ExchangeLookup
             return null;
         }
 
-        $row = $this->database->read(fn (Connection $conn) => $conn
+        $row = $this->database->transaction(fn (Connection $conn) => $conn
             ->table($this->table('documents'))
             ->where('id', $documentId)
             ->first(['node_id', 'tenant_id']));

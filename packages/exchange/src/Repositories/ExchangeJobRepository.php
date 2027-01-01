@@ -234,7 +234,7 @@ final readonly class ExchangeJobRepository
         string $subject,
         ?string $reservationId,
     ): array {
-        return $this->database->read(function (Connection $conn) use ($documentId, $commandId, $subject, $reservationId): array {
+        return $this->database->transaction(function (Connection $conn) use ($documentId, $commandId, $subject, $reservationId): array {
             $query = $this->pendingQuery($conn)->where('document_id', $documentId)->where('effective_subject', $subject);
             if ($commandId !== null) {
                 $query->where('apply_command_id', $commandId);
@@ -284,7 +284,7 @@ final readonly class ExchangeJobRepository
             return null;
         }
 
-        $row = $this->database->read(function (Connection $conn) use ($jobId): ?stdClass {
+        $row = $this->database->transaction(function (Connection $conn) use ($jobId): ?stdClass {
             $job = $this->table($conn)->where('id', $jobId);
             $row = $job->first(['id', 'tenant_id', 'project_scope', 'effective_subject', 'document_id', 'state', 'actor_ref', 'reservation_command_id', 'apply_command_id']);
             if ($row !== null && $row->actor_ref === null && $row->apply_command_id !== null && $row->state === ExchangeJobState::PreviewReady->value) {

@@ -880,7 +880,7 @@ final readonly class SuggestionOperations implements DriveExtension
 
     private function syncPendingJournalState(string $nodeId, string $documentId, int $generation, bool $includeStaleGenerations): void
     {
-        if (! $this->database->read(fn (Connection $conn): bool => $this->suggestions->pendingJournal($conn)
+        if (! $this->database->transaction(fn (Connection $conn): bool => $this->suggestions->pendingJournal($conn)
             ->where('document_id', $documentId)->where('generation', $includeStaleGenerations ? '<=' : '=', $generation)->exists())) {
             return;
         }

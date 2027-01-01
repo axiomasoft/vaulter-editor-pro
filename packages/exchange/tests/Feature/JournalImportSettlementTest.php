@@ -153,7 +153,7 @@ it('restores strict tenancy for scheduled settlement and releases the scope afte
         ->and($resolver->current())->toBeNull()
         ->and(RestoreTenantContext::current())->toBeNull();
     $resolver->tenant = '42';
-    expect(app(VaulterDatabase::class)->read(static fn () => app(ExchangeJobRepository::class)->findById($pending->id)?->applyReceiptId))
+    expect(app(VaulterDatabase::class)->transaction(static fn () => app(ExchangeJobRepository::class)->findById($pending->id)?->applyReceiptId))
         ->toBe($record['receipt_id']);
 });
 
@@ -490,7 +490,7 @@ it('runs after-commit discovery and scheduled recovery lookups inside tenant tra
     if ($scheduled) {
         expect(app(FinalizeJournalImport::class)->recover(1))->toBe(1);
     }
-    $receipt = app(VaulterDatabase::class)->read(static fn () => app(ExchangeJobRepository::class)->findById($pending->id)?->applyReceiptId);
+    $receipt = app(VaulterDatabase::class)->transaction(static fn () => app(ExchangeJobRepository::class)->findById($pending->id)?->applyReceiptId);
     expect($receipt)->toBe($record['receipt_id'])
         ->and($blobReads)->toBeGreaterThan(0)
         ->and($outside)->toBe([]);

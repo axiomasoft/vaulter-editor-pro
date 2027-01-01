@@ -96,7 +96,7 @@ final readonly class FinalizeJournalImport
             return false;
         }
 
-        $job = $this->database->read(fn (Connection $conn): ?ExchangeJobData => $this->jobs->findById($jobId, $conn));
+        $job = $this->database->transaction(fn (Connection $conn): ?ExchangeJobData => $this->jobs->findById($jobId, $conn));
 
         return $job?->state === ExchangeJobState::PreviewReady
             && $this->finalize($job, $record)->state !== ExchangeJobState::PreviewReady;

@@ -62,7 +62,7 @@ final readonly class FinalizeJournalSuggestions
             $batch = [[$event->data()['document_id'], $event->scope()->tenantId]];
         } else {
             // Only scheduler discovery may cross tenants. Restore the actual nullable document tenant for each write.
-            $discover = fn (): array => $this->database->read(fn (Connection $conn): array => $this->suggestions->journalRecoveryBatch($conn, $limit, $active));
+            $discover = fn (): array => $this->database->transaction(fn (Connection $conn): array => $this->suggestions->journalRecoveryBatch($conn, $limit, $active));
             $batch = $tenancy->enabled && $tenancy->rls && $active === null ? Tenancy::without($discover) : $discover();
         }
 
