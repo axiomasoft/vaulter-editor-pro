@@ -8,14 +8,15 @@ use Illuminate\Console\Command;
 use Packman\Attributes\Internal;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
 
-/** Reclaims expired DOCX exchange leases and purges expired jobs + unpins retained Media blobs. */
+/** Reclaims stale exchange leases and purges expired jobs, releases and their blob pins. */
 #[Internal]
 final class RecoverExchangeJobsCommand extends Command
 {
     protected $signature = 'vaulter-editor-pro-exchange:recover
-        {--limit=100 : Maximum jobs processed per phase}';
+        {--limit=100 : Maximum records processed per phase}
+        {--skip-releases : Retain expired releases and their blob pins}';
 
-    protected $description = 'Reclaim stale DOCX exchange leases and purge expired exchange jobs + pins';
+    protected $description = 'Reclaim stale exchange leases and purge expired jobs, releases and their blob pins';
 
     public function handle(ExchangeManager $exchange): int
     {
@@ -23,12 +24,14 @@ final class RecoverExchangeJobsCommand extends Command
         $limit = is_numeric($rawLimit) && (int) $rawLimit > 0 ? (int) $rawLimit : 100;
 
         $reclaimed = $exchange->reclaimExpiredLeases($limit);
-        $purged = $exchange->purgeExpiredJobs(limit: $limit);
+        $purgedJobs = $exchange->purgeExpiredJobs(limit: $limit);
+        $purgedReleases = $this->option('skip-releases') ? 0 : $exchange->purgeExpiredReleases($limit);
 
         $this->components->info(sprintf(
-            'Recovered %d exchange job(s), purged %d expired exchange job(s).',
+            'Recovered %d exchange job(s), purged %d expired exchange job(s) and %d expired release(s).',
             count($reclaimed),
-            $purged,
+            $purgedJobs,
+            $purgedReleases,
         ));
 
         return self::SUCCESS;

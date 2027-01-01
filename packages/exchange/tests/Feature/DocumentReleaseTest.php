@@ -28,9 +28,11 @@ use Vaulter\EditorPro\Exchange\Data\CreateReleaseInput;
 use Vaulter\EditorPro\Exchange\Data\RegisterExchangeJobInput;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
+use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Events\ReleaseSourceDenied;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeJobRepository;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Tests\TestCase;
 use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
@@ -120,6 +122,41 @@ final class ReleaseTestPdfExporter implements VerifiedDocumentPdfExporter
         return new PdfExportResult($bytes, hash('sha256', $bytes));
     }
 }
+
+it('recovers stale leases and purges expired jobs with optional release cleanup', function (array $options, int $purged): void {
+    config()->set('vaulter-editor-pro-exchange.auto_dispatch', false);
+    $storage = AccessTestHelpers::storage();
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs(AccessTestHelpers::user(1));
+    $node = app(DocumentsManager::class)->in($drive)->create('Recovery');
+    $exchange = app(ExchangeManager::class);
+    $releases = $exchange->releases($drive);
+    $releases->create($node, null, new CreateReleaseInput(expiresAt: new DateTimeImmutable('+10 minutes')));
+    $releases->create($node, null, new CreateReleaseInput(expiresAt: new DateTimeImmutable('+20 minutes')));
+
+    $jobs = $exchange->forDrive($drive);
+    $completed = $jobs->register($node, new RegisterExchangeJobInput('completed', ExchangeJobKind::Export))['job'];
+    $jobs->process($completed->id);
+    $running = $jobs->register($node, new RegisterExchangeJobInput('running', ExchangeJobKind::Export))['job'];
+    $repo = app(ExchangeJobRepository::class);
+    expect($repo->claimLease($running->id, 5))->toBeString();
+
+    Carbon::setTestNow(Carbon::now()->addDays(8));
+    try {
+        $this->artisan('vaulter-editor-pro-exchange:recover', ['--limit' => 1] + $options)
+            ->expectsOutputToContain("{$purged} expired release(s)")
+            ->assertSuccessful();
+
+        expect($repo->findById($running->id)?->state)->toBe(ExchangeJobState::Queued)
+            ->and($repo->findById($completed->id))->toBeNull()
+            ->and(DB::table(app(DatabaseOptions::class)->table('document_releases'))->count())->toBe(2 - $purged);
+    } finally {
+        Carbon::setTestNow();
+    }
+})->with([
+    'purge up to the phase limit' => [[], 1],
+    'retain expired releases' => [['--skip-releases' => true], 0],
+]);
 
 it('stores all 255 Cyrillic characters of a release revocation reason', function (): void {
     config()->set('vaulter-editor-pro-exchange.formats', ['docx', 'pdf']);
