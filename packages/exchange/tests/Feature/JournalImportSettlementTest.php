@@ -472,7 +472,10 @@ it('applies the first generation transition to late discussions', function (bool
 it('runs after-commit discovery and scheduled recovery lookups inside tenant transactions', function (bool $scheduled): void {
     [, $pending, , $settle] = pendingJournalImport();
     $tables = app(DatabaseOptions::class);
-    app()->instance(TenancyOptions::class, new TenancyOptions(rls: true));
+    $resolver = new MutableTenantResolver;
+    $resolver->tenant = null;
+    app()->instance(TenantResolver::class, $resolver);
+    app()->instance(TenancyOptions::class, new TenancyOptions(false, $resolver::class, rls: true));
     $outside = [];
     $blobReads = 0;
     DB::listen(static function (QueryExecuted $query) use ($tables, &$outside, &$blobReads): void {
@@ -481,8 +484,11 @@ it('runs after-commit discovery and scheduled recovery lookups inside tenant tra
         } elseif (! str_contains($query->sql, $tables->table('document_exchange_jobs')) && ! str_contains($query->sql, $tables->table('documents'))) {
             return;
         }
-        if ($query->connection->transactionLevel() === 0 || ($query->connection->getDriverName() === 'pgsql'
-            && $query->connection->scalar("SELECT current_setting('vaulter.central', true)") !== 'on')) {
+        if ($query->connection->transactionLevel() === 0 || ($query->connection->getDriverName() === 'pgsql' && (
+            in_array('read', get_class_methods(VaulterDatabase::class), true)
+                ? $query->connection->scalar("SELECT current_setting('vaulter.central', true)") !== 'on'
+                : $query->connection->scalar("SELECT current_setting('vaulter.tenant_id', true)") === null
+        ))) {
             $outside[] = $query->sql;
         }
     });

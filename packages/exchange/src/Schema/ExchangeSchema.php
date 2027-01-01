@@ -214,6 +214,8 @@ final readonly class ExchangeSchema implements ModuleSchema
         $table->unsignedSmallInteger('attempts')->default(0);
         $table->jsonb('actor_ref')->nullable();
         $table->unsignedBigInteger('journal_checks')->default(0);
+        $table->unsignedInteger('reserved_suggestions')->default(0);
+        $table->uuid('reservation_command_id')->nullable();
         $table->uuid('lease_token')->nullable();
         $table->timestampTz('lease_until')->nullable();
         $table->timestampTz('created_at')->useCurrent();
@@ -268,9 +270,6 @@ final readonly class ExchangeSchema implements ModuleSchema
                 $schema->drop($name);
                 $schema->create($name, function (Blueprint $table): void {
                     $this->defineExchangeJobs($table, $this->helpers->ids());
-                    // Migration 000804 adds these columns after the base table is created.
-                    $table->unsignedInteger('reserved_suggestions')->default(0);
-                    $table->uuid('reservation_command_id')->nullable();
                 });
                 $conn->statement("INSERT INTO {$jobs} ({$columns}) SELECT {$columns} FROM {$backup}");
                 $conn->statement("DROP TABLE {$backup}");
