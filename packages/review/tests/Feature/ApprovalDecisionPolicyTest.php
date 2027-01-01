@@ -2,17 +2,25 @@
 
 declare(strict_types=1);
 
+use DateTimeImmutable;
 use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Facades\Route;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
+use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Testing\Access\AccessTestHelpers;
 use Vaulter\Drive\Vaulter;
+use Vaulter\EditorPro\Review\Approvals\DefaultApprovalDecisionPolicy;
 use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
 use Vaulter\EditorPro\Review\Data\RecordApprovalOutcomeInput;
+use Vaulter\EditorPro\Review\Data\RevisionApprovalData;
 use Vaulter\EditorPro\Review\Enums\ApprovalState;
 use Vaulter\EditorPro\Review\ReviewManager;
+use Vaulter\Operations\OperationContext;
+use Vaulter\ValueObjects\Access\Actor;
+use Vaulter\ValueObjects\Operations\ScopeRef;
+use Vaulter\ValueObjects\Operations\TenantRef;
 
 it('leaves approval writes unregistered by default', function (): void {
     expect(Route::has('vaulter.v1.review.approvals.store'))->toBeFalse()
@@ -54,7 +62,6 @@ it('authorizes the current assignee before changing an approval', function (int 
 
 it('denies overlong actor subjects that share a 255-byte prefix with the assignee', function (): void {
     $storage = AccessTestHelpers::storage();
-    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
     $longType = str_repeat('t', 130);
     $longId = str_repeat('9', 130);
     $truncatedPrefix = substr($longType.':'.$longId, 0, 255);
@@ -83,18 +90,44 @@ it('denies overlong actor subjects that share a 255-byte prefix with the assigne
         }
     };
 
-    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::WRITER, subjectId: $longId, subjectType: $longType);
-    $drive = app(Vaulter::class)->drive($storage);
-    $owner = $drive->actingAs(AccessTestHelpers::user(1));
-    $docs = app(DocumentsManager::class)->in($owner);
-    $node = $docs->create('Overlong actor');
-    $revision = $docs->snapshot($node, 'For review');
-    $review = app(ReviewManager::class);
-    $bound = $review->approvals($owner)->bind($node, $revision, new BindRevisionApprovalInput('workflow', 'task-long', $truncatedPrefix));
+    $context = new DriveContext(
+        new OperationContext(
+            actor: Actor::user($longUser),
+            scope: ScopeRef::drive($storage->getKey()),
+            tenant: TenantRef::none(),
+            correlationId: 'review-01-overlong-actor',
+        ),
+        $storage,
+    );
+    $now = new DateTimeImmutable('2026-01-01T00:00:00Z');
+    $approval = new RevisionApprovalData(
+        id: 'approval-long',
+        documentId: 'doc-1',
+        revisionId: 'rev-1',
+        holdId: null,
+        externalSystem: 'workflow',
+        externalAssignmentId: 'task-long',
+        anchorBlockId: null,
+        anchorCommentId: null,
+        state: ApprovalState::Pending,
+        sourceVersion: 1,
+        eventHash: hash('sha256', 'pending'),
+        requestedBySubject: 'user:1',
+        assigneeSubject: $truncatedPrefix,
+        dueAt: null,
+        decidedBySubject: null,
+        decidedAt: null,
+        decisionNote: null,
+        snapshotDigest: hash('sha256', 'snapshot'),
+        createdAt: $now,
+        updatedAt: $now,
+    );
 
-    expect(fn () => $review->approvals($drive->actingAs($longUser))->recordOutcome(
-        $node,
-        $bound->id,
+    $allowed = (new DefaultApprovalDecisionPolicy)->canDecide(
+        $context,
+        $approval,
         new RecordApprovalOutcomeInput(ApprovalState::Approved, 2, hash('sha256', 'approved')),
-    ))->toThrow(PermissionDeniedException::class);
+    );
+
+    expect($allowed)->toBeFalse();
 });
