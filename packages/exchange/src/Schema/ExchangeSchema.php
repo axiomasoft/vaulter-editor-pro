@@ -13,6 +13,7 @@ use Packman\Attributes\Internal;
 use RuntimeException;
 use stdClass;
 use Vaulter\Contracts\IdStrategy;
+use Vaulter\Database\VaulterDatabase;
 use Vaulter\Schema\HostKeyColumns;
 use Vaulter\Schema\ModuleSchema;
 use Vaulter\Schema\SchemaHelpers;
@@ -28,6 +29,7 @@ final class ExchangeSchema implements ModuleSchema
 
     public function __construct(
         private readonly SchemaHelpers $helpers,
+        private readonly VaulterDatabase $database,
     ) {}
 
     /** @return list<string> */
@@ -218,6 +220,47 @@ final class ExchangeSchema implements ModuleSchema
         $this->defineJobKeys($table, $driver);
     }
 
+    public function nullifyDeletedJobRevisions(): void
+    {
+        $schema = $this->helpers->schemaConnection();
+        $name = $this->helpers->table('document_exchange_jobs');
+        $key = Arr::first($schema->getForeignKeys($name), static fn (array $key): bool => $key['columns'] === ['source_revision_id']);
+        if ($key !== null && $key['on_delete'] === 'set null') {
+            return;
+        }
+
+        if ($this->driver() === 'sqlite') {
+            // Recreate from the schema so SQLite retains the column CHECKs and named indexes.
+            $conn = $this->helpers->dbConnection();
+            $this->database->transaction(function () use ($conn, $schema, $name): void {
+                $grammar = $conn->getQueryGrammar();
+                $jobs = $grammar->wrapTable($name);
+                $backup = $grammar->wrapTable($name.'_backup');
+                $columns = $grammar->columnize($schema->getColumnListing($name));
+                $conn->statement("CREATE TEMP TABLE {$backup} AS SELECT {$columns} FROM {$jobs}");
+                $schema->drop($name);
+                $schema->create($name, function (Blueprint $table): void {
+                    $this->defineExchangeJobs($table, $this->helpers->ids());
+                    // Migration 000804 adds these columns after the base table is created.
+                    $table->unsignedInteger('reserved_suggestions')->default(0);
+                    $table->uuid('reservation_command_id')->nullable();
+                });
+                $conn->statement("INSERT INTO {$jobs} ({$columns}) SELECT {$columns} FROM {$backup}");
+                $conn->statement("DROP TABLE {$backup}");
+            });
+
+            return;
+        }
+
+        $schema->table($name, function (Blueprint $table) use ($name, $key): void {
+            if ($key !== null) {
+                $table->dropForeign($key['name'] ?? $name.'_source_rev_fk');
+            }
+            $table->foreign('source_revision_id', $name.'_source_rev_fk')
+                ->references('id')->on($this->helpers->table('document_revisions'))->nullOnDelete();
+        });
+    }
+
     /** Resume interrupted MySQL DDL or upgrade existing case-insensitive identity columns without removing job data. */
     public function upgradeMysqlJobKeys(): void
     {
@@ -272,7 +315,7 @@ final class ExchangeSchema implements ModuleSchema
         foreach ([
             'document_fk' => ['document_id', 'documents', 'cascade'],
             'source_blob_fk' => ['source_blob_id', 'blobs', 'restrict'],
-            'source_rev_fk' => ['source_revision_id', 'document_revisions', 'restrict'],
+            'source_rev_fk' => ['source_revision_id', 'document_revisions', 'set null'],
             'output_blob_fk' => ['output_blob_id', 'blobs', 'restrict'],
         ] as $suffix => [$column, $target, $delete]) {
             $constraint = $name.'_'.$suffix;

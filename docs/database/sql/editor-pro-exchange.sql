@@ -14,7 +14,7 @@ CREATE TABLE v_document_exchange_jobs (
     format varchar(16) NOT NULL CHECK (format IN ('docx')),
     profile_id varchar(64) NOT NULL CHECK (profile_id <> ''),
     source_blob_id uuid REFERENCES v_blobs(id) ON DELETE RESTRICT,
-    source_revision_id uuid REFERENCES v_document_revisions(id) ON DELETE RESTRICT,
+    source_revision_id uuid REFERENCES v_document_revisions(id) ON DELETE SET NULL,
     source_generation bigint CHECK (source_generation BETWEEN 0 AND 9007199254740991),
     source_position bigint CHECK (source_position BETWEEN 0 AND 9007199254740991),
     output_blob_id uuid REFERENCES v_blobs(id) ON DELETE RESTRICT,
