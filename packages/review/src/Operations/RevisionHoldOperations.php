@@ -253,10 +253,10 @@ final readonly class RevisionHoldOperations implements DriveExtension
     {
         $ref = $this->context->actor->ref();
         if ($this->context->actor->isSystem()) {
-            return substr('system:'.($ref->reason ?? 'review'), 0, 255);
+            return mb_strcut('system:'.($ref->reason ?? 'review'), 0, 255, 'UTF-8');
         }
 
-        return substr(($ref->type ?? 'user').':'.Identity::stringify($ref->id), 0, 255);
+        return mb_strcut(($ref->type ?? 'user').':'.Identity::stringify($ref->id), 0, 255, 'UTF-8');
     }
 
     private static function nodeIdOf(NodeSnapshot|string|int $node): string

@@ -141,7 +141,7 @@ final readonly class ExchangeLookup
 
         $subject = $ref->type.':'.$idPart;
 
-        return strlen($subject) > 255 ? substr($subject, 0, 255) : $subject;
+        return strlen($subject) > 255 ? mb_strcut($subject, 0, 255, 'UTF-8') : $subject;
     }
 
     public function encodeFingerprintHex(string $hex, ?Connection $connection = null): string

@@ -31,6 +31,7 @@ use Vaulter\EditorPro\Exchange\Enums\ExchangeJobKind;
 use Vaulter\EditorPro\Exchange\Events\ReleaseSourceDenied;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\ExchangeManager;
+use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Tests\TestCase;
 use Vaulter\EditorPro\Review\Data\BindRevisionApprovalInput;
 use Vaulter\EditorPro\Review\Data\RecordApprovalOutcomeInput;
@@ -119,6 +120,36 @@ final class ReleaseTestPdfExporter implements VerifiedDocumentPdfExporter
         return new PdfExportResult($bytes, hash('sha256', $bytes));
     }
 }
+
+it('stores all 255 Cyrillic characters of a release revocation reason', function (): void {
+    config()->set('vaulter-editor-pro-exchange.formats', ['docx', 'pdf']);
+    app()->instance(DocumentPdfExporter::class, new ReleaseTestPdfExporter(static function (): void {}));
+    $storage = AccessTestHelpers::storage();
+    $owner = AccessTestHelpers::user(1);
+    AccessTestHelpers::grant($storage->rootNode, RoleRegistry::OWNER, subjectId: 1);
+    $drive = app(Vaulter::class)->drive($storage)->actingAs($owner);
+    $node = app(DocumentsManager::class)->in($drive)->create('Revocation');
+    $release = app(ExchangeManager::class)->releases($drive)->create($node, null, new CreateReleaseInput(format: ExchangeFormat::Pdf));
+    $reason = str_repeat('Я', 255);
+
+    $this->actingAs($owner)->withHeaders(['Idempotency-Key' => 'revoke-cyrillic'])
+        ->postJson("api/vaulter/v1/documents/{$node->id}/releases/{$release->id}/revoke", ['reason' => $reason])
+        ->assertOk()
+        ->assertJsonPath('data.revoke_reason', $reason);
+
+    $stored = DB::table(app(DatabaseOptions::class)->table('document_releases'))->where('id', $release->id)->value('revoke_reason');
+    expect($stored)->toBe($reason);
+});
+
+it('keeps effective subjects valid UTF-8 at the byte limit', function (): void {
+    $user = AccessTestHelpers::user(1);
+    $prefix = $user->getMorphClass().':';
+    $id = str_repeat('a', 254 - strlen($prefix));
+    $user->setKeyType('string')->forceFill(['id' => $id.'Я']);
+    $context = DriveContext::for(AccessTestHelpers::storage(), Actor::user($user), 'exchange-subject');
+
+    expect(ExchangeLookup::effectiveSubject($context))->toBe($prefix.$id);
+});
 
 it('preserves revision history when implicit release rendering fails at the retention limit', function (): void {
     config()->set('vaulter-documents.revisions.limit', 1);

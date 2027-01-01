@@ -60,11 +60,10 @@ it('authorizes the current assignee before changing an approval', function (int 
     'system bridge' => [0, 1, null, true],
 ]);
 
-it('denies overlong actor subjects that share a 255-byte prefix with the assignee', function (): void {
+it('denies overlong actor subjects that share a stored prefix with the assignee', function (string $longId, string $storedId): void {
     $storage = AccessTestHelpers::storage();
     $longType = str_repeat('t', 130);
-    $longId = str_repeat('9', 130);
-    $truncatedPrefix = substr($longType.':'.$longId, 0, 255);
+    $truncatedPrefix = $longType.':'.$storedId;
     $longUser = new class($longType, $longId) extends User
     {
         public function __construct(private readonly string $morph, private readonly string $authId)
@@ -129,5 +128,9 @@ it('denies overlong actor subjects that share a 255-byte prefix with the assigne
         new RecordApprovalOutcomeInput(ApprovalState::Approved, 2, hash('sha256', 'approved')),
     );
 
-    expect($allowed)->toBeFalse();
-});
+    expect($allowed)->toBeFalse()
+        ->and(DefaultApprovalDecisionPolicy::actorSubject($context))->toBe($truncatedPrefix);
+})->with([
+    '255-byte ASCII prefix' => [str_repeat('9', 130), str_repeat('9', 124)],
+    'split Cyrillic character' => [str_repeat('9', 123).'Я', str_repeat('9', 123)],
+]);

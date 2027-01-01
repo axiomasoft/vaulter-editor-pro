@@ -248,7 +248,7 @@ final readonly class DocumentReleaseRepository
                 ->update([
                     'revoked_at' => $nowDb,
                     'revoked_by_subject' => $revokedBySubject,
-                    'revoke_reason' => $reason !== null && $reason !== '' ? substr($reason, 0, 255) : null,
+                    'revoke_reason' => $reason !== null && $reason !== '' ? mb_substr($reason, 0, 255, 'UTF-8') : null,
                 ]);
 
             $fresh = $conn->table($table)->where('id', $releaseId)->first();

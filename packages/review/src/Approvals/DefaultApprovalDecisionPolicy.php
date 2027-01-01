@@ -50,9 +50,9 @@ final class DefaultApprovalDecisionPolicy implements ApprovalDecisionPolicy
     {
         $ref = $context->actor->ref();
         if ($context->actor->isSystem()) {
-            return substr('system:'.($ref->reason ?? 'review'), 0, 255);
+            return mb_strcut('system:'.($ref->reason ?? 'review'), 0, 255, 'UTF-8');
         }
 
-        return substr(($ref->type ?? 'user').':'.Identity::stringify($ref->id), 0, 255);
+        return mb_strcut(($ref->type ?? 'user').':'.Identity::stringify($ref->id), 0, 255, 'UTF-8');
     }
 }
