@@ -18,6 +18,7 @@ use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
 use Vaulter\EditorPro\Review\Exceptions\UnsupportedSuggestionException;
 use Vaulter\EditorPro\Review\Operations\SuggestionOperations;
 use Vaulter\EditorPro\Review\Support\OfficeEvidence;
+use Vaulter\Support\Identity;
 
 #[Internal]
 final readonly class SuggestionRepository
@@ -27,6 +28,34 @@ final readonly class SuggestionRepository
     public function query(Connection $connection): Builder
     {
         return $connection->table($this->options->table('document_suggestions'));
+    }
+
+    public function pendingJournal(Connection $connection): Builder
+    {
+        return $this->query($connection)->where('state', 'open')->whereNull('proposal_id')
+            ->whereNotNull('provenance_json->pending_journal->command_id');
+    }
+
+    /** @return list<array{string, ?string}> Document IDs and their nullable tenant keys. */
+    public function journalRecoveryBatch(Connection $connection, int $limit, ?string $tenant): array
+    {
+        // A restore can both close running commands and switch the document back to snapshot mode.
+        $pending = $this->pendingJournal($connection)->select('document_id')
+            ->whereColumn('document_id', 'doc.id')->whereColumn('generation', '<=', 'doc.collab_epoch')
+            ->where(static fn (Builder $rows) => $rows->where('doc.write_mode', 'journal')->orWhereColumn('generation', '<', 'doc.collab_epoch'));
+        $documents = $connection->table($this->options->table('documents').' as doc')
+            ->whereExists($pending);
+        if ($tenant !== null) {
+            $documents->where('doc.tenant_id', $tenant);
+        }
+
+        $batch = [];
+        // Sample only the pending documents so long-running commands cannot monopolize every batch.
+        foreach ($documents->inRandomOrder()->limit($limit)->get(['doc.id', 'doc.tenant_id']) as $row) {
+            $batch[] = [Identity::stringify($row->id), $row->tenant_id === null ? null : Identity::stringify($row->tenant_id)];
+        }
+
+        return $batch;
     }
 
     /** The caller holds the owning document lock. */
@@ -79,21 +108,36 @@ final readonly class SuggestionRepository
     }
 
     /**
-     * The provenance of every row of `$query` that has one, keyed by suggestion id, in one read.
+     * Group the locked reservations by journal identity without loading suggestion payloads.
      *
-     * @return array<string, array<string, mixed>>
+     * @return list<array{generation: int, subject: string, command: string, ids: list<string>, authors: list<string>, pending: array<array-key, mixed>}>
      */
-    public function readProvenances(Builder $query): array
+    public function pendingJournalGroups(Builder $query): array
     {
-        $out = [];
-        foreach ((clone $query)->whereNotNull('provenance_json')->get(['id', 'provenance_json']) as $row) {
-            $provenance = self::provenance($row->provenance_json ?? null);
-            if ($provenance !== null && is_string($row->id ?? null)) {
-                $out[$row->id] = $provenance;
+        $groups = [];
+        foreach ($query->get(['id', 'generation', 'author_subject', 'provenance_json']) as $row) {
+            /** @var array{id: string, generation: int|string, author_subject: string, provenance_json: string} $values */
+            $values = (array) $row;
+            $pending = self::provenance($values['provenance_json'])['pending_journal'] ?? null;
+            if (! is_array($pending) || ($pending['state'] ?? null) !== 'running') {
+                continue;
             }
+            $command = $pending['command_id'] ?? null;
+            $subject = $pending['decided_by_subject'] ?? null;
+            if (! is_string($command) || ! is_string($subject)) {
+                continue;
+            }
+            $generation = (int) $values['generation'];
+            $key = json_encode([$generation, $subject, $command, $pending['command_row_id'] ?? null, $pending['fingerprint'] ?? null], JSON_THROW_ON_ERROR);
+            $groups[$key] ??= [
+                'generation' => $generation, 'subject' => $subject, 'command' => $command,
+                'ids' => [], 'authors' => [], 'pending' => $pending,
+            ];
+            $groups[$key]['ids'][] = $values['id'];
+            $groups[$key]['authors'][] = $values['author_subject'];
         }
 
-        return $out;
+        return array_values($groups);
     }
 
     /** @return array<string, mixed>|null */

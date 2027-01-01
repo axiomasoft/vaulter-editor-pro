@@ -7,6 +7,7 @@ namespace Vaulter\EditorPro\Review;
 use Illuminate\Support\ServiceProvider;
 use Override;
 use Packman\Attributes\Api;
+use Vaulter\EditorPro\Review\Console\RecoverJournalSuggestionsCommand;
 use Vaulter\Laravel\VaulterPluginRegistrar;
 use Vaulter\Modules\OffersModules;
 
@@ -35,6 +36,10 @@ final class EditorProReviewServiceProvider extends ServiceProvider
         }
 
         $this->loadTranslationsFrom(dirname(__DIR__).'/resources/lang', 'vaulter-editor-pro-review');
+        if ($this->app->runningInConsole()) {
+            $this->commands([RecoverJournalSuggestionsCommand::class]);
+        }
+
         $this->markModuleProviderBooted();
     }
 }

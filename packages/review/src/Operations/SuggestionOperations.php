@@ -11,6 +11,11 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
+use PDOException;
+use RuntimeException;
+use Vaulter\Collaboration\Persistence\CommandActor;
+use Vaulter\Collaboration\Persistence\CommandCommitted;
+use Vaulter\Collaboration\Persistence\CommandRejected;
 use Vaulter\Data\Page;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Content\TipTap\TipTapContent;
@@ -18,7 +23,9 @@ use Vaulter\Documents\Contracts\LockedDocumentMutation;
 use Vaulter\Documents\Data\Documents\DocumentMetadata;
 use Vaulter\Documents\Data\Documents\DocumentMutationState;
 use Vaulter\Documents\DocumentsManager;
+use Vaulter\Documents\Exceptions\CollaborationUnavailableException;
 use Vaulter\Documents\State\CollaborativeState;
+use Vaulter\Documents\State\LockedDocumentState;
 use Vaulter\Documents\Types\DocumentTypeRegistry;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Drive\Contracts\DriveHandle;
@@ -28,6 +35,7 @@ use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Exceptions\Nodes\InvalidCursorException;
+use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Contracts\PendingSuggestionReservations;
@@ -142,7 +150,7 @@ final readonly class SuggestionOperations implements DriveExtension
     /** @return list<TextSuggestion> */
     public function list(int|string $nodeId, ?string $proposalId = null, bool $includeStaleGenerations = false): array
     {
-        $metadata = $this->listingMetadata($nodeId);
+        $metadata = $this->listingMetadata($nodeId, $includeStaleGenerations);
         $documentId = $metadata->documentId;
         $generation = $metadata->generation;
         $query = $this->suggestions->forDocument($this->lookup->connection(), $documentId, $generation);
@@ -178,7 +186,7 @@ final readonly class SuggestionOperations implements DriveExtension
         return $this->visibility->withPhase($this->visibility->apply($query, $this->context));
     }
 
-    private function listingMetadata(int|string $nodeId): DocumentMetadata
+    private function listingMetadata(int|string $nodeId, bool $includeStaleGenerations = false): DocumentMetadata
     {
         $drive = ReviewDriveHandle::fromContext($this->vaulter, $this->context);
         $nodeSnap = $drive->nodes()->find($nodeId);
@@ -188,8 +196,8 @@ final readonly class SuggestionOperations implements DriveExtension
         }
         $docMeta = $this->documents->in($drive)->metadata($nodeSnap);
 
-        if ($docMeta->writeMode === 'journal' && $this->journalBridge->isAvailable()) {
-            $this->syncPendingJournalState($nodeSnap->id, $docMeta->documentId, $docMeta->generation);
+        if (($docMeta->writeMode === 'journal' || ($includeStaleGenerations && $docMeta->generation > 0)) && $this->journalBridge->isAvailable()) {
+            $this->syncPendingJournalState($nodeSnap->id, $docMeta->documentId, $docMeta->generation, $includeStaleGenerations);
         }
 
         return $docMeta;
@@ -235,7 +243,7 @@ final readonly class SuggestionOperations implements DriveExtension
     /** @return Page<TextSuggestion> */
     public function page(int|string $nodeId, ListOptions $options, ?string $proposalId = null, bool $includeStaleGenerations = false, bool $openOnly = false): Page
     {
-        $metadata = $this->listingMetadata($nodeId);
+        $metadata = $this->listingMetadata($nodeId, $includeStaleGenerations);
         $query = $this->suggestions->query($this->lookup->connection())
             ->where('document_id', $metadata->documentId)
             ->whereIn('kind', SuggestionKind::allValues())
@@ -265,7 +273,7 @@ final readonly class SuggestionOperations implements DriveExtension
         }
         $items = array_map(static fn (TextSuggestion $row): TextSuggestion => $row->generation === $metadata->generation ? $row : self::markStale($row), $rows);
 
-        return new Page($items, $more && $items !== [] ? $items[array_key_last($items)]->id : null);
+        return new Page($items, $more && $items !== [] ? array_last($items)->id : null);
     }
 
     public function find(int|string $nodeId, string $id): TextSuggestion
@@ -578,7 +586,7 @@ final readonly class SuggestionOperations implements DriveExtension
 
                 $documentId = $docMeta->documentId;
                 $logSnapshot = $this->journalBridge->snapshot($nodeId, $input->generation);
-                $headSeq = $logSnapshot !== null ? $logSnapshot->headSeq : 0;
+                $headSeq = $logSnapshot->headSeq ?? 0;
 
                 // Validate basePosition against journal head (or unseeded initial version when headSeq === 0).
                 if ($headSeq === 0) {
@@ -590,7 +598,7 @@ final readonly class SuggestionOperations implements DriveExtension
                 }
 
                 $conn = $this->lookup->connection();
-                $this->syncPendingJournalLocked($conn, $nodeId, $documentId, $input->generation);
+                $this->syncPendingJournalLocked($conn, $docMeta);
 
                 $query = $this->suggestions->lockForMutation($conn, $documentId, $input->generation, [$input->id], $input->groupId);
                 $rows = array_column($this->suggestions->read($query), null, 'id');
@@ -737,7 +745,7 @@ final readonly class SuggestionOperations implements DriveExtension
 
                 $conn = $this->lookup->connection();
                 $documentId = $meta->documentId;
-                $this->syncPendingJournalLocked($conn, $nodeId, $documentId, $generation);
+                $this->syncPendingJournalLocked($conn, $meta);
 
                 $query = $this->suggestions->lockForMutation($conn, $documentId, $generation, array_keys($versions), $groupId);
                 $all = array_column($this->suggestions->read($query), null, 'id');
@@ -759,7 +767,7 @@ final readonly class SuggestionOperations implements DriveExtension
                 }
 
                 $logSnapshot = $this->journalBridge->snapshot($nodeId, $generation);
-                $headSeq = $logSnapshot !== null ? $logSnapshot->headSeq : 0;
+                $headSeq = $logSnapshot->headSeq ?? 0;
 
                 $settledDoc = $logSnapshot?->tail === [] ? $logSnapshot->content : null;
                 $effects = [];
@@ -827,22 +835,6 @@ final readonly class SuggestionOperations implements DriveExtension
                     );
                 }
 
-                if ($journalState === 'committed' && is_string($record['receipt_id'] ?? null)) {
-                    $toSeq = is_int($record['to_seq'] ?? null) ? $record['to_seq'] : null;
-                    $this->finalizeJournalOutcome($conn, $query, $all, array_keys($selected), $decision, $subject, $resolvedCommandId, $record['receipt_id'], $toSeq, $readPosition, $requestDigest, $versions, $destroyed);
-                    if ($this->container->bound(ReviewEventEmitter::class)) {
-                        $this->container->make(ReviewEventEmitter::class)->emit($this->context, ReviewEventType::SuggestionDecided, $nodeId, [
-                            'decision' => $decision,
-                            'generation' => $generation,
-                            'suggestion_ids' => array_keys($selected),
-                            ...($groupId !== null ? ['group_id' => $groupId] : []),
-                        ]);
-                    }
-
-                    return $this->suggestions->read((clone $query)->whereIn('id', array_keys($selected)));
-                }
-
-                // Store pending_journal metadata while keeping state = 'open' per SQL receipt_id invariant.
                 $pendingMeta = [
                     'command_id' => $resolvedCommandId,
                     'command_row_id' => $record['id'] ?? null,
@@ -850,11 +842,24 @@ final readonly class SuggestionOperations implements DriveExtension
                     'state' => 'running',
                     'decision' => $decision,
                     'decided_by_subject' => $subject,
+                    'principal_id' => $actor->principal->id,
+                    'group_id' => $groupId,
+                    'correlation_id' => $this->context->correlationId,
                     'read_position' => $readPosition,
                     'request_digest' => $requestDigest,
                     'versions' => $versions,
                     'destroyed_block_ids' => $destroyed,
                 ];
+                if ($journalState === 'committed' && is_string($record['receipt_id'] ?? null)) {
+                    $this->finalizeJournalOutcome(
+                        $conn, $query, $all, array_keys($selected), $decision, $actor, $resolvedCommandId,
+                        $record['receipt_id'], $record, $pendingMeta,
+                    );
+
+                    return $this->suggestions->read((clone $query)->whereIn('id', array_keys($selected)));
+                }
+
+                // Keep state open until a receipt is available.
                 foreach ($selected as $row) {
                     $prov = $this->suggestions->readProvenance($conn, $row->id) ?? [];
                     $prov['schema'] = 1;
@@ -873,96 +878,105 @@ final readonly class SuggestionOperations implements DriveExtension
         return $outcome;
     }
 
-    private function syncPendingJournalState(string $nodeId, string $documentId, int $generation): void
+    private function syncPendingJournalState(string $nodeId, string $documentId, int $generation, bool $includeStaleGenerations): void
     {
-        // Only a pending journal command needs the locked sync: an open suggestion keeps its provenance after a
-        // journal rejection, so a non-null provenance alone would lock the document on every list.
-        $open = $this->suggestions->forDocument($this->lookup->connection(), $documentId, $generation)->where('state', 'open');
-        $openWithPending = array_filter(
-            $this->suggestions->readProvenances($open),
-            static fn (array $provenance): bool => is_array($provenance['pending_journal'] ?? null),
-        );
-        if ($openWithPending === []) {
+        if (! $this->database->read(fn (Connection $conn): bool => $this->suggestions->pendingJournal($conn)
+            ->where('document_id', $documentId)->where('generation', $includeStaleGenerations ? '<=' : '=', $generation)->exists())) {
             return;
         }
 
-        $this->database->transaction(function () use ($nodeId, $documentId, $generation): void {
+        $this->database->transaction(function () use ($nodeId, $documentId, $generation, $includeStaleGenerations): void {
             $meta = $this->collaboration->lock($nodeId);
-            if ($meta->generation !== $generation || $meta->documentId !== $documentId || $meta->trashed
-                || $meta->driveId !== (string) $this->context->driveId()) {
+            if ($meta->generation !== $generation || $meta->documentId !== $documentId) {
                 return;
             }
-            $this->syncPendingJournalLocked($this->lookup->connection(), $nodeId, $documentId, $generation);
+            $this->syncPendingJournalLocked($this->lookup->connection(), $meta, includeStaleGenerations: $includeStaleGenerations);
         });
     }
 
-    private function syncPendingJournalLocked(Connection $conn, string $nodeId, string $documentId, int $generation): void
-    {
-        $query = $this->suggestions->forDocument($conn, $documentId, $generation)->where('state', 'open')->lockForUpdate();
-
-        /** @var array<string, list<string>> $groupsByCommand */
-        $groupsByCommand = [];
-        /** @var array<string, array<string, mixed>> $metaByCommand */
-        $metaByCommand = [];
-
-        foreach ($this->suggestions->readProvenances($query) as $id => $provenance) {
-            $pending = is_array($provenance['pending_journal'] ?? null) ? $provenance['pending_journal'] : null;
-            $cmdId = is_array($pending) && is_string($pending['command_id'] ?? null) ? $pending['command_id'] : null;
-            if ($cmdId === null) {
-                continue;
-            }
-            $subject = $pending['decided_by_subject'] ?? null;
-            if (! is_string($subject)) {
-                continue;
-            }
-            $groupKey = json_encode([$subject, $cmdId], JSON_THROW_ON_ERROR);
-            $groupsByCommand[$groupKey][] = $id;
-            $metaByCommand[$groupKey] ??= $pending;
+    /** The caller holds the owning document lock. */
+    #[Internal]
+    public function syncPendingJournalLocked(
+        Connection $conn,
+        LockedDocumentState $document,
+        CommandCommitted|CommandRejected|null $event = null,
+        bool $includeStaleGenerations = false,
+    ): int {
+        if ($document->trashed || ($document->writeMode !== 'journal' && ! $includeStaleGenerations)
+            || ($event instanceof CommandCommitted && ! $this->journalBridge->hasReader())
+            || $document->driveId !== $this->context->operation->scope->id
+            || $document->tenantId !== $this->context->operation->tenant->id) {
+            return 0;
+        }
+        $tenant = $this->lookup->normalizeTenantId($document->tenantId);
+        $pendingRows = $this->suggestions->pendingJournal($conn)
+            ->where('document_id', $document->documentId)->where('tenant_id', $tenant)
+            ->whereIn('kind', SuggestionKind::allValues())
+            ->where('generation', $includeStaleGenerations ? '<=' : '=', $document->generation)
+            ->orderBy('id')->lockForUpdate();
+        if ($document->writeMode !== 'journal') {
+            $pendingRows->where('generation', '<', $document->generation);
         }
 
         $settled = [];
-        foreach ($groupsByCommand as $groupKey => $rowIds) {
-            $pendingMeta = $metaByCommand[$groupKey];
-            $cmdId = $pendingMeta['command_id'] ?? null;
-            $decidedBy = $pendingMeta['decided_by_subject'] ?? null;
-            if (! is_string($cmdId) || ! is_string($decidedBy)) {
+        foreach ($this->suggestions->pendingJournalGroups($pendingRows) as $group) {
+            $decision = $group['pending']['decision'] ?? null;
+            $decider = SuggestionJournalBridge::decider($group['subject'], $group['pending']['principal_id'] ?? null);
+            if ($decider === null || ! in_array($decision, ['accepted', 'rejected'], true)) {
                 continue;
             }
-            $decision = ($pendingMeta['decision'] ?? null) === 'rejected' ? 'rejected' : 'accepted';
 
-            $actor = $this->journalBridge->actor($this->context, $nodeId, $decidedBy);
-            $record = $this->journalBridge->status($actor, $cmdId);
-            if ($record === null || ($record['id'] ?? null) !== ($pendingMeta['command_row_id'] ?? null)
-                || ($record['fingerprint'] ?? null) !== ($pendingMeta['fingerprint'] ?? null)) {
+            try {
+                $actor = $this->journalBridge->actor($this->context, $document->nodeId, $group['subject'], $decider);
+                $record = $this->journalBridge->outcome(
+                    $this->context, $actor, $document->documentId, $group['generation'], $group['command'], $group['pending'],
+                    $event instanceof CommandRejected ? $event : null, $group['authors'],
+                );
+            } catch (CollaborationUnavailableException|NodeNotFoundException|PermissionDeniedException) {
+                continue;
+            } catch (RuntimeException $error) {
+                // A failed nested transaction can invalidate the document lock. Only the outer transaction may retry.
+                if ($error instanceof PDOException || $error instanceof StaleWriteException || $this->database->isConcurrencyFailure($error)) {
+                    throw $error;
+                }
+                report($error);
+
                 continue;
             }
-            if (($record['state'] ?? null) !== 'running') {
-                $settled[] = [$record, $rowIds, $pendingMeta, $decision, $decidedBy, $cmdId];
+            if ($record === null || ($group['generation'] !== $document->generation && $record['state'] !== 'rejected')
+                || ($event instanceof CommandCommitted && $record['state'] !== 'committed')) {
+                continue;
             }
+            $settled[] = [
+                'order' => [$record['base_seq'] ?? 0, $record['to_seq'] ?? 0, $record['id']],
+                'record' => $record, 'group' => $group, 'actor' => $actor, 'decision' => $decision,
+            ];
         }
-        usort($settled, static fn (array $a, array $b): int => [
-            $a[0]['base_seq'] ?? 0, $a[0]['id'],
-        ] <=> [$b[0]['base_seq'] ?? 0, $b[0]['id']]);
+        usort($settled, static fn (array $a, array $b): int => $a['order'] <=> $b['order']);
 
-        foreach ($settled as [$record, $rowIds, $pendingMeta, $decision, $decidedBy, $cmdId]) {
+        // Verify the trigger before applying anything. Earlier commits rebase the still-open rows
+        // used by the trigger, even when they belong to a different decider or command key.
+        if ($event instanceof CommandCommitted) {
+            $trigger = array_find_key($settled, static fn (array $item): bool => $item['record']['receipt_id'] === $event->data()['receipt_id']
+                && SuggestionJournalBridge::matchesEvent($item['actor'], $item['group']['command'], $event));
+            if ($trigger === null) {
+                return 0;
+            }
+            $settled = array_slice($settled, 0, $trigger + 1);
+        }
+
+        foreach ($settled as $item) {
+            $record = $item['record'];
+            $group = $item['group'];
+            $rowIds = $group['ids'];
+            $query = $this->suggestions->forDocument($conn, $document->documentId, $group['generation'])
+                ->where('tenant_id', $tenant)->where('state', 'open')->lockForUpdate();
             $state = $record['state'] ?? null;
             if ($state === 'committed' && is_string($record['receipt_id'] ?? null)) {
-                $toSeq = is_int($record['to_seq'] ?? null) ? $record['to_seq'] : null;
                 $freshAll = array_column($this->suggestions->read(clone $query), null, 'id');
                 $this->finalizeJournalOutcome(
-                    $conn,
-                    $query,
-                    $freshAll,
-                    $rowIds,
-                    $decision,
-                    $decidedBy,
-                    $cmdId,
-                    $record['receipt_id'],
-                    $toSeq,
-                    is_int($record['base_seq'] ?? null) ? $record['base_seq'] : null,
-                    is_string($pendingMeta['request_digest'] ?? null) ? $pendingMeta['request_digest'] : null,
-                    $this->submittedVersions($pendingMeta['versions'] ?? null),
-                    $this->stringList($pendingMeta['destroyed_block_ids'] ?? null),
+                    $conn, $query, $freshAll, $rowIds, $item['decision'], $item['actor'], $group['command'],
+                    $record['receipt_id'], $record, $group['pending'],
                 );
             } elseif ($state === 'rejected') {
                 $rejCode = is_string($record['rejection_code'] ?? null) ? $record['rejection_code'] : 'journal_rejected';
@@ -981,13 +995,15 @@ final readonly class SuggestionOperations implements DriveExtension
                 }
             }
         }
+
+        return count($settled);
     }
 
     /**
      * @param  array<string, TextSuggestion>  $all
      * @param  list<string>  $selectedIds
-     * @param  array<string, int>  $versions
-     * @param  list<string>  $destroyed
+     * @param  array<string, mixed>  $record
+     * @param  array<array-key, mixed>  $pending
      */
     private function finalizeJournalOutcome(
         Connection $conn,
@@ -995,14 +1011,11 @@ final readonly class SuggestionOperations implements DriveExtension
         array $all,
         array $selectedIds,
         string $decision,
-        string $subject,
+        CommandActor $actor,
         string $commandId,
         string $receiptId,
-        ?int $toSeq,
-        ?int $baseSeq,
-        ?string $requestDigest,
-        array $versions,
-        array $destroyed,
+        array $record,
+        array $pending,
     ): void {
         $selected = [];
         foreach ($selectedIds as $sid) {
@@ -1013,43 +1026,25 @@ final readonly class SuggestionOperations implements DriveExtension
         if ($selected === []) {
             return;
         }
+        $subject = $actor->subject;
+        $versions = $this->submittedVersions($pending['versions'] ?? null);
+        $requestDigest = is_string($pending['request_digest'] ?? null) ? $pending['request_digest'] : null;
+        $groupId = is_string($pending['group_id'] ?? null) ? $pending['group_id'] : null;
+        $first = reset($selected);
+        // Legacy provenance lacks group_id. Only a group request's digest authorizes that event field.
+        if (! array_key_exists('group_id', $pending) && $requestDigest === SuggestionJournalBridge::canonicalDigest([
+            $this->decisionVerb($decision, $first->groupId),
+            $this->decisionFingerprint($first->generation, $versions, $first->groupId, $commandId),
+        ])) {
+            $groupId = $first->groupId;
+        }
+        $toSeq = is_int($record['to_seq'] ?? null) ? $record['to_seq'] : null;
         $others = array_diff_key($all, $selected);
 
-        if ($decision === 'accepted') {
-            foreach ($selected as $row) {
-                $prov = $this->suggestions->readProvenance($conn, $row->id) ?? [];
-                unset($prov['pending_journal']);
-                $prov['schema'] = 1;
-                $prov['journal_command_id'] = $commandId;
-                $prov['journal_state'] = 'committed';
-                $prov['journal_request_digest'] = $requestDigest;
-                $prov['journal_expected_version'] = $versions[$row->id] ?? $row->version - 1;
-                if ($toSeq !== null) {
-                    $prov['committed_position'] = $toSeq;
-                }
-                $this->suggestions->update($query, $row, [
-                    'state' => 'accepted',
-                    'decided_by_subject' => $subject,
-                    'decided_at' => now()->utc()->toDateTimeString(),
-                    'receipt_id' => $receiptId,
-                    'provenance_json' => SuggestionRepository::encodeProvenance($prov),
-                ]);
-            }
-            $newPosition = $toSeq ?? max(array_map(static fn (TextSuggestion $r): int => $r->basePosition, $selected));
-            $submittedBase = reset($selected)->basePosition;
-            $plan = new SuggestionPlan($selected, $this->overlapDetector);
-            foreach ($others as $other) {
-                if ($other->proposalId === null && $other->state === 'open' && ($other->basePosition === $baseSeq
-                    || ($baseSeq === 0 && $other->basePosition === $submittedBase))) {
-                    $this->rebaseAfterAccept($query, $other, $plan, $newPosition, $destroyed);
-                }
-            }
-
-            return;
+        if ($decision === 'rejected') {
+            $supersededIds = $this->rejectDescendants($query, $selected, $others, $subject);
+            $this->clearResolvedConflicts($query, $all, array_values(array_unique([...array_keys($selected), ...$supersededIds])));
         }
-
-        $supersededIds = $this->rejectDescendants($query, $selected, $others, $subject);
-        $this->clearResolvedConflicts($query, $all, array_values(array_unique([...array_keys($selected), ...$supersededIds])));
 
         foreach ($selected as $row) {
             $prov = $this->suggestions->readProvenance($conn, $row->id) ?? [];
@@ -1057,19 +1052,43 @@ final readonly class SuggestionOperations implements DriveExtension
             $prov['schema'] = 1;
             $prov['journal_command_id'] = $commandId;
             $prov['journal_state'] = 'committed';
-            $prov['journal_receipt_id'] = $receiptId;
+            if ($decision === 'rejected') {
+                $prov['journal_receipt_id'] = $receiptId;
+            }
             $prov['journal_request_digest'] = $requestDigest;
             $prov['journal_expected_version'] = $versions[$row->id] ?? $row->version - 1;
             if ($toSeq !== null) {
                 $prov['committed_position'] = $toSeq;
             }
             $this->suggestions->update($query, $row, [
-                'state' => 'rejected',
+                'state' => $decision,
                 'decided_by_subject' => $subject,
                 'decided_at' => now()->utc()->toDateTimeString(),
-                'receipt_id' => null,
+                'receipt_id' => $decision === 'accepted' ? $receiptId : null,
                 'provenance_json' => SuggestionRepository::encodeProvenance($prov),
             ]);
+        }
+        if ($decision === 'accepted') {
+            $baseSeq = $record['base_seq'] ?? $pending['read_position'] ?? null;
+            $destroyed = $this->stringList($pending['destroyed_block_ids'] ?? null);
+            $newPosition = $toSeq ?? max(array_map(static fn (TextSuggestion $r): int => $r->basePosition, $selected));
+            $submittedBase = $first->basePosition;
+            $plan = new SuggestionPlan($selected, $this->overlapDetector);
+            foreach ($others as $other) {
+                if ($other->proposalId === null && $other->state === 'open' && ($other->basePosition === $baseSeq
+                    || ($baseSeq === 0 && $other->basePosition === $submittedBase))) {
+                    $this->rebaseAfterAccept($query, $other, $plan, $newPosition, $destroyed);
+                }
+            }
+        }
+
+        if ($this->container->bound(ReviewEventEmitter::class)) {
+            $this->container->make(ReviewEventEmitter::class)->emit($this->context, ReviewEventType::SuggestionDecided, $actor->resourceId, [
+                'decision' => $decision,
+                'generation' => $first->generation,
+                'suggestion_ids' => array_keys($selected),
+                ...($groupId !== null ? ['group_id' => $groupId] : []),
+            ], $actor->principal, is_string($pending['correlation_id'] ?? null) ? $pending['correlation_id'] : $receiptId);
         }
     }
 
@@ -1121,7 +1140,7 @@ final readonly class SuggestionOperations implements DriveExtension
         }
         if ($current === null || ! in_array($current->etag(), $ifMatch, true)
             || ($version !== null && $version !== $current->version)) {
-            throw StaleWriteException::of('review.suggestion', $current === null ? 'missing' : $current->id);
+            throw StaleWriteException::of('review.suggestion', $current->id ?? 'missing');
         }
 
         return $current->version;
@@ -1286,14 +1305,10 @@ final readonly class SuggestionOperations implements DriveExtension
     private function isReplay(array $selected, array $versions, string $decision, string $subject): bool
     {
         $receipt = reset($selected)->receiptId ?? null;
-        foreach ($selected as $id => $row) {
-            if ($row->state !== $decision || $row->decidedBySubject !== $subject
-                || $row->version - 1 !== $versions[$id] || ($decision === 'accepted' ? $row->receiptId !== $receipt : $row->receiptId !== null)) {
-                return false;
-            }
-        }
 
-        return true;
+        return array_all($selected, static fn (TextSuggestion $row, string $id): bool => $row->state === $decision
+            && $row->decidedBySubject === $subject && $row->version - 1 === $versions[$id]
+            && $row->receiptId === ($decision === 'accepted' ? $receipt : null));
     }
 
     /**

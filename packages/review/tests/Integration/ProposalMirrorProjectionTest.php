@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Support\Str;
 use Vaulter\Database\VaulterDatabase;
+use Vaulter\Documents\Data\Documents\DocumentMetadata;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Access\Roles\RoleRegistry;
 use Vaulter\Drive\Data\ListOptions;
@@ -157,13 +158,18 @@ it('rechecks cached export status, process results and downloads against current
     $schema->create('document_exchange_jobs');
     try {
         app()->instance(DocxExchangeRuntime::class, Mockery::mock(DocxExchangeRuntime::class));
-        $operations = app()->makeWith(ExchangeOperations::class, ['context' => $this->edit]);
-        $commitBlob = function (string $bytes): string {
+        $edit = $this->edit;
+        $meta = $this->meta;
+        if (! $edit instanceof DriveContext || ! $meta instanceof DocumentMetadata) {
+            throw new LogicException('Missing export context');
+        }
+        $operations = app()->makeWith(ExchangeOperations::class, ['context' => $edit]);
+        $commitBlob = function (string $bytes) use ($edit): string {
             $stream = fopen('php://memory', 'w+b');
             fwrite($stream, $bytes);
             rewind($stream);
             try {
-                return app(BlobStore::class)->commit($stream, BlobScope::forUpload('tenant', $this->tenant, (string) $this->edit->driveId()))->id;
+                return app(BlobStore::class)->commit($stream, BlobScope::forUpload('tenant', $this->tenant, (string) $edit->driveId()))->id;
             } finally {
                 fclose($stream);
             }
@@ -174,9 +180,10 @@ it('rechecks cached export status, process results and downloads against current
         $jobs = app(ExchangeJobRepository::class);
         $job = app(VaulterDatabase::class)->transaction(fn () => $jobs->findOrCreate(
             $lookup->documentForNode($this->node->id)['tenant_id'],
-            ExchangeLookup::projectScope($this->edit),
-            ExchangeLookup::effectiveSubject($this->edit),
-            $this->meta->documentId,
+            ExchangeLookup::projectScope($edit),
+            ExchangeLookup::effectiveSubject($edit),
+            $edit->actor->ref(),
+            $meta->documentId,
             'cached-export',
             str_repeat('f', 64),
             ExchangeJobKind::Export,
@@ -184,8 +191,8 @@ it('rechecks cached export status, process results and downloads against current
             'revisions',
             $source,
             null,
-            $this->meta->generation,
-            $this->meta->stateVersion,
+            $meta->generation,
+            $meta->stateVersion,
         ))['job'];
         $diff = $hasRevisions ? ['insertions' => [['text' => '30']], 'deletions' => [['text' => '15']]] : [];
         $jobs->finalizeOutput($job->id, $jobs->claimLease($job->id, 60), ExchangeJobState::Completed, $output, [
@@ -213,7 +220,7 @@ it('rechecks cached export status, process results and downloads against current
 
                 public ?string $denied = null;
 
-                public function __construct(private ReviewLookup $lookup) {}
+                public function __construct(private readonly ReviewLookup $lookup) {}
 
                 public function canRead(DriveContext $viewer, string $documentId, string $proposalId, string $blockId): bool
                 {
