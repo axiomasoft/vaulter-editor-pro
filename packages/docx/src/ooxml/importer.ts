@@ -786,6 +786,30 @@ function diffRunFormattingChanges(
   return changes
 }
 
+const runMarkers = new Set([
+  'rPr', 'proofErr', 'lastRenderedPageBreak', 'fldChar', 'delInstrText', 'commentReference',
+  'separator', 'continuationSeparator', 'footnoteRef', 'endnoteRef',
+])
+const paragraphMarkers = new Set([
+  'pPr', 'proofErr', 'lastRenderedPageBreak', 'permStart', 'permEnd', 'bookmarkEnd',
+  'moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd',
+  'fldChar', 'delInstrText', 'customXmlPr', 'sdtPr',
+])
+
+function warnDropped(child: XmlElementNode, ctx: ParseContext, location: string): void {
+  ctx.diagnostics.warn('UNSUPPORTED_INLINE_ELEMENT', child.name, location, 'dropped',
+    `Unsupported inline element ${child.name} was dropped.`)
+}
+
+function alternateBranch(node: XmlElementNode, ctx: ParseContext, location: string) {
+  const branch = findChild(node, 'Fallback') ?? node.children.find((choice) =>
+    choice.localName === 'Choice' && (getAttr(choice, 'Requires') ?? '').trim().split(/\s+/)
+      .every((prefix) => ['w', 'm', 'w14', 'wps', 'wp', 'a', 'pic', 'v'].includes(prefix)),
+  )
+  if (!branch) warnDropped(node, ctx, location)
+  return branch
+}
+
 function parseRunElement(
   rNode: XmlElementNode,
   paragraphStyle: ReturnType<StyleRegistry['resolveParagraph']>,
@@ -794,6 +818,7 @@ function parseRunElement(
   revision: InlineRevisionMeta | null,
   ctx: ParseContext,
   location: string,
+  extractBoxes: (node: XmlElementNode, path: string) => void,
 ): IntermediateInline[] {
   const rPr = findChild(rNode, 'rPr')
   const rStyleEl = rPr ? findChild(rPr, 'rStyle') : undefined
@@ -884,25 +909,38 @@ function parseRunElement(
   const out: IntermediateInline[] = []
   const commentIds = [...ctx.activeCommentWIds].map((wId) => ctx.commentIdLookup?.get(wId) ?? `thread_${wId}`)
 
-  for (const child of rNode.children) {
-    if (child.localName === 't' || child.localName === 'delText') {
+  function visitRun(child: XmlElementNode): void {
+    let text: string | undefined
+    if (child.localName === 't' || child.localName === 'delText') text = child.text
+    else if (child.localName === 'tab') text = '\t'
+    else if (child.localName === 'noBreakHyphen') text = '\u2011'
+    else if (child.localName === 'softHyphen') text = '\u00AD'
+    else if (child.localName === 'sym') {
+      const hex = getAttr(child, 'w:char', 'char') ?? ''
+      const value = Number.parseInt(hex, 16)
+      if (!/^[\da-f]{1,6}$/i.test(hex) || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) {
+        warnDropped(child, ctx, location)
+        return
+      }
+      text = String.fromCodePoint(value)
+    }
+
+    if (text !== undefined) {
       out.push({
         type: 'text',
-        text: child.text,
+        text,
         marks,
         ...(commentIds.length > 0 ? { commentIds } : {}),
         ...(revision ? { revision } : {}),
         ...(formattingChange ? { formattingChange } : {}),
       })
-    } else if (child.localName === 'tab') {
-      out.push({
-        type: 'text',
-        text: '\t',
-        marks,
-        ...(commentIds.length > 0 ? { commentIds } : {}),
-        ...(revision ? { revision } : {}),
-        ...(formattingChange ? { formattingChange } : {}),
-      })
+    } else if (child.localName === 'instrText') {
+      ctx.diagnostics.warn('FIELD_FLATTENED', child.name, location, 'degraded',
+        'Field instructions were discarded. Only the displayed result is retained.')
+    } else if (child.localName === 'AlternateContent') {
+      alternateBranch(child, ctx, location)?.children.forEach(visitRun)
+    } else if (child.localName === 'txbxContent') {
+      extractBoxes(child, location)
     } else if (child.localName === 'cr' || child.localName === 'br') {
       const brType = child.localName === 'br' ? getAttr(child, 'w:type', 'type') : null
       if (brType === 'column') {
@@ -917,9 +955,11 @@ function parseRunElement(
         })
       }
     } else if (child.localName === 'drawing') {
+      extractBoxes(child, location)
       const img = parseDrawingElement(child, ctx, location)
       if (img) out.push(img)
     } else if (child.localName === 'pict') {
+      extractBoxes(child, location)
       const img = parsePictElement(child, ctx, location)
       if (img) out.push(img)
     } else if (child.localName === 'footnoteReference') {
@@ -942,9 +982,6 @@ function parseRunElement(
           ...(revision ? { revision } : {}),
         })
       }
-    } else if (child.localName === 'footnoteRef' || child.localName === 'endnoteRef') {
-      // Automatic marker inside footnotes.xml / endnotes.xml
-      continue
     } else if (child.localName === 'oleObject' || child.localName === 'object') {
       ctx.diagnostics.block(
         'UNSUPPORTED_MANDATORY_ELEMENT',
@@ -957,8 +994,12 @@ function parseRunElement(
         elementName: child.name,
         mandatory: true,
       })
+    } else if (!runMarkers.has(child.localName)) {
+      extractBoxes(child, location)
+      warnDropped(child, ctx, location)
     }
   }
+  rNode.children.forEach(visitRun)
 
   return out
 }
@@ -1157,132 +1198,125 @@ function parseParagraph(
   const hasExplicitPageBreak = pageBreaks.length > 0
 
   const inlines: IntermediateInline[] = []
-  for (const { child, location: childLoc } of contentChildren(pNode, `${location}.c`, ctx.diagnostics)) {
-    if (child.localName === 'pPr') {
-      continue
-    }
-    if (child.localName === 'commentRangeStart') {
-      const wId = Number.parseInt(getAttr(child, 'w:id', 'id') ?? '', 10)
-      if (Number.isFinite(wId)) {
-        ctx.activeCommentWIds.add(wId)
-        ctx.anchorOrderWIds.push(wId)
-      }
-    } else if (child.localName === 'commentRangeEnd') {
-      const wId = Number.parseInt(getAttr(child, 'w:id', 'id') ?? '', 10)
-      if (Number.isFinite(wId)) {
-        ctx.activeCommentWIds.delete(wId)
-      }
-    } else if (child.localName === 'bookmarkStart') {
-      const bmName = getAttr(child, 'w:name', 'name')
-      if (bmName && bmName !== '_GoBack') {
-        inlines.push({ type: 'bookmark', id: bmName, name: bmName })
-      }
-    } else if (child.localName === 'bookmarkEnd') {
-      // Paired end marker; anchor is recorded at bookmarkStart.
-    } else if (child.localName === 'r') {
-      inlines.push(...parseRunElement(child, resolvedP, null, null, null, ctx, childLoc))
-    } else if (child.localName === 'hyperlink') {
-      const rId = getAttr(child, 'r:id', 'id') ?? ''
-      const wAnchor = getAttr(child, 'w:anchor', 'anchor') ?? ''
-      const rel = rId ? ctx.rels.get(rId) : undefined
-      let href: string | null = null
-      let anchor: string | null = null
-      if (rel?.external) {
-        href = wAnchor && !rel.target.includes('#') ? `${rel.target}#${wAnchor}` : rel.target
-      } else if (wAnchor) {
-        const safeAnchor = parseInternalAnchorHref(`#${wAnchor}`)
-        if (safeAnchor) {
-          href = `#${safeAnchor}`
-          anchor = safeAnchor
-        }
-      }
-      for (const { child: hChild } of contentChildren(child, childLoc, ctx.diagnostics)) {
-        if (hChild.localName === 'r') {
-          inlines.push(...parseRunElement(hChild, resolvedP, href, anchor, null, ctx, childLoc))
-        }
-      }
-    } else if (child.localName === 'ins' || child.localName === 'del') {
-      const kind = child.localName === 'ins' ? 'insert' : 'delete'
-      const ooxmlId = Number.parseInt(getAttr(child, 'w:id', 'id') ?? '', 10)
-      const author = getAttr(child, 'w:author', 'author') ?? 'Unknown'
-      const date = getAttr(child, 'w:date', 'date') ?? '1970-01-01T00:00:00Z'
-      const groupMeta = Number.isFinite(ooxmlId) ? ctx.replacementByOoxmlId.get(ooxmlId) : undefined
-      const rev: InlineRevisionMeta = {
-        id: Number.isFinite(ooxmlId) ? `rev_${ooxmlId}` : `rev_${childLoc}`,
-        kind,
-        ...(groupMeta ? { groupId: groupMeta.groupId } : {}),
-        author,
-        date,
-        ...(Number.isFinite(ooxmlId) ? { ooxmlId } : {}),
-      }
-
-      if (!ctx.revisionsEnabled) {
-        if (kind === 'insert') {
-          // Projected to original: drop pending insert, record diagnostic
-          ctx.diagnostics.warn(
-            'REVISION_DROPPED_BY_PROFILE',
-            'w:ins',
-            childLoc,
-            'projected',
-            `Pending insertion by ${author} dropped when importing under non-revisions profile.`,
-          )
-          continue
-        }
-        ctx.diagnostics.warn(
-          'REVISION_ACCEPTED_BY_PROFILE',
-          'w:del',
-          childLoc,
-          'projected',
-          `Pending deletion by ${author} kept as baseline text under non-revisions profile.`,
-        )
-      }
-
-      for (const { child: revChild, location: revLoc } of contentChildren(child, childLoc, ctx.diagnostics)) {
-        if (revChild.localName === 'r') {
-          inlines.push(
-            ...parseRunElement(revChild, resolvedP, null, null, ctx.revisionsEnabled ? rev : null, ctx, childLoc),
-          )
-        } else if (revChild.localName === 'hyperlink') {
-          const rId = getAttr(revChild, 'r:id', 'id') ?? ''
-          const wAnchor = getAttr(revChild, 'w:anchor', 'anchor') ?? ''
-          const rel = rId ? ctx.rels.get(rId) : undefined
-          let href: string | null = null
-          let anchor: string | null = null
-          if (rel?.external) {
-            href = wAnchor && !rel.target.includes('#') ? `${rel.target}#${wAnchor}` : rel.target
-          } else if (wAnchor) {
-            const safeAnchor = parseInternalAnchorHref(`#${wAnchor}`)
-            if (safeAnchor) {
-              href = `#${safeAnchor}`
-              anchor = safeAnchor
-            }
-          }
-          for (const { child: hChild } of contentChildren(revChild, revLoc, ctx.diagnostics)) {
-            if (hChild.localName === 'r') {
-              inlines.push(
-                ...parseRunElement(
-                  hChild,
-                  resolvedP,
-                  href,
-                  anchor,
-                  ctx.revisionsEnabled ? rev : null,
-                  ctx,
-                  childLoc,
-                ),
-              )
-            }
-          }
-        }
-      }
-    } else if (child.localName === 'oleObject' || child.localName === 'object') {
-      ctx.diagnostics.block(
-        'UNSUPPORTED_MANDATORY_ELEMENT',
-        child.name,
-        childLoc,
-        `Unsupported mandatory element "${child.name}".`,
-      )
+  const textboxes: XmlElementNode[] = []
+  function extractBoxes(node: XmlElementNode, path: string): void {
+    const boxes = node.localName === 'txbxContent' ? [node] : findAllDescendants(node, 'txbxContent')
+    for (const box of boxes) {
+      ctx.diagnostics.warn('TEXTBOX_EXTRACTED', box.name, path, 'degraded',
+        'Text box paragraphs were moved after the containing paragraph.')
+      textboxes.push(box)
     }
   }
+
+  function visitInlines(
+    node: XmlElementNode, path: string, link: string | null, linkAnchor: string | null,
+    revision: InlineRevisionMeta | null,
+  ): void {
+    for (const { child, location: childLoc } of contentChildren(node, path, ctx.diagnostics)) {
+      if (child.localName === 'commentRangeStart') {
+        const wId = Number.parseInt(getAttr(child, 'w:id', 'id') ?? '', 10)
+        if (Number.isFinite(wId)) {
+          ctx.activeCommentWIds.add(wId)
+          ctx.anchorOrderWIds.push(wId)
+        }
+      } else if (child.localName === 'commentRangeEnd') {
+        const wId = Number.parseInt(getAttr(child, 'w:id', 'id') ?? '', 10)
+        if (Number.isFinite(wId)) {
+          ctx.activeCommentWIds.delete(wId)
+        }
+      } else if (child.localName === 'bookmarkStart') {
+        const bmName = getAttr(child, 'w:name', 'name')
+        if (bmName && bmName !== '_GoBack') {
+          inlines.push({ type: 'bookmark', id: bmName, name: bmName })
+        }
+      } else if (child.localName === 'bookmarkEnd') {
+        // Paired end marker; anchor is recorded at bookmarkStart.
+      } else if (child.localName === 'r') {
+        inlines.push(...parseRunElement(child, resolvedP, link, linkAnchor, revision, ctx, childLoc, extractBoxes))
+      } else if (child.localName === 'hyperlink') {
+        const rId = getAttr(child, 'r:id', 'id') ?? ''
+        const wAnchor = getAttr(child, 'w:anchor', 'anchor') ?? ''
+        const rel = rId ? ctx.rels.get(rId) : undefined
+        let href: string | null = null
+        let anchor: string | null = null
+        if (rel?.external) {
+          href = wAnchor && !rel.target.includes('#') ? `${rel.target}#${wAnchor}` : rel.target
+        } else if (wAnchor) {
+          const safeAnchor = parseInternalAnchorHref(`#${wAnchor}`)
+          if (safeAnchor) {
+            href = `#${safeAnchor}`
+            anchor = safeAnchor
+          }
+        }
+        visitInlines(child, childLoc, href, anchor, revision)
+      } else if (child.localName === 'fldSimple') {
+        ctx.diagnostics.warn('FIELD_FLATTENED', child.name, childLoc, 'degraded',
+          'Only the cached field result is retained.')
+        visitInlines(child, childLoc, link, linkAnchor, revision)
+      } else if (child.localName === 'AlternateContent') {
+        const branch = alternateBranch(child, ctx, childLoc)
+        if (branch) visitInlines(branch, childLoc, link, linkAnchor, revision)
+      } else if (child.localName === 'txbxContent') {
+        extractBoxes(child, childLoc)
+      } else if (child.localName === 'oMath' || child.localName === 'oMathPara') {
+        const text = findAllDescendants(child, 't').map((t) => t.text).join('')
+        ctx.diagnostics.warn('MATH_FLATTENED', child.name, childLoc, 'degraded',
+          'Equation structure was flattened to plain text.')
+        if (text) inlines.push(...parseRunElement(
+          { ...child, children: [{ ...child, localName: 't', text, children: [] }] },
+          resolvedP, link, linkAnchor, revision, ctx, childLoc, extractBoxes,
+        ))
+      } else if (['ins', 'del', 'moveTo', 'moveFrom'].includes(child.localName)) {
+        const kind = child.localName === 'ins' || child.localName === 'moveTo' ? 'insert' : 'delete'
+        const ooxmlId = Number.parseInt(getAttr(child, 'w:id', 'id') ?? '', 10)
+        const author = getAttr(child, 'w:author', 'author') ?? 'Unknown'
+        const date = getAttr(child, 'w:date', 'date') ?? '1970-01-01T00:00:00Z'
+        const groupMeta = Number.isFinite(ooxmlId) ? ctx.replacementByOoxmlId.get(ooxmlId) : undefined
+        const rev: InlineRevisionMeta = {
+          id: Number.isFinite(ooxmlId) ? `rev_${ooxmlId}` : `rev_${childLoc}`,
+          kind,
+          ...(groupMeta ? { groupId: groupMeta.groupId } : {}),
+          author,
+          date,
+          ...(Number.isFinite(ooxmlId) ? { ooxmlId } : {}),
+        }
+
+        if (!ctx.revisionsEnabled) {
+          if (kind === 'insert') {
+            // Projected to original: drop pending insert, record diagnostic
+            ctx.diagnostics.warn(
+              'REVISION_DROPPED_BY_PROFILE',
+              child.name,
+              childLoc,
+              'projected',
+              `Pending insertion by ${author} dropped when importing under non-revisions profile.`,
+            )
+            continue
+          }
+          ctx.diagnostics.warn(
+            'REVISION_ACCEPTED_BY_PROFILE',
+            child.name,
+            childLoc,
+            'projected',
+            `Pending deletion by ${author} kept as baseline text under non-revisions profile.`,
+          )
+        }
+
+        visitInlines(child, childLoc, link, linkAnchor, ctx.revisionsEnabled ? rev : null)
+      } else if (child.localName === 'oleObject' || child.localName === 'object') {
+        ctx.diagnostics.block(
+          'UNSUPPORTED_MANDATORY_ELEMENT',
+          child.name,
+          childLoc,
+          `Unsupported mandatory element "${child.name}".`,
+        )
+      } else if (!paragraphMarkers.has(child.localName)) {
+        extractBoxes(child, childLoc)
+        warnDropped(child, ctx, childLoc)
+      }
+    }
+  }
+  visitInlines(pNode, `${location}.c`, null, null, null)
 
   const attrs: ParagraphAttrs = {
     styleId: pStyleId,
@@ -1336,6 +1370,13 @@ function parseParagraph(
     }
   }
 
+  for (const [index, box] of textboxes.entries()) {
+    for (const entry of contentChildren(box, `${location}.textbox[${index}]`, ctx.diagnostics)) {
+      if (entry.child.localName === 'p') {
+        blocks.push(...parseParagraph(entry.child, null, ctx, entry.location).blocks)
+      }
+    }
+  }
   return { blocks, sectionEl }
 }
 
