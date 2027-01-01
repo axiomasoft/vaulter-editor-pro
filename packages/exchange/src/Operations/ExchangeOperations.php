@@ -8,11 +8,11 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Str;
-use JsonException;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
 use Throwable;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Contracts\CommandSettlementReader;
 use Vaulter\Collaboration\Persistence\CommandActor;
 use Vaulter\Collaboration\Persistence\CommandJournal;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
@@ -23,6 +23,7 @@ use Vaulter\Documents\Content\TipTap\TipTapSchema;
 use Vaulter\Documents\Contracts\AtomicDocumentMutation;
 use Vaulter\Documents\Contracts\LockedDocumentMutation;
 use Vaulter\Documents\DocumentsManager;
+use Vaulter\Documents\Exceptions\CollaborationUnavailableException;
 use Vaulter\Documents\Exceptions\InvalidDocumentContentException;
 use Vaulter\Documents\State\CollaborativeState;
 use Vaulter\Drive\Contracts\DriveExtension;
@@ -90,6 +91,8 @@ final readonly class ExchangeOperations implements DriveExtension
         private BlobStore $blobs,
         private ExchangeJobRepository $jobs,
         private ExchangeJobProcessor $processor,
+        private ImportPreviewReader $previews,
+        private FinalizeJournalImport $journalImports,
         private ExchangeLookup $lookup,
         private ExchangeReviewStateStore $reviewState,
         private ExchangeOptions $options,
@@ -279,6 +282,7 @@ final readonly class ExchangeOperations implements DriveExtension
                         tenantId: $tenantId,
                         projectScope: $projectScope,
                         effectiveSubject: $effectiveSubject,
+                        actorRef: $this->context->actor->ref(),
                         documentId: $documentId,
                         requestKey: $requestKey,
                         fingerprintHex: $fingerprintHex,
@@ -365,8 +369,7 @@ final readonly class ExchangeOperations implements DriveExtension
 
         if ($job->kind === ExchangeJobKind::Import
             && $job->state === ExchangeJobState::PreviewReady
-            && $job->applyCommandId !== null
-            && $docMeta['write_mode'] === 'journal') {
+            && $job->applyCommandId !== null) {
             $job = $this->syncPendingJournalState($nodeSnap->id, $job) ?? $job;
         }
 
@@ -377,7 +380,7 @@ final readonly class ExchangeOperations implements DriveExtension
             && $job->kind === ExchangeJobKind::Import
             && ($job->state === ExchangeJobState::PreviewReady || $job->state === ExchangeJobState::Applied)
             && $job->outputBlobId !== null) {
-            $previewPayload = $this->readImportPreviewArtifact($job->outputBlobId);
+            $previewPayload = $this->previews->read($job->outputBlobId);
             $previewDoc = is_array($previewPayload['document'] ?? null) ? self::stringMap($previewPayload['document']) : null;
         }
 
@@ -505,6 +508,10 @@ final readonly class ExchangeOperations implements DriveExtension
             throw ExchangeException::jobNotReady($job->state->value);
         }
         if ($job->state === ExchangeJobState::Failed) {
+            if ($job->errorCode === 'apply_rejected') {
+                throw self::rejectedPreview($job);
+            }
+
             throw ExchangeException::unsafeArchive($job->errorCode ?? 'import_failed');
         }
 
@@ -536,14 +543,14 @@ final readonly class ExchangeOperations implements DriveExtension
             throw ExchangeException::sourceUnavailable('preview_artifact_missing');
         }
 
-        $preview = $this->readImportPreviewArtifact($job->outputBlobId);
+        $preview = $this->previews->read($job->outputBlobId);
         $rawDoc = $preview['document'] ?? null;
         if (! is_array($rawDoc)) {
             throw ExchangeException::sourceUnavailable('preview_document_corrupt');
         }
         $normalizedDoc = $this->normalizeTipTapArray(self::stringMap($rawDoc));
 
-        if ($docMeta['write_mode'] === 'journal') {
+        if ($docMeta['write_mode'] === 'journal' || $job->applyCommandId !== null) {
             return $this->applyViaJournal($nodeSnap->id, $docMeta, $job, $applyCommandId, $normalizedDoc, $preview, $input);
         }
 
@@ -618,7 +625,8 @@ final readonly class ExchangeOperations implements DriveExtension
             $this->reviewState->admitImportedSuggestions($locked->connection(), $lockedJob->documentId, $next->generation, $preview);
             $this->reviewState->persistImportedStateOnConnection(
                 conn: $locked->connection(),
-                context: $this->context,
+                actorRef: $this->context->actor->ref(),
+                tenantId: $this->context->operation->tenant->id,
                 documentId: $state->documentId,
                 nodeId: $nodeId,
                 jobId: $lockedJob->id,
@@ -692,12 +700,15 @@ final readonly class ExchangeOperations implements DriveExtension
         $actor = $this->buildCommandActor($nodeId, $docMeta['tenant_id']);
 
         try {
-            return $this->database->transaction(function (Connection $conn) use (
+            $receipt = $this->database->transaction(function (Connection $conn) use (
                 $journal, $actor, $nodeId, $job, $input, $applyCommandId, $normalizedDoc, $preview,
             ): ApplyExchangeReceiptData {
                 // Status locks document authority first, matching journal and snapshot lock order.
-                $record = $journal->status($actor, $applyCommandId);
+                $record = $this->journalRecord($journal, $actor, $job, $applyCommandId);
                 $lockedJob = $this->jobs->lockForApply($conn, $job->id, $job->documentId);
+                if ($lockedJob->state === ExchangeJobState::Failed && $lockedJob->errorCode === 'apply_rejected') {
+                    throw self::rejectedPreview($lockedJob);
+                }
                 $meta = $this->lookup->documentForNode($nodeId);
 
                 if ($lockedJob->applyCommandId !== null && $lockedJob->applyCommandId !== $applyCommandId) {
@@ -764,7 +775,7 @@ final readonly class ExchangeOperations implements DriveExtension
                     $record = $journal->register(
                         scope: $actor,
                         key: $applyCommandId,
-                        proposal: self::deterministicUuid('proposal:'.$lockedJob->id.':'.$applyCommandId),
+                        proposal: ExchangeLookup::journalProposalId($lockedJob->id, $applyCommandId),
                         digest: CanonicalJson::sha256Hex([
                             'exchange_job_id' => $lockedJob->id,
                             'document_id' => $lockedJob->documentId,
@@ -780,48 +791,32 @@ final readonly class ExchangeOperations implements DriveExtension
                     );
                 }
 
-                $journalState = $record['state'] ?? null;
-                if ($journalState === 'rejected') {
-                    $reason = $record['rejection_code'] ?? null;
-                    throw ExchangeException::stalePreview(is_string($reason) ? $reason : 'journal_rejected');
+                $commandRowId = $record['id'] ?? null;
+                if ($slots > 0 && ! is_string($commandRowId)) {
+                    throw ExchangeException::runtimeFailed('journal_command_id_missing');
                 }
-
-                $receiptId = $record['receipt_id'] ?? null;
-                $committed = $journalState === 'committed' && is_string($receiptId);
-                if ($committed) {
-                    $updatedJob = $this->jobs->markAppliedOnConnection($conn, $lockedJob->id, $applyCommandId, $receiptId);
-                    $settledGen = is_int($record['generation'] ?? null) ? $record['generation'] : $generation;
-                    $settledPos = is_int($record['to_seq'] ?? null) ? $record['to_seq'] : $meta['state_version'];
-                    $this->reviewState->persistImportedStateOnConnection(
-                        conn: $conn,
-                        context: $this->context,
-                        documentId: $lockedJob->documentId,
-                        nodeId: $nodeId,
-                        jobId: $lockedJob->id,
-                        generation: $settledGen,
-                        position: $settledPos,
-                        schemaVersion: $meta['schema_version'],
-                        previewPayload: $preview,
-                    );
-                } else {
-                    $commandRowId = $record['id'] ?? null;
-                    if ($slots > 0 && ! is_string($commandRowId)) {
-                        throw ExchangeException::runtimeFailed('journal_command_id_missing');
-                    }
-                    $updatedJob = $this->jobs->recordPendingJournalApply($conn, $lockedJob, $applyCommandId, is_string($commandRowId) ? $commandRowId : null, $slots);
-                }
+                $pending = $this->jobs->recordPendingJournalApply(
+                    $conn, $lockedJob, $applyCommandId, is_string($commandRowId) ? $commandRowId : null, $slots, $actor->principal,
+                );
+                $updatedJob = $this->journalImports->finalize($pending, $record, $preview);
 
                 return new ApplyExchangeReceiptData(
                     job: $updatedJob,
                     applyCommandId: $applyCommandId,
-                    applyReceiptId: $committed ? $receiptId : null,
+                    applyReceiptId: $updatedJob->applyReceiptId,
                     writeMode: 'journal',
                     generation: is_int($record['generation'] ?? null) ? $record['generation'] : $generation,
                     position: is_int($record['to_seq'] ?? null) ? $record['to_seq'] : $position,
                     replayed: $replayed,
-                    pendingCommit: ! $committed,
+                    pendingCommit: $updatedJob->state === ExchangeJobState::PreviewReady,
                 );
             });
+            // Throw only after the terminal job and released reservations have committed.
+            if ($receipt->job->state === ExchangeJobState::Failed) {
+                throw self::rejectedPreview($receipt->job);
+            }
+
+            return $receipt;
         } catch (RoomWriteConflict $conflict) {
             throw match ($conflict->reason) {
                 'key_conflict' => ExchangeException::idempotencyConflict('journal_key_conflict'),
@@ -854,62 +849,64 @@ final readonly class ExchangeOperations implements DriveExtension
         return [$docMeta['collab_epoch'], $docMeta['state_version']];
     }
 
+    private static function rejectedPreview(ExchangeJobData $job): ExchangeException
+    {
+        $reason = $job->diagnosticsReport['rejection_code'] ?? null;
+
+        return ExchangeException::stalePreview(is_string($reason) ? $reason : 'journal_rejected');
+    }
+
+    /** @return array<string, mixed>|null */
+    private function journalRecord(CommandJournal $journal, CommandActor $actor, ExchangeJobData $job, string $key): ?array
+    {
+        try {
+            return $journal->status($actor, $key);
+        } catch (RoomWriteConflict $conflict) {
+            if ($conflict->reason !== 'key_expired' || $job->applyCommandId !== $key) {
+                throw $conflict;
+            }
+
+            if (! interface_exists(CommandSettlementReader::class) || ! $this->container->bound(CommandSettlementReader::class)) {
+                return ['state' => 'running'];
+            }
+            $settled = $this->container->make(CommandSettlementReader::class)->settlement($actor, $key);
+            if ($settled !== null) {
+                return $settled;
+            }
+
+            // A null settlement means running or unknown. Only an absent scoped row rules out
+            // a live command. A second key_expired still proves the row exists.
+            try {
+                return $journal->status($actor, $key) ?? [
+                    'state' => 'rejected', 'rejection_code' => 'key_expired',
+                    'command_id' => $key, 'generation' => $job->sourceGeneration,
+                ];
+            } catch (RoomWriteConflict $current) {
+                if ($current->reason !== 'key_expired') {
+                    throw $current;
+                }
+
+                return ['state' => 'running'];
+            }
+        }
+    }
+
     private function syncPendingJournalState(string $nodeId, ExchangeJobData $job): ?ExchangeJobData
     {
-        if ($job->applyCommandId === null) {
-            return null;
-        }
-
         $journal = $this->resolveCommandJournal();
-        if ($journal === null) {
+        if ($job->applyCommandId === null || $journal === null) {
             return null;
         }
 
         $docMeta = $this->lookup->documentForNode($nodeId);
         $actor = $this->buildCommandActor($nodeId, $docMeta['tenant_id']);
-
         try {
-            $record = $journal->status($actor, $job->applyCommandId);
-        } catch (RoomWriteConflict) {
+            $record = $this->journalRecord($journal, $actor, $job, $job->applyCommandId);
+        } catch (CollaborationUnavailableException|RoomWriteConflict) {
             return null;
         }
 
-        if ($record === null || ($record['state'] ?? null) !== 'committed' || ! is_string($record['receipt_id'] ?? null)) {
-            return null;
-        }
-
-        $receiptId = $record['receipt_id'];
-        $applyCommandId = $job->applyCommandId;
-        $preview = $job->outputBlobId !== null ? $this->readImportPreviewArtifact($job->outputBlobId) : [];
-        $settledGen = is_int($record['generation'] ?? null) ? $record['generation'] : $docMeta['collab_epoch'];
-        $settledPos = is_int($record['to_seq'] ?? null) ? $record['to_seq'] : $docMeta['state_version'];
-
-        return $this->database->transaction(function (Connection $conn) use (
-            $job, $applyCommandId, $receiptId, $preview, $nodeId, $settledGen, $settledPos, $docMeta,
-        ): ExchangeJobData {
-            $this->container->make(CollaborativeState::class)->lock($nodeId);
-            $locked = $this->jobs->lockForApply($conn, $job->id, $job->documentId);
-            if ($locked->state === ExchangeJobState::Applied) {
-                return $locked;
-            }
-
-            $applied = $this->jobs->markAppliedOnConnection($conn, $job->id, $applyCommandId, $receiptId);
-            if ($preview !== []) {
-                $this->reviewState->persistImportedStateOnConnection(
-                    conn: $conn,
-                    context: $this->context,
-                    documentId: $job->documentId,
-                    nodeId: $nodeId,
-                    jobId: $job->id,
-                    generation: $settledGen,
-                    position: $settledPos,
-                    schemaVersion: $docMeta['schema_version'],
-                    previewPayload: $preview,
-                );
-            }
-
-            return $applied;
-        });
+        return $record === null ? null : $this->journalImports->finalize($job, $record);
     }
 
     private function resolveImportSourceBlobId(DriveHandle $drive, RegisterExchangeJobInput $input): string
@@ -989,40 +986,6 @@ final readonly class ExchangeOperations implements DriveExtension
         );
 
         return $blob->id;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private function readImportPreviewArtifact(string $blobId): array
-    {
-        return $this->readJsonArtifact($blobId, $this->options->maxPreviewBytes);
-    }
-
-    /** @return array<string, mixed> */
-    private function readJsonArtifact(string $blobId, int $maxBytes): array
-    {
-        $stream = $this->blobs->read($blobId);
-        if (! is_resource($stream)) {
-            throw ExchangeException::sourceUnavailable('preview_blob_missing');
-        }
-
-        try {
-            $raw = stream_get_contents($stream, $maxBytes + 1);
-            if (! is_string($raw) || strlen($raw) > $maxBytes) {
-                throw ExchangeException::sourceUnavailable('preview_blob_unreadable');
-            }
-            $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
-            if (! is_array($decoded)) {
-                throw ExchangeException::sourceUnavailable('preview_blob_invalid');
-            }
-
-            return self::stringMap($decoded);
-        } catch (JsonException $e) {
-            throw ExchangeException::sourceUnavailable('preview_blob_invalid_json', $e);
-        } finally {
-            fclose($stream);
-        }
     }
 
     /**
@@ -1115,23 +1078,6 @@ final readonly class ExchangeOperations implements DriveExtension
         }
 
         return $drive;
-    }
-
-    private static function deterministicUuid(string $seed): string
-    {
-        $hash = hash('sha256', $seed);
-        $b = substr($hash, 0, 32);
-        $timeHi = (hexdec(substr($b, 12, 4)) & 0x0FFF) | 0x4000;
-        $clockSeq = (hexdec(substr($b, 16, 4)) & 0x3FFF) | 0x8000;
-
-        return sprintf(
-            '%s-%s-%04x-%04x-%s',
-            substr($b, 0, 8),
-            substr($b, 8, 4),
-            $timeHi,
-            $clockSeq,
-            substr($b, 20, 12),
-        );
     }
 
     /**

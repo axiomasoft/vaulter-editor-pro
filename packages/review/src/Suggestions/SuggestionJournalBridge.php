@@ -8,16 +8,22 @@ use Illuminate\Contracts\Container\Container;
 use Packman\Attributes\Internal;
 use Throwable;
 use Vaulter\Collaboration\Configuration\CollaborationOptions;
+use Vaulter\Collaboration\Contracts\CommandSettlementReader;
 use Vaulter\Collaboration\Persistence\CommandActor;
+use Vaulter\Collaboration\Persistence\CommandCommitted;
 use Vaulter\Collaboration\Persistence\CommandJournal;
+use Vaulter\Collaboration\Persistence\CommandRejected;
 use Vaulter\Collaboration\Persistence\CompactionLeases;
 use Vaulter\Collaboration\Persistence\LogSnapshot;
 use Vaulter\Collaboration\Persistence\RoomWriteConflict;
 use Vaulter\Collaboration\Persistence\UpdateLog;
 use Vaulter\Documents\State\PendingMarker;
+use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
+use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
 use Vaulter\Support\Identity;
+use Vaulter\ValueObjects\Access\ActorRef;
 
 /**
  * Optional runtime bridge to `vaulter-collaboration` (`CommandJournal` + `UpdateLog`)
@@ -80,21 +86,41 @@ final readonly class SuggestionJournalBridge
         $this->container->make(CompactionLeases::class)->requestDrain($marker);
     }
 
-    public function actor(DriveContext $context, int|string $nodeId, string $subject): CommandActor
+    public function actor(DriveContext $context, int|string $nodeId, string $subject, ?ActorRef $principal = null): CommandActor
     {
-        $ref = $context->actor->ref();
         $driveTenant = $context->operation->tenant->id;
         $trimmedTenant = is_string($driveTenant) ? trim($driveTenant) : '';
         $commandTenant = $trimmedTenant !== '' ? $trimmedTenant : null;
 
         return new CommandActor(
-            principal: $ref,
+            principal: $principal ?? $context->actor->ref(),
             tenant: $commandTenant,
             project: $context->operation->scope->kind.':'.$context->operation->scope->id,
             subject: $subject,
             driveId: $context->operation->scope->id,
             resourceId: Identity::stringify($nodeId),
         );
+    }
+
+    /** Older pending decisions only stored the reversible, escaped subject. */
+    public static function decider(string $subject, mixed $principalId): ?ActorRef
+    {
+        $parts = explode(':', $subject, 2);
+        if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
+            return null;
+        }
+        [$type, $id] = array_map(rawurldecode(...), $parts);
+        $principalId ??= $id;
+        if ((! is_int($principalId) && ! is_string($principalId)) || (string) $principalId !== $id || $type === ActorRef::SYSTEM_TYPE) {
+            return null;
+        }
+
+        return new ActorRef($type, $principalId);
+    }
+
+    public function hasReader(): bool
+    {
+        return interface_exists(CommandSettlementReader::class) && $this->container->bound(CommandSettlementReader::class);
     }
 
     /**
@@ -147,9 +173,102 @@ final readonly class SuggestionJournalBridge
             $res = $journal->status($actor, $commandId);
 
             return is_array($res) ? $this->stringMap($res) : null;
-        } catch (RoomWriteConflict) {
+        } catch (RoomWriteConflict $conflict) {
+            return $conflict->reason === 'key_expired' ? ['state' => 'expired'] : null;
+        }
+    }
+
+    public static function matchesEvent(CommandActor $actor, string $key, CommandCommitted|CommandRejected $event): bool
+    {
+        return ($event->data()['command_id'] ?? $key) === $key && $event->actor->type === $actor->principal->type
+            && (string) $event->actor->id === (string) $actor->principal->id;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $pending
+     * @param  list<string>  $authors
+     * @return array<string, mixed>|null
+     */
+    public function outcome(
+        DriveContext $context,
+        CommandActor $actor,
+        string $documentId,
+        int $generation,
+        string $key,
+        array $pending,
+        ?CommandRejected $rejection,
+        array $authors,
+    ): ?array {
+        // A revoked user may no longer be able to read status. The rejection names the exact journal row.
+        if ($rejection !== null) {
+            return self::matchesEvent($actor, $key, $rejection) && $rejection->correlationId === ($pending['command_row_id'] ?? null)
+                ? $rejection->data() + ['state' => 'rejected', 'id' => $rejection->correlationId] : null;
+        }
+
+        try {
+            return $this->verifiedStatus($actor, $documentId, $generation, $key, $pending);
+        } catch (NodeNotFoundException|PermissionDeniedException) {
+            // Change only the reader. The journal rechecks View for the caller or, during system
+            // recovery, a suggestion author. Keep the original subject for lookup and attribution.
+            if (! $context->actor->isSystem()) {
+                $viewer = $this->actor($context, $actor->resourceId, $actor->subject);
+
+                return $this->verifiedStatus($viewer, $documentId, $generation, $key, $pending);
+            }
+            foreach (array_unique($authors) as $author) {
+                $principal = self::decider($author, null);
+                if ($principal === null || $author === $actor->subject) {
+                    continue;
+                }
+                $viewer = $this->actor($context, $actor->resourceId, $actor->subject, $principal);
+                try {
+                    return $this->verifiedStatus($viewer, $documentId, $generation, $key, $pending);
+                } catch (NodeNotFoundException|PermissionDeniedException) {
+                    continue;
+                }
+            }
+
             return null;
         }
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $pending
+     * @return array<string, mixed>|null
+     */
+    private function verifiedStatus(
+        CommandActor $actor,
+        string $documentId,
+        int $generation,
+        string $key,
+        array $pending,
+    ): ?array {
+        $terminal = null;
+        if ($this->hasReader()) {
+            $terminal = $this->container->make(CommandSettlementReader::class)->settlement($actor, $key);
+            if ($terminal === null || $terminal['document_id'] !== $documentId
+                || $terminal['generation'] !== $generation || $terminal['command_id'] !== $key) {
+                return null;
+            }
+        }
+        $record = $this->status($actor, $key);
+        if (($record['state'] ?? null) === 'expired') {
+            // Expiry alone also covers live commands. Only the scoped terminal lookup releases the marker.
+            return ($terminal['state'] ?? null) === 'rejected'
+                ? ['state' => 'rejected', 'id' => $pending['command_row_id'] ?? null, 'rejection_code' => 'key_expired'] : null;
+        }
+
+        // Full status retains the original row, fingerprint and base sequence needed for ordered rebases.
+        if (($record['command_id'] ?? null) !== $key || ($record['generation'] ?? null) !== $generation
+            || ($record['id'] ?? null) !== ($pending['command_row_id'] ?? null)
+            || ($record['fingerprint'] ?? null) !== ($pending['fingerprint'] ?? null)
+            || ! in_array($record['state'] ?? null, ['committed', 'rejected'], true)
+            || ($record['state'] === 'committed' && (! is_string($record['receipt_id'] ?? null) || $record['receipt_id'] === ''))
+            || ($terminal !== null && ($terminal['state'] !== $record['state'] || $terminal['receipt_id'] !== ($record['receipt_id'] ?? null)))) {
+            return null;
+        }
+
+        return $record;
     }
 
     /**

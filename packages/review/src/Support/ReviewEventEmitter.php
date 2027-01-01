@@ -12,6 +12,7 @@ use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\Events\ReviewDomainEvent;
 use Vaulter\EditorPro\Review\Repositories\ReviewLookup;
 use Vaulter\Events\EventRecorder;
+use Vaulter\ValueObjects\Access\ActorRef;
 use Vaulter\ValueObjects\Events\EventScope;
 use Vaulter\ValueObjects\Events\EventSubject;
 
@@ -33,6 +34,8 @@ final readonly class ReviewEventEmitter
         ReviewEventType $type,
         int|string $nodeId,
         array $payload,
+        ?ActorRef $actor = null,
+        ?string $correlationId = null,
     ): void {
         if ($this->container === null || ! $this->container->bound(EventRecorder::class)) {
             return;
@@ -52,8 +55,8 @@ final readonly class ReviewEventEmitter
             ),
             eventSubject: new EventSubject('node', $nodeId),
             payload: $payload,
-            actor: $context->actor->ref(),
-            correlationId: $context->correlationId,
+            actor: $actor ?? $context->actor->ref(),
+            correlationId: $correlationId ?? $context->correlationId,
         ));
     }
 }

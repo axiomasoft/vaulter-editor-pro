@@ -26,16 +26,24 @@ final readonly class ConfigAuthActorResolver implements ExchangeActorResolver
 
     public function resolve(string $tenantId, string $projectScope, string $effectiveSubject): ?Authorizable
     {
+        // Legacy queued jobs predate the typed actor snapshot.
         $sep = strrpos($effectiveSubject, ':');
         if ($sep === false || $sep === 0 || $sep === strlen($effectiveSubject) - 1) {
             return null;
         }
 
         $type = substr($effectiveSubject, 0, $sep);
-        $id = substr($effectiveSubject, $sep + 1);
+
+        return $type === ActorRef::SYSTEM_TYPE ? null : $this->resolvePrincipal(new ActorRef($type, substr($effectiveSubject, $sep + 1)));
+    }
+
+    public function resolvePrincipal(ActorRef $principal): ?Authorizable
+    {
+        $type = $principal->type;
+        $id = $principal->id;
 
         if (interface_exists(HostUserResolver::class) && $this->container->bound(HostUserResolver::class)) {
-            $resolved = $this->container->make(HostUserResolver::class)->find(new ActorRef($type, $id));
+            $resolved = $this->container->make(HostUserResolver::class)->find($principal);
             if ($resolved instanceof Authorizable) {
                 return $resolved;
             }
@@ -61,7 +69,7 @@ final readonly class ConfigAuthActorResolver implements ExchangeActorResolver
                 }
                 $resolved = Actor::user($user)->ref();
 
-                return $resolved->type === $type && (string) $resolved->id === $id ? $user : null;
+                return $resolved->type === $type && (string) $resolved->id === (string) $id ? $user : null;
             } catch (Throwable) {
                 return null;
             }

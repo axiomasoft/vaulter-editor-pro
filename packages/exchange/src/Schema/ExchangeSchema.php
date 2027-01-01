@@ -23,13 +23,13 @@ use Vaulter\Schema\ValueObjects\KeyColumnExpectation;
  * Schema for durable DOCX jobs, artifact references and document sections.
  */
 #[Internal]
-final class ExchangeSchema implements ModuleSchema
+final readonly class ExchangeSchema implements ModuleSchema
 {
     private const string MAX_JS_INT = '9007199254740991';
 
     public function __construct(
-        private readonly SchemaHelpers $helpers,
-        private readonly VaulterDatabase $database,
+        private SchemaHelpers $helpers,
+        private VaulterDatabase $database,
     ) {}
 
     /** @return list<string> */
@@ -212,6 +212,10 @@ final class ExchangeSchema implements ModuleSchema
         $table->jsonb('diagnostics_report')->nullable();
         $table->string('error_code', 64)->nullable();
         $table->unsignedSmallInteger('attempts')->default(0);
+        $table->jsonb('actor_ref')->nullable();
+        $table->unsignedBigInteger('journal_checks')->default(0);
+        $table->unsignedInteger('reserved_suggestions')->default(0);
+        $table->uuid('reservation_command_id')->nullable();
         $table->uuid('lease_token')->nullable();
         $table->timestampTz('lease_until')->nullable();
         $table->timestampTz('created_at')->useCurrent();
@@ -227,6 +231,21 @@ final class ExchangeSchema implements ModuleSchema
         $name = $this->helpers->table('document_exchange_jobs');
         if (! $schema->hasColumn($name, 'attempts')) {
             $schema->table($name, static fn (Blueprint $table) => $table->unsignedSmallInteger('attempts')->default(0));
+        }
+    }
+
+    public function addJournalRecoveryMetadata(): void
+    {
+        $schema = $this->helpers->schemaConnection();
+        $name = $this->helpers->table('document_exchange_jobs');
+        if (! $schema->hasColumn($name, 'actor_ref')) {
+            $schema->table($name, static fn (Blueprint $table) => $table->jsonb('actor_ref')->nullable());
+        }
+        if (! $schema->hasColumn($name, 'journal_checks')) {
+            $schema->table($name, static fn (Blueprint $table) => $table->unsignedBigInteger('journal_checks')->default(0));
+        }
+        if (! $schema->hasIndex($name, $name.'_journal')) {
+            $schema->table($name, static fn (Blueprint $table) => $table->index(['state', 'kind', 'journal_checks', 'id'], $name.'_journal'));
         }
     }
 
@@ -251,9 +270,6 @@ final class ExchangeSchema implements ModuleSchema
                 $schema->drop($name);
                 $schema->create($name, function (Blueprint $table): void {
                     $this->defineExchangeJobs($table, $this->helpers->ids());
-                    // Migration 000804 adds these columns after the base table is created.
-                    $table->unsignedInteger('reserved_suggestions')->default(0);
-                    $table->uuid('reservation_command_id')->nullable();
                 });
                 $conn->statement("INSERT INTO {$jobs} ({$columns}) SELECT {$columns} FROM {$backup}");
                 $conn->statement("DROP TABLE {$backup}");

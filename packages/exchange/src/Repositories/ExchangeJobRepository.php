@@ -22,6 +22,7 @@ use Vaulter\EditorPro\Exchange\Enums\ExchangeJobState;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\Media\Contracts\Cas\BlobPins;
 use Vaulter\Support\Identity;
+use Vaulter\ValueObjects\Access\ActorRef;
 use WeakMap;
 
 /** Persistence repository for `v_document_exchange_jobs` with lease/fencing and pin safety. */
@@ -80,6 +81,7 @@ final readonly class ExchangeJobRepository
         int|string $tenantId,
         string $projectScope,
         string $effectiveSubject,
+        ActorRef $actorRef,
         int|string $documentId,
         string $requestKey,
         string $fingerprintHex,
@@ -114,6 +116,7 @@ final readonly class ExchangeJobRepository
             $inserted = $this->database->transaction(function () use (
                 $conn,
                 $scope,
+                $actorRef,
                 $jobId,
                 $encodedFingerprint,
                 $kind,
@@ -128,6 +131,7 @@ final readonly class ExchangeJobRepository
             ): bool {
                 return $this->table($conn)->insert($scope + [
                     'id' => $jobId,
+                    'actor_ref' => self::encodeActor($actorRef),
                     'request_fingerprint' => $encodedFingerprint,
                     'kind' => $kind->value,
                     'format' => $format->value,
@@ -215,10 +219,64 @@ final readonly class ExchangeJobRepository
         return $row instanceof stdClass ? $this->toData($row) : null;
     }
 
+    private function pendingQuery(Connection $conn): Builder
+    {
+        return $this->table($conn)
+            ->where('kind', ExchangeJobKind::Import->value)
+            ->where('state', ExchangeJobState::PreviewReady->value)
+            ->whereNotNull('apply_command_id');
+    }
+
+    /** @return list<ExchangeJobData> */
+    public function pendingJournalImports(
+        string $documentId,
+        ?string $commandId,
+        string $subject,
+        ?string $reservationId,
+    ): array {
+        return $this->database->transaction(function (Connection $conn) use ($documentId, $commandId, $subject, $reservationId): array {
+            $query = $this->pendingQuery($conn)->where('document_id', $documentId)->where('effective_subject', $subject);
+            if ($commandId !== null) {
+                $query->where('apply_command_id', $commandId);
+            }
+            if ($reservationId !== null) {
+                $query->where('reservation_command_id', $reservationId);
+            }
+
+            return array_map($this->toData(...), array_values($query->get()->all()));
+        });
+    }
+
+    /** @return array<string, ?string> Job IDs mapped to the document's nullable tenant key. */
+    public function journalRecoveryBatch(int $limit, ?string $tenantId = null): array
+    {
+        return $this->database->transaction(function (Connection $conn) use ($limit, $tenantId): array {
+            // Rotate even unavailable jobs without extending pin retention or holding locks during I/O.
+            $query = $this->pendingQuery($conn);
+            if ($tenantId !== null) {
+                $query->where('tenant_id', $tenantId);
+            }
+            // A scalar subquery keeps the document out of the job row lock.
+            $tenant = $conn->table($this->lookup->table('documents'))->select('tenant_id')
+                ->whereColumn('id', $this->lookup->table('document_exchange_jobs').'.document_id');
+            $rows = $query->select('id')->selectSub($tenant, 'document_tenant')
+                ->orderBy('journal_checks')->orderBy('id')->limit($limit)->lockForUpdate()->get();
+            $batch = [];
+            foreach ($rows as $row) {
+                $batch[Identity::stringify($row->id)] = $row->document_tenant === null ? null : Identity::stringify($row->document_tenant);
+            }
+            if ($batch !== []) {
+                $this->table($conn)->whereIn('id', array_keys($batch))->increment('journal_checks');
+            }
+
+            return $batch;
+        });
+    }
+
     /**
      * Raw row lookup returning scope metadata needed for queued worker recovery.
      *
-     * @return array{id: string, tenant_id: string, project_scope: string, effective_subject: string, document_id: string, state: string}|null
+     * @return array{id: string, tenant_id: string, project_scope: string, effective_subject: string, document_id: string, state: string, principal: ?ActorRef, apply_command_id: ?string}|null
      */
     public function findRawMetadata(string $jobId): ?array
     {
@@ -226,9 +284,22 @@ final readonly class ExchangeJobRepository
             return null;
         }
 
-        $row = $this->table()
-            ->where('id', $jobId)
-            ->first(['id', 'tenant_id', 'project_scope', 'effective_subject', 'document_id', 'state']);
+        $row = $this->database->transaction(function (Connection $conn) use ($jobId): ?stdClass {
+            $job = $this->table($conn)->where('id', $jobId);
+            $row = $job->first(['id', 'tenant_id', 'project_scope', 'effective_subject', 'document_id', 'state', 'actor_ref', 'reservation_command_id', 'apply_command_id']);
+            if ($row !== null && $row->actor_ref === null && $row->apply_command_id !== null && $row->state === ExchangeJobState::PreviewReady->value) {
+                // Before 000804 only the deterministic proposal bound the scoped command to this job.
+                // Terminal intents retain the typed principal without the running command's payload.
+                $proposal = $row->reservation_command_id === null
+                    ? ExchangeLookup::journalProposalId($jobId, Identity::stringify($row->apply_command_id))
+                    : null;
+                $identity = $this->linkedJournalCommand($conn, $proposal)->select('journal.intent')
+                    ->whereIn('journal.state', ['committed', 'rejected']);
+                $row->actor_ref = $job->selectSub($identity, 'identity')->value('identity');
+            }
+
+            return $row;
+        });
 
         if (! $row instanceof stdClass) {
             return null;
@@ -239,9 +310,32 @@ final readonly class ExchangeJobRepository
             'tenant_id' => Identity::stringify($row->tenant_id),
             'project_scope' => Identity::stringify($row->project_scope),
             'effective_subject' => Identity::stringify($row->effective_subject),
+            'principal' => self::decodeActor($row->actor_ref, Identity::stringify($row->effective_subject)),
+            'apply_command_id' => $row->apply_command_id === null ? null : Identity::stringify($row->apply_command_id),
             'document_id' => Identity::stringify($row->document_id),
             'state' => Identity::stringify($row->state),
         ];
+    }
+
+    private static function encodeActor(ActorRef $actor): ?string
+    {
+        return $actor->id === null ? null : json_encode(['principal_type' => $actor->type, 'principal_id' => $actor->id], JSON_THROW_ON_ERROR);
+    }
+
+    private static function decodeActor(mixed $raw, string $subject): ?ActorRef
+    {
+        $data = is_string($raw) ? json_decode($raw, true) : null;
+        if (! is_array($data)) {
+            return null;
+        }
+        $type = $data['principal_type'] ?? null;
+        $id = Identity::key($data['principal_id'] ?? null);
+        if (! is_string($type) || $type === '' || $type === ActorRef::SYSTEM_TYPE || $id === null || $id === '') {
+            return null;
+        }
+        $actor = new ActorRef($type, $id);
+
+        return ExchangeLookup::subjectFor($actor) === $subject ? $actor : null;
     }
 
     /**
@@ -467,8 +561,14 @@ final readonly class ExchangeJobRepository
         return $this->toData($row);
     }
 
-    public function recordPendingJournalApply(Connection $conn, ExchangeJobData $locked, string $applyCommandId, ?string $commandRowId, int $slots): ExchangeJobData
-    {
+    public function recordPendingJournalApply(
+        Connection $conn,
+        ExchangeJobData $locked,
+        string $applyCommandId,
+        ?string $commandRowId,
+        int $slots,
+        ActorRef $actor,
+    ): ExchangeJobData {
         if ($locked->applyCommandId === $applyCommandId) {
             return $locked;
         }
@@ -477,10 +577,37 @@ final readonly class ExchangeJobRepository
             ->where('id', $locked->id)
             ->update([
                 'apply_command_id' => $applyCommandId,
+                'actor_ref' => self::encodeActor($actor),
                 'reservation_command_id' => $commandRowId,
                 'reserved_suggestions' => $slots,
                 'updated_at' => $this->lookup->dbNow($conn),
             ]);
+
+        return $this->findById($locked->id, $conn) ?? throw ExchangeException::jobNotFound($locked->id);
+    }
+
+    public function rejectJournalApply(Connection $conn, ExchangeJobData $locked, string $rejectionCode): ExchangeJobData
+    {
+        $now = $this->lookup->dbNow($conn);
+        $report = $locked->diagnosticsReport ?? [];
+        $report['rejection_code'] = $rejectionCode;
+        $affected = $this->table($conn)
+            ->where('id', $locked->id)
+            ->where('kind', ExchangeJobKind::Import->value)
+            ->where('state', ExchangeJobState::PreviewReady->value)
+            ->where('apply_command_id', $locked->applyCommandId)
+            ->update([
+                'state' => ExchangeJobState::Failed->value,
+                'error_code' => 'apply_rejected',
+                'diagnostics_report' => $this->encodeReport(null, $report),
+                'reserved_suggestions' => 0,
+                'reservation_command_id' => null,
+                'updated_at' => $now,
+                'finished_at' => $now,
+            ]);
+        if ($affected !== 1) {
+            throw ExchangeException::jobNotReady('apply_race');
+        }
 
         return $this->findById($locked->id, $conn) ?? throw ExchangeException::jobNotFound($locked->id);
     }
@@ -500,6 +627,8 @@ final readonly class ExchangeJobRepository
                 'state' => ExchangeJobState::Applied->value,
                 'apply_command_id' => $applyCommandId,
                 'apply_receipt_id' => $applyReceiptId,
+                'reserved_suggestions' => 0,
+                'reservation_command_id' => null,
                 'updated_at' => $now,
                 'finished_at' => $now,
             ]);
@@ -603,16 +732,15 @@ final readonly class ExchangeJobRepository
                 ])
                 ->where('updated_at', '<=', $cutoff);
             $commands = $this->lookup->table('collaboration_commands');
-            if ($conn->getSchemaBuilder()->hasTable($commands)) {
-                $candidates->where(function (Builder $eligible) use ($commands): void {
-                    $eligible->where('state', '!=', ExchangeJobState::PreviewReady->value)
-                        ->orWhereNotExists(function (Builder $pending) use ($commands): void {
-                            $pending->selectRaw('1')->from($commands.' as command')
-                                ->whereColumn('command.id', $this->lookup->table('document_exchange_jobs').'.reservation_command_id')
-                                ->whereIn('command.state', ['running', 'committed']);
-                        });
-                });
-            }
+            $candidates->where(function (Builder $eligible) use ($conn, $commands): void {
+                $eligible->where('state', '!=', ExchangeJobState::PreviewReady->value)
+                    ->orWhereNull('apply_command_id');
+                // A missing user cannot read settlements. Only a positive match on the reserved
+                // rejected row can release a linked preview without materializing it first.
+                if ($conn->getSchemaBuilder()->hasTable($commands)) {
+                    $eligible->orWhereExists($this->linkedJournalCommand($conn)->select('journal.id')->where('journal.state', 'rejected'));
+                }
+            });
             $rows = $candidates->orderBy('updated_at')
                 ->limit($limit)
                 ->lockForUpdate()
@@ -643,6 +771,32 @@ final readonly class ExchangeJobRepository
 
             return $this->table($conn)->whereIn('id', $deleteIds)->delete();
         });
+    }
+
+    /** Correlated to the outer exchange job. Untenanted jobs store a typed nil key. */
+    private function linkedJournalCommand(Connection $conn, ?string $legacyProposal = null): Builder
+    {
+        $jobs = $this->lookup->table('document_exchange_jobs');
+        $nil = $this->lookup->normalizeTenantId(null);
+
+        $query = $conn->table($this->lookup->table('collaboration_commands'), 'journal');
+        if ($legacyProposal === null) {
+            $query->whereColumn('journal.id', $jobs.'.reservation_command_id');
+        } else {
+            $query->whereNull($jobs.'.reservation_command_id')->where('journal.proposal_id', $legacyProposal);
+        }
+
+        return $query->join($this->lookup->table('documents').' as doc', 'doc.id', '=', 'journal.document_id')
+            ->whereColumn('journal.resource_id', 'doc.node_id')
+            ->where(static fn (Builder $tenant) => $tenant->whereColumn('journal.tenant_id', 'doc.tenant_id')
+                ->orWhere(static fn (Builder $central) => $central->whereNull('journal.tenant_id')->whereNull('doc.tenant_id')))
+            ->whereColumn('journal.document_id', $jobs.'.document_id')
+            ->whereColumn('journal.generation', $jobs.'.source_generation')
+            ->whereColumn('journal.project_scope', $jobs.'.project_scope')
+            ->whereColumn('journal.effective_subject', $jobs.'.effective_subject')
+            ->whereColumn('journal.command_id', $jobs.'.apply_command_id')
+            ->where(static fn (Builder $tenant) => $tenant->whereColumn('journal.tenant_id', $jobs.'.tenant_id')
+                ->orWhere(static fn (Builder $central) => $central->whereNull('journal.tenant_id')->where($jobs.'.tenant_id', $nil)));
     }
 
     /**

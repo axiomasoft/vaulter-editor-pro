@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { effectScope } from 'vue'
 import { createReviewClient, ReviewApiError } from '../src/api/reviewClient'
 import VaulterDocxExchange from '../src/components/VaulterDocxExchange.vue'
+import { useDocxExchange } from '../src/composables/useDocxExchange'
 import type { ApplyExchangeReceipt, ExchangeJob } from '../src/types/review'
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -174,6 +176,51 @@ describe('VaulterDocxExchange UI & Reconnect Workflow (10.2)', () => {
     expect(reconnectedWrapper.attributes('data-job-id')).toBe(previewJob.id)
     expect(reconnectedWrapper.attributes('data-job-state')).toBe('preview_ready')
     expect(reconnectedWrapper.get('[data-summary="warning"]').text()).toContain('Warnings: 1')
+  })
+
+  it('stops polling and invalidates the preview when a pending journal apply is rejected', async () => {
+    const preview = makeJob()
+    const pending: ApplyExchangeReceipt = {
+      job_id: preview.id,
+      document_id: preview.document_id,
+      state: 'preview_ready',
+      apply_command_id: 'journal-command',
+      apply_receipt_id: null,
+      write_mode: 'journal',
+      generation: 2,
+      position: 5,
+      replayed: false,
+      pending_commit: true,
+    }
+    const failed = makeJob({
+      state: 'failed',
+      error_code: 'apply_rejected',
+      apply_command_id: pending.apply_command_id,
+      preview: null,
+    })
+    const client = createReviewClient()
+    const status = vi.spyOn(client.exchange, 'status').mockResolvedValueOnce(preview).mockResolvedValue(failed)
+    vi.spyOn(client.exchange, 'apply').mockResolvedValue(pending)
+    const scope = effectScope()
+    try {
+      const exchange = scope.run(() => useDocxExchange({ nodeId: 'node-1', client, pollIntervalMs: 50 }))!
+      await exchange.reconnect(preview.id)
+      exchange.applyConfirmed.value = true
+      await exchange.applyImport()
+      expect(exchange.polling.value).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(50)
+      expect(exchange.polling.value).toBe(false)
+      expect(exchange.previewStale.value).toBe(true)
+      expect(exchange.applyConfirmed.value).toBe(false)
+      expect(exchange.applyReceipt.value).toBeNull()
+      expect(exchange.error.value?.message).toContain('rejected')
+      expect(exchange.canApply.value).toBe(false)
+      await vi.advanceTimersByTimeAsync(500)
+      expect(status).toHaveBeenCalledTimes(2)
+    } finally {
+      scope.stop()
+    }
   })
 
   it('restores an applied receipt from write_mode and applied markers on job status', async () => {

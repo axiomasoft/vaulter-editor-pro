@@ -18,6 +18,7 @@ use Packman\Extensions\Contracts\Runtime\WithDiagnostics;
 use Packman\Plugins\Contracts\Registry\ExtensionPlugin;
 use Packman\Plugins\Data\Plugin\PluginManifest;
 use Packman\Plugins\Laravel\PluginRegistrar;
+use Vaulter\Collaboration\Persistence\CommandEventType;
 use Vaulter\Contracts\Routing\RouteLabelSource;
 use Vaulter\Documents\Contracts\RevisionPruneProtection;
 use Vaulter\Drive\Contracts\DriveExtension;
@@ -27,6 +28,7 @@ use Vaulter\EditorPro\Exchange\Doctor\DocxRuntimeCheck;
 use Vaulter\EditorPro\Exchange\Errors\ExchangeProblemDefinitions;
 use Vaulter\EditorPro\Exchange\Http\Problems\ExchangeProblemCodes;
 use Vaulter\EditorPro\Exchange\Http\Support\ExchangeRouteLabels;
+use Vaulter\EditorPro\Exchange\Jobs\JournalImportSink;
 use Vaulter\EditorPro\Exchange\Jobs\ReleaseExchangePinsOnPurge;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperationPolicies;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
@@ -157,6 +159,9 @@ final class EditorProExchangeModule implements ExtensionPlugin, WithConfiguratio
             ['slot' => DriveExtension::class, 'id' => 'exchange.jobs', 'implementation' => ExchangeOperations::class, 'key' => ExchangeOperations::class],
             ['slot' => DriveExtension::class, 'id' => 'exchange.releases', 'implementation' => ReleaseOperations::class, 'key' => ReleaseOperations::class],
             ['slot' => EventSink::class, 'id' => 'exchange.purge-pins', 'implementation' => ReleaseExchangePinsOnPurge::class],
+            ...(enum_exists(CommandEventType::class) ? [
+                ['slot' => EventSink::class, 'id' => 'exchange.journal-imports', 'implementation' => JournalImportSink::class],
+            ] : []),
             ['slot' => RevisionPruneProtection::class, 'id' => 'exchange.job-revisions', 'implementation' => ExchangeJobRevisionProtection::class, 'key' => 'exchange'],
             ['slot' => RevisionPruneProtection::class, 'id' => 'exchange.release-revisions', 'implementation' => ExchangeReleaseRevisionProtection::class, 'key' => 'exchange.releases'],
         ];

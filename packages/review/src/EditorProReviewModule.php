@@ -18,6 +18,7 @@ use Packman\Extensions\Contracts\Runtime\WithDiagnostics;
 use Packman\Plugins\Contracts\Registry\ExtensionPlugin;
 use Packman\Plugins\Data\Plugin\PluginManifest;
 use Packman\Plugins\Laravel\PluginRegistrar;
+use Vaulter\Collaboration\Persistence\CommandEventType;
 use Vaulter\Contracts\Routing\RouteLabelSource;
 use Vaulter\Documents\Contracts\RevisionPruneProtection;
 use Vaulter\Documents\Contracts\SnapshotWriteHook;
@@ -45,6 +46,7 @@ use Vaulter\EditorPro\Review\Repositories\RevisionHoldRepository;
 use Vaulter\EditorPro\Review\Repositories\RevisionPinRepository;
 use Vaulter\EditorPro\Review\Schema\ReviewSchema;
 use Vaulter\EditorPro\Review\Schema\ReviewSchemaSets;
+use Vaulter\EditorPro\Review\Sinks\JournalSuggestionSink;
 use Vaulter\EditorPro\Review\Sinks\RestoreAnchorTransitionSink;
 use Vaulter\Events\EventSink;
 use Vaulter\Modules\Activation;
@@ -171,6 +173,9 @@ final class EditorProReviewModule implements ExtensionPlugin, WithConfiguration,
             ['slot' => DriveExtension::class, 'id' => 'review.comments', 'implementation' => AnchoredCommentOperations::class, 'key' => AnchoredCommentOperations::class],
             ['slot' => DriveExtension::class, 'id' => 'review.suggestions', 'implementation' => SuggestionOperations::class, 'key' => SuggestionOperations::class],
             ['slot' => EventSink::class, 'id' => RestoreAnchorTransitionSink::ID, 'implementation' => RestoreAnchorTransitionSink::class],
+            ...(enum_exists(CommandEventType::class) ? [
+                ['slot' => EventSink::class, 'id' => 'review.journal-suggestions', 'implementation' => JournalSuggestionSink::class],
+            ] : []),
             ['slot' => SnapshotWriteHook::class, 'id' => 'review.snapshot-anchors', 'implementation' => SnapshotAnchorReconciler::class, 'key' => 'review'],
             ['slot' => RevisionPruneProtection::class, 'id' => 'review.revision-pins', 'implementation' => RevisionPinRepository::class, 'key' => 'review.revision-pins'],
             ['slot' => RevisionPruneProtection::class, 'id' => 'review.revision-holds', 'implementation' => RevisionHoldRepository::class, 'key' => 'review.revision-holds'],

@@ -971,7 +971,7 @@ it('applies imports through the journal and recovers receipts after the head adv
         ->assertOk()->json('data.preview');
     if ($scenario === 'legacy') {
         // Recreate the pre-fix crash window: a durable command exists with no job link.
-        app(UpdateLog::class)->appendFenced($docNode->id, $update('seed', 1), $roomOwner, 1, 0, static fn () => null);
+        app(UpdateLog::class)->appendFenced($docNode->id, $update('seed', 1), $roomOwner, 1, 0, static fn (): null => null);
         $principal = Actor::user($owner)->ref();
         $actor = new CommandActor(
             $principal, $storage->tenantId === null ? null : (string) $storage->tenantId,
@@ -1023,7 +1023,7 @@ it('applies imports through the journal and recovers receipts after the head adv
         expect($reservations->count((string) $head->documentId, 0))->toBe(5);
         DB::table($tables->table('document_exchange_jobs'))->where('id', $jobId)->update(['updated_at' => now()->subDays(8)]);
         expect(app(ExchangeJobRepository::class)->purgeExpired(7 * 86400))->toBe(0);
-        app(UpdateLog::class)->appendFenced($docNode->id, $update('seed', 1), $roomOwner, 1, 0, static fn () => null);
+        app(UpdateLog::class)->appendFenced($docNode->id, $update('seed', 1), $roomOwner, 1, 0, static fn (): null => null);
     }
 
     // Room owner discovers next pending intent and settles it into UpdateLog + durable receipt.
@@ -1040,7 +1040,7 @@ it('applies imports through the journal and recovers receipts after the head adv
 
     $stale = $scenario === 'stale';
     if ($stale) {
-        app(UpdateLog::class)->appendFenced($docNode->id, $update('interleaving-edit'), $roomOwner, 1, 1, static fn () => null);
+        app(UpdateLog::class)->appendFenced($docNode->id, $update('interleaving-edit'), $roomOwner, 1, 1, static fn (): null => null);
     }
 
     $settled = app(CommandJournal::class)->settle(
@@ -1056,20 +1056,25 @@ it('applies imports through the journal and recovers receipts after the head adv
     );
 
     if ($stale) {
+        $failed = app(ExchangeJobRepository::class)->findById($jobId);
         expect($settled['state'])->toBe('rejected')
-            ->and($reservations->count((string) $head->documentId, 0))->toBe(0);
+            ->and($failed?->state)->toBe(ExchangeJobState::Failed)
+            ->and($failed?->errorCode)->toBe('apply_rejected')
+            ->and($failed?->diagnosticsReport['rejection_code'] ?? null)->toBe('precondition_failed')
+            ->and($reservations->count($head->documentId, 0))->toBe(0);
         $this->withHeaders(['Idempotency-Key' => 'journal-apply-after-conflict'])
             ->postJson($applyUrl, ['apply_command_id' => $commandId])
             ->assertStatus(409)
             ->assertJsonPath('code', 'exchange_stale_preview');
-        expect(app(ExchangeJobRepository::class)->findById($jobId)?->state)->toBe(ExchangeJobState::PreviewReady);
+        expect(app(ExchangeJobRepository::class)->findById($jobId)?->state)->toBe(ExchangeJobState::Failed);
 
         return;
     }
 
     expect($settled['state'])->toBe('committed')
         ->and($settled['receipt_id'])->toBeString()
-        ->and($reservations->count((string) $head->documentId, 0))->toBe($scenario === 'legacy' ? 0 : 5);
+        ->and($reservations->count($head->documentId, 0))->toBe(0)
+        ->and(DB::table($tables->table('document_suggestions'))->where('document_id', $head->documentId)->count())->toBe($scenario === 'legacy' ? 0 : 5);
 
     DB::table($tables->table('documents'))->where('node_id', $docNode->id)->update(['state_version' => 19]);
     if ($scenario === 'legacy') {
@@ -1176,7 +1181,7 @@ it('releases exchange source/output pins on document trash purge and retention c
     $drive->nodes()->trash($doomed->id);
     $jobs = app(ExchangeJobRepository::class);
     $trash = $drive->withIdempotencyKey('nested-purge')->trash();
-    expect(fn () => app(VaulterDatabase::class)->transaction(function () use ($trash, $jobs, $pins, $doomedJobId): void {
+    expect(fn () => app(VaulterDatabase::class)->transaction(function () use ($trash, $jobs, $pins, $doomedJobId): never {
         expect($trash->empty())->toBe(1)
             ->and($jobs->findById($doomedJobId))->toBeNull()
             ->and($pins->countByOwner()[ExchangeJobRepository::SOURCE_PIN_OWNER] ?? 0)->toBe(1)
@@ -1376,7 +1381,7 @@ it('persists D2, D3, and D4 state atomically only when journal import settles', 
     app(UpdateLog::class)->appendFenced(
         $docNode->id,
         new UpdateEnvelope(0, (string) Str::uuid(), $seed, hash('sha256', $seed), 'server', 1),
-        $roomOwner, 1, 0, static fn () => null,
+        $roomOwner, 1, 0, static fn (): null => null,
     );
     $nextIntent = $db->transaction(static fn (): ?array => app(CommandJournal::class)->next(app(CollaborativeState::class)->lock($docNode->id)));
     expect($nextIntent)->not->toBeNull();
@@ -1504,7 +1509,7 @@ it('fences a cancelled worker after a blob commit and never links its bytes', fu
     $doc = app(DocumentsManager::class)->in($drive)->create('Stop', 'vaulter/rich-text', sampleRichDocument());
     $ops = app(ExchangeManager::class)->forDrive($drive);
     $job = $ops->register($doc, new RegisterExchangeJobInput('cancel-before-link', ExchangeJobKind::Export))['job'];
-    app()->instance(BeforeArtifactLinkHook::class, new class($ops, $doc->id) implements BeforeArtifactLinkHook
+    app()->instance(BeforeArtifactLinkHook::class, new readonly class($ops, $doc->id) implements BeforeArtifactLinkHook
     {
         public function __construct(private ExchangeOperations $ops, private string $document) {}
 

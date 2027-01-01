@@ -32,6 +32,7 @@ use Vaulter\EditorPro\Review\Support\OfficeSuggestionVisibility;
 use Vaulter\Exceptions\Access\MissingActorException;
 use Vaulter\Kernel;
 use Vaulter\Support\Identity;
+use Vaulter\ValueObjects\Access\ActorRef;
 use WeakMap;
 
 /**
@@ -283,7 +284,8 @@ final readonly class ExchangeReviewStateStore
      */
     public function persistImportedStateOnConnection(
         Connection $conn,
-        DriveContext $context,
+        ActorRef $actorRef,
+        int|string|null $tenantId,
         int|string $documentId,
         string $nodeId,
         string $jobId,
@@ -292,8 +294,9 @@ final readonly class ExchangeReviewStateStore
         int $schemaVersion,
         array $previewPayload,
         array $options = [],
+        bool $generationChanged = false,
     ): void {
-        $tenantId = $this->lookup->normalizeTenantId($context->operation->tenant->id);
+        $tenantId = $this->lookup->normalizeTenantId($tenantId);
         $now = $this->lookup->dbNow($conn);
 
         /** @var list<array<string, mixed>> $sections */
@@ -303,13 +306,13 @@ final readonly class ExchangeReviewStateStore
         /** @var list<array<string, mixed>> $discussions */
         $discussions = self::listOfStringMaps($previewPayload['discussions'] ?? null);
         if ($discussions !== []) {
-            $this->persistDiscussions($conn, $context, $tenantId, $documentId, $nodeId, $generation, $position, $schemaVersion, $previewPayload, $discussions, $now);
+            $this->persistDiscussions($conn, $actorRef, $tenantId, $documentId, $nodeId, $generation, $position, $schemaVersion, $previewPayload, $discussions, $now, $generationChanged);
         }
 
         /** @var list<array<string, mixed>> $revisions */
         $revisions = self::listOfStringMaps($previewPayload['revisions'] ?? null);
         if ($revisions !== []) {
-            $this->persistSuggestions($conn, $context, $tenantId, $documentId, $jobId, $generation, $position, $schemaVersion, $revisions, $options, $now);
+            $this->persistSuggestions($conn, $actorRef, $tenantId, $documentId, $jobId, $generation, $position, $schemaVersion, $revisions, $options, $now);
         }
     }
 
@@ -441,14 +444,17 @@ final readonly class ExchangeReviewStateStore
         }
 
         $encoded = json_encode($sections, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        // Under repeatable read, observe sections inserted while waiting for the document lock.
         $existingId = $conn->table($table)
             ->where('document_id', $documentId)
             ->where('generation', $generation)
+            ->lockForUpdate()
             ->value('id');
 
         if ($existingId !== null) {
             $conn->table($table)
                 ->where('id', $existingId)
+                ->where('source_position', '<=', $position)
                 ->update([
                     'source_position' => $position,
                     'schema_version' => $schemaVersion,
@@ -477,7 +483,7 @@ final readonly class ExchangeReviewStateStore
      */
     private function persistDiscussions(
         Connection $conn,
-        DriveContext $context,
+        ActorRef $actorRef,
         int|string $tenantId,
         int|string $documentId,
         string $nodeId,
@@ -487,6 +493,7 @@ final readonly class ExchangeReviewStateStore
         array $previewPayload,
         array $discussions,
         string $now,
+        bool $generationChanged,
     ): void {
         $commentsTable = $this->lookup->table('node_comments');
         $anchorsTable = $this->lookup->table('document_comment_anchors');
@@ -494,8 +501,7 @@ final readonly class ExchangeReviewStateStore
             return;
         }
 
-        $actorRef = $context->actor->ref();
-        if ($context->actor->isSystem() || $actorRef->type === null || $actorRef->id === null) {
+        if ($actorRef->type === null || $actorRef->id === null) {
             throw MissingActorException::required();
         }
 
@@ -505,6 +511,15 @@ final readonly class ExchangeReviewStateStore
             $this->collectTextblockIds(self::stringKeyMap($previewPayload['document']), $fallbackBlockIds);
         }
         $defaultBlockId = $fallbackBlockIds[0] ?? 'imported-doc';
+
+        // Only the first transition affects attached anchors. A restore always creates a checkpoint.
+        $attachedState = AnchorState::Attached;
+        if ($generationChanged) {
+            $restored = $conn->table($this->lookup->table('document_revisions'))
+                ->where('document_id', $documentId)->where('collab_epoch', $generation + 1)
+                ->whereNotNull('restored_from_revision_id')->exists();
+            $attachedState = $restored ? AnchorState::Historical : AnchorState::Detached;
+        }
 
         foreach ($discussions as $discussion) {
             $rawComments = self::listOfStringMaps($discussion['comments'] ?? null);
@@ -526,6 +541,9 @@ final readonly class ExchangeReviewStateStore
             if ($to <= $from) {
                 $to = $from + 1;
                 $anchorState = AnchorState::Detached->value;
+            }
+            if ($anchorState === AnchorState::Attached->value) {
+                $anchorState = $attachedState->value;
             }
 
             $quoteText = is_string($discussion['quoteText'] ?? null) ? $discussion['quoteText'] : '';
@@ -616,7 +634,7 @@ final readonly class ExchangeReviewStateStore
      */
     private function persistSuggestions(
         Connection $conn,
-        DriveContext $context,
+        ActorRef $actorRef,
         int|string $tenantId,
         int|string $documentId,
         string $jobId,
@@ -632,7 +650,7 @@ final readonly class ExchangeReviewStateStore
             return;
         }
 
-        $actorSubject = ExchangeLookup::effectiveSubject($context);
+        $actorSubject = ExchangeLookup::subjectFor($actorRef);
         $authorMap = is_array($options['author_map'] ?? null) ? self::stringKeyMap($options['author_map']) : [];
         $authorPolicy = is_string($options['imported_author_policy'] ?? null) ? $options['imported_author_policy'] : 'prefix';
 
