@@ -28,7 +28,12 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
     /** @var array{0: resource, 1: resource, 2: resource}|null */
     private ?array $workerPipes = null;
 
-    public function __construct(private readonly ExchangeOptions $options) {}
+    private readonly DocxTempFiles $tempFiles;
+
+    public function __construct(private readonly ExchangeOptions $options)
+    {
+        $this->tempFiles = new DocxTempFiles($options);
+    }
 
     public function __destruct()
     {
@@ -64,7 +69,7 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
         array $options = [],
     ): ExchangeRuntimeImportResult {
         $requestId = (string) Str::uuid();
-        $inputPath = $this->createTempFile('vedx-in-');
+        $inputPath = $this->tempFiles->create('in');
 
         try {
             CheckedStream::writeFile($inputPath, $docxBytes);
@@ -132,7 +137,7 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
         $creator = is_string($options['creator'] ?? null) ? $options['creator'] : null;
         $resolvedSources = is_array($options['resolved_sources'] ?? null) ? $options['resolved_sources'] : null;
 
-        $outputPath = $this->createTempFile('vedx-out-');
+        $outputPath = $this->tempFiles->create('out');
 
         try {
             $payload = [
@@ -231,7 +236,10 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
         if ($this->options->persistentWorker) {
             $stdout = $this->invokePersistent($stdin."\n");
         } else {
-            $process = new Process($this->command());
+            // Symfony merges the parent environment unless inherited keys are explicitly disabled.
+            $inherited = array_filter(array_keys(getenv() + $_ENV + $_SERVER), 'is_string');
+            $env = $this->nodeEnvironment() + array_fill_keys($inherited, false);
+            $process = new Process($this->command(), env: $env);
             $process->setInput($stdin."\n");
             $process->setTimeout((float) $this->options->runtimeTimeoutSeconds);
             $stdout = '';
@@ -307,18 +315,21 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
         return [$this->options->nodeBinary, '--max-old-space-size='.$this->options->nodeHeapMb, $this->options->cliPath];
     }
 
-    private function createTempFile(string $prefix): string
+    /** @return array<string, string> */
+    private function nodeEnvironment(): array
     {
-        $path = tempnam(sys_get_temp_dir(), $prefix);
-        if ($path === false) {
-            throw ExchangeException::runtimeFailed('temp_file_failed', 'Unable to allocate temporary DOCX file.');
-        }
-        if (! @chmod($path, 0o600)) {
-            @unlink($path);
-            throw ExchangeException::runtimeFailed('temp_file_failed', 'Unable to set permissions on temporary DOCX file.');
+        $env = [
+            'TMPDIR' => $this->options->tempDir,
+            'NODE_OPTIONS' => '--max-old-space-size='.$this->options->nodeHeapMb,
+        ];
+        foreach (['PATH', 'LANG', 'LC_ALL'] as $key) {
+            $value = getenv($key);
+            if ($value !== false) {
+                $env[$key] = $value;
+            }
         }
 
-        return $path;
+        return $env;
     }
 
     private function invokePersistent(string $line): string
@@ -424,6 +435,7 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
             [...$this->command(), '--persistent'],
             $descriptors,
             $pipes,
+            env_vars: $this->nodeEnvironment(),
         );
         if (! is_resource($process)
             || ! isset($pipes[0], $pipes[1], $pipes[2])
