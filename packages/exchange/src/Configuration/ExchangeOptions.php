@@ -19,6 +19,8 @@ final readonly class ExchangeOptions implements OptionsFactory
 
     public int $jobTimeoutSeconds;
 
+    public string $tempDir;
+
     /**
      * @param  list<string>  $formats
      * @param  list<string>  $profiles
@@ -60,7 +62,9 @@ final readonly class ExchangeOptions implements OptionsFactory
         public int $runtimeResponseBytes = 50 * 1024 * 1024,
         public int $nodeHeapMb = 512,
         public int $maxAttempts = 5,
+        ?string $tempDir = null,
     ) {
+        $this->tempDir = $tempDir ?? sys_get_temp_dir().'/vaulter-exchange-'.substr(hash('sha256', __DIR__.':'.(function_exists('posix_geteuid') ? (string) posix_geteuid() : '0')), 0, 16);
         $this->jobTimeoutSeconds = max($leaseSeconds, $runtimeTimeoutSeconds + 15);
         $this->leaseSeconds = $this->jobTimeoutSeconds + 10;
     }
@@ -82,6 +86,7 @@ final readonly class ExchangeOptions implements OptionsFactory
             'auto_dispatch',
             'queue_connection',
             'queue_name',
+            'temp_dir',
             'node_binary',
             'cli_path',
             'runtime_timeout_seconds',
@@ -163,6 +168,11 @@ final readonly class ExchangeOptions implements OptionsFactory
         $persistentWorker = self::boolFlag($config['persistent_worker'] ?? false);
         $pilotSnapshotOnly = self::boolFlag($config['pilot_snapshot_only'] ?? false);
 
+        $tempDir = $config['temp_dir'] ?? null;
+        if ($tempDir !== null && (! is_string($tempDir) || trim($tempDir) === '')) {
+            $validator->add($path.'.temp_dir', 'must be a non-empty directory path.');
+        }
+
         $validator->failIfAny();
 
         return new self(
@@ -190,6 +200,7 @@ final readonly class ExchangeOptions implements OptionsFactory
             nodeHeapMb: self::positiveInt($config['node_heap_mb'] ?? null, 512),
             // PostgreSQL stores unsignedSmallInteger as a signed smallint.
             maxAttempts: min(32767, self::positiveInt($config['max_attempts'] ?? null, 5)),
+            tempDir: is_string($tempDir) ? $tempDir : null,
         );
     }
 
