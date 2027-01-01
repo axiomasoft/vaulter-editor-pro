@@ -1,3 +1,4 @@
+import type { RequestInitLike, Transport, VaulterApiError, VaulterClientOptions } from '@vaulter/vue'
 import { inject, provide, type InjectionKey } from 'vue'
 import type {
   AcquireHoldPayload,
@@ -19,6 +20,7 @@ import type {
   PinReason,
   RecordApprovalOutcomePayload,
   RegisterExchangeJobPayload,
+  ReviewProblem,
   RevisionApproval,
   RevisionCompare,
   RevisionHold,
@@ -29,15 +31,32 @@ import type {
   SuggestionCapabilities,
 } from '../types/review'
 
-export interface ReviewClientOptions {
-  /** Base URL of the Vaulter REST API v1 prefix (default: `/api/vaulter/v1`). */
-  baseUrl?: string
-  /** Extra request headers or header factory. */
-  headers?: Record<string, string> | (() => Record<string, string>)
-  /** Optional CSRF token sent as `X-CSRF-TOKEN`. */
-  csrfToken?: string
-  /** Custom `fetch` implementation. */
-  fetch?: typeof fetch
+export interface ReviewClientOptions extends VaulterClientOptions {
+  /** Reuse a host transport instead of creating one from the other options. */
+  transport?: Transport
+}
+
+const problems = new WeakMap<Response, ReviewProblem>()
+
+/**
+ * Retain the document read by VaulterApiError.fromResponse, which consumes the
+ * body and only exposes known fields. Use this with a host's createTransport.
+ */
+export function withReviewProblems(fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)): typeof fetch {
+  return async (input, init) => {
+    const response = await fetchImpl(input, init)
+    if (!response.ok) {
+      const json = response.json.bind(response)
+      response.json = async () => {
+        const body = await json()
+        if (body && typeof body === 'object' && !Array.isArray(body)) {
+          problems.set(response, body)
+        }
+        return body
+      }
+    }
+    return response
+  }
 }
 
 export class ReviewApiError extends Error {
@@ -45,15 +64,33 @@ export class ReviewApiError extends Error {
   readonly code: string
   readonly title: string
   readonly detail?: string
+  readonly problem: ReviewProblem
+  declare readonly cause?: VaulterApiError
 
-  constructor(init: { status: number; code: string; title: string; detail?: string }) {
-    super(init.detail || init.title || `HTTP ${init.status}`)
+  constructor(init: (ReviewProblem & { status: number; code: string; title: string }) | VaulterApiError) {
+    const cause = init instanceof Error ? init : undefined
+    super(init.detail || init.title || `HTTP ${init.status}`, { cause })
     this.name = 'ReviewApiError'
     this.status = init.status
     this.code = init.code
     this.title = init.title
-    this.detail = init.detail
+    this.detail = init.detail ?? undefined
+    if (init instanceof Error) {
+      const { response, requestId, ...fields } = init
+      this.problem = (response && problems.get(response)) ?? { ...fields, request_id: requestId ?? undefined }
+    } else {
+      this.problem = init
+    }
   }
+}
+
+// A host may supply the CommonJS transport while the lazy import resolves to ESM.
+// The two builds have distinct VaulterApiError constructors.
+function isVaulterApiError(error: unknown): error is VaulterApiError {
+  return error instanceof Error && error.name === 'VaulterApiError'
+    && 'status' in error && typeof error.status === 'number'
+    && 'code' in error && typeof error.code === 'string'
+    && 'title' in error && typeof error.title === 'string'
 }
 
 export interface AddAnchoredCommentPayload {
@@ -153,78 +190,41 @@ export async function recordApprovalOutcome<Input extends Pick<RecordApprovalOut
   }
 }
 
-function buildQueryString(query?: Record<string, string | number | boolean | null | undefined>): string {
-  if (!query) {
-    return ''
-  }
-  const params = new URLSearchParams()
-  for (const [k, v] of Object.entries(query)) {
-    if (v !== undefined && v !== null) {
-      params.append(k, String(v))
+export function createReviewClient(options: ReviewClientOptions | Transport = {}) {
+  const config = 'json' in options ? { transport: options } : options
+  let transport = config.transport
+
+  async function send<T>(run: (transport: Transport) => Promise<T>): Promise<T> {
+    // Keep the peer optional for standalone diff and local export consumers.
+    if (!transport) {
+      const { createTransport } = await import('@vaulter/vue')
+      transport ??= createTransport({ ...config, fetch: withReviewProblems(config.fetch) })
     }
-  }
-  const s = params.toString()
-  return s ? `?${s}` : ''
-}
-
-export function createReviewClient(options: ReviewClientOptions = {}) {
-  const baseUrl = (options.baseUrl ?? '/api/vaulter/v1').replace(/\/+$/, '')
-  const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis)
-
-  async function request<T>(
-    method: string,
-    path: string,
-    init?: {
-      query?: Record<string, string | number | boolean | null | undefined>
-      json?: unknown
-      formData?: FormData
-      etag?: string
-      idempotencyKey?: string
-    },
-  ): Promise<T> {
-    const provided = typeof options.headers === 'function' ? options.headers() : options.headers ?? {}
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-      ...provided,
-      ...(options.csrfToken ? { 'X-CSRF-TOKEN': options.csrfToken } : {}),
-      ...(init?.json !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.etag ? { 'If-Match': init.etag } : {}),
-      ...(init?.idempotencyKey ? { 'Idempotency-Key': init.idempotencyKey } : {}),
-    }
-
-    const body = init?.formData ?? (init?.json !== undefined ? JSON.stringify(init.json) : undefined)
-
-    const res = await fetchImpl(`${baseUrl}${path}${buildQueryString(init?.query)}`, {
-      method,
-      credentials: 'same-origin',
-      headers,
-      body,
-    })
-
-    if (!res.ok) {
-      await throwProblemError(res)
-    }
-
-    if (res.status === 204) {
-      return undefined as T
-    }
-
-    return (await res.json()) as T
-  }
-
-  async function throwProblemError(res: Response): Promise<never> {
-    let body: Record<string, unknown> = {}
     try {
-      body = (await res.json()) as Record<string, unknown>
-    } catch {
-      // non-JSON problem response
+      return await run(transport)
+    } catch (error) {
+      if (isVaulterApiError(error)) {
+        throw new ReviewApiError(error)
+      }
+      throw error
     }
-    throw new ReviewApiError({
-      status: res.status,
-      code: typeof body.code === 'string' ? body.code : `http_${res.status}`,
-      title: typeof body.title === 'string' ? body.title : res.statusText || 'Request failed',
-      detail: typeof body.detail === 'string' ? body.detail : undefined,
-    })
+  }
+
+  function request<T>(method: string, path: string, init?: RequestInitLike): Promise<T> {
+    return send(client => client.json<T>(method, path, init))
+  }
+
+  function files(resource: string) {
+    const path = (nodeId: string, id: string) => `/documents/${nodeId}/${resource}/${id}/file`
+    return {
+      fileUrl(nodeId: string, id: string) {
+        const file = path(nodeId, id)
+        // fileUrl is synchronous, including before the optional peer has loaded.
+        return transport?.url(file) ?? (config.baseUrl ?? '/api/vaulter/v1').replace(/\/+$/, '') + file
+      },
+      download: (nodeId: string, id: string) =>
+        send(async client => (await client.raw('GET', path(nodeId, id), { accept: '*/*' })).blob()),
+    }
   }
 
   return {
@@ -341,7 +341,7 @@ export function createReviewClient(options: ReviewClientOptions = {}) {
         const isForm = typeof FormData !== 'undefined' && input instanceof FormData
         return (
           await request<{ data: ExchangeJob }>('POST', `/documents/${nodeId}/exchange-jobs`, {
-            ...(isForm ? { formData: input } : { json: input }),
+            ...(isForm ? { body: input } : { json: input }),
             idempotencyKey,
           })
         ).data
@@ -352,22 +352,7 @@ export function createReviewClient(options: ReviewClientOptions = {}) {
             query: includePreview ? { include_preview: 1 } : { include_preview: 0 },
           })
         ).data,
-      fileUrl: (nodeId, jobId) => `${baseUrl}/documents/${nodeId}/exchange-jobs/${jobId}/file`,
-      download: async (nodeId, jobId) => {
-        const provided = typeof options.headers === 'function' ? options.headers() : options.headers ?? {}
-        const res = await fetchImpl(`${baseUrl}/documents/${nodeId}/exchange-jobs/${jobId}/file`, {
-          method: 'GET',
-          credentials: 'same-origin',
-          headers: {
-            ...provided,
-            ...(options.csrfToken ? { 'X-CSRF-TOKEN': options.csrfToken } : {}),
-          },
-        })
-        if (!res.ok) {
-          await throwProblemError(res)
-        }
-        return res.blob()
-      },
+      ...files('exchange-jobs'),
       apply: async (nodeId, jobId, input, idempotencyKey) =>
         (
           await request<{ data: ApplyExchangeReceipt }>('POST', `/documents/${nodeId}/exchange-jobs/${jobId}/apply`, {
@@ -391,22 +376,7 @@ export function createReviewClient(options: ReviewClientOptions = {}) {
           })).data,
         show: async (nodeId, releaseId) =>
           (await request<{ data: DocumentRelease }>('GET', `/documents/${nodeId}/releases/${releaseId}`)).data,
-        fileUrl: (nodeId, releaseId) => `${baseUrl}/documents/${nodeId}/releases/${releaseId}/file`,
-        download: async (nodeId, releaseId) => {
-          const provided = typeof options.headers === 'function' ? options.headers() : options.headers ?? {}
-          const res = await fetchImpl(`${baseUrl}/documents/${nodeId}/releases/${releaseId}/file`, {
-            method: 'GET',
-            credentials: 'same-origin',
-            headers: {
-              ...provided,
-              ...(options.csrfToken ? { 'X-CSRF-TOKEN': options.csrfToken } : {}),
-            },
-          })
-          if (!res.ok) {
-            await throwProblemError(res)
-          }
-          return res.blob()
-        },
+        ...files('releases'),
         revoke: async (nodeId, releaseId, input, idempotencyKey) =>
           (await request<{ data: DocumentRelease }>('POST', `/documents/${nodeId}/releases/${releaseId}/revoke`, {
             json: input ?? {},
@@ -487,7 +457,7 @@ export function createReviewClient(options: ReviewClientOptions = {}) {
 
 export const vaulterReviewClientKey: InjectionKey<ReviewClient> = Symbol('vaulter.review.client')
 
-export function provideReviewClient(clientOrOptions?: ReviewClient | ReviewClientOptions): ReviewClient {
+export function provideReviewClient(clientOrOptions?: ReviewClient | ReviewClientOptions | Transport): ReviewClient {
   const client = clientOrOptions && 'comments' in clientOrOptions
     ? clientOrOptions
     : createReviewClient(clientOrOptions)

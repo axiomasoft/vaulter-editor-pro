@@ -1,3 +1,14 @@
+import type { VaulterApiErrorInit } from '@vaulter/vue'
+
+/** Review and exchange problems may include endpoint-specific RFC 9457 members. */
+export interface ReviewProblem extends Partial<Pick<VaulterApiErrorInit,
+  'status' | 'code' | 'title' | 'detail' | 'retryable' | 'meta' | 'errors'
+>> {
+  [member: string]: unknown
+  type?: string
+  request_id?: string
+}
+
 export type PinReason =
   | 'manual_version'
   | 'review_base'
