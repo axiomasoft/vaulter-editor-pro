@@ -12,8 +12,10 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Packman\Attributes\Internal;
 use stdClass;
+use Vaulter\Data\Page;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Documents\Contracts\RevisionPruneProtection;
+use Vaulter\Drive\Data\ListOptions;
 use Vaulter\EditorPro\Review\Configuration\ReviewOptions;
 use Vaulter\EditorPro\Review\Data\RevisionHoldData;
 use Vaulter\EditorPro\Review\Enums\HoldReason;
@@ -290,6 +292,24 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             return [];
         }
 
+        $rows = $this->listing($documentId, $includeReleased, $includeExpired)->orderByDesc('held_at')->get();
+
+        return array_values($rows->map($this->toData(...))->all());
+    }
+
+    /** @return Page<RevisionHoldData> */
+    public function pageForDocument(int|string $documentId, ListOptions $options, bool $includeReleased, bool $includeExpired): Page
+    {
+        if (! $this->lookup->fitsKey($documentId)) {
+            return new Page([], null);
+        }
+        $page = $this->lookup->uuidPage($this->listing($documentId, $includeReleased, $includeExpired), $options);
+
+        return new Page(array_map($this->toData(...), $page->items), $page->nextCursor);
+    }
+
+    private function listing(int|string $documentId, bool $includeReleased, bool $includeExpired): Builder
+    {
         $query = $this->lookup->connection()
             ->table($this->lookup->table('document_revision_holds'))
             ->where('document_id', $documentId);
@@ -302,9 +322,7 @@ final readonly class RevisionHoldRepository implements RevisionPruneProtection
             $query->where(static fn (Builder $q): Builder => $q->whereNull('expires_at')->orWhere('expires_at', '>', $now));
         }
 
-        $rows = $query->orderByDesc('held_at')->get();
-
-        return array_values($rows->map(fn (stdClass $row): RevisionHoldData => $this->toData($row))->all());
+        return $query;
     }
 
     private function toData(stdClass $row): RevisionHoldData

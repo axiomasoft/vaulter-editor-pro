@@ -72,11 +72,13 @@ export interface ReviewClient {
     compare(nodeId: string, fromRevisionId: string, toRevisionId?: string | null): Promise<RevisionCompare>
   }
   holds?: {
+    page?(nodeId: string, query?: { per_page?: number; cursor?: string | null; include_released?: boolean; include_expired?: boolean }): Promise<CursorPage<RevisionHold>>
     list(nodeId: string, query?: { include_released?: boolean; include_expired?: boolean }): Promise<RevisionHold[]>
     acquire(nodeId: string, revisionId: string, input: AcquireHoldPayload, idempotencyKey?: string): Promise<RevisionHold>
     release(nodeId: string, holdId: string, releaseRetention?: boolean, idempotencyKey?: string): Promise<void>
   }
   approvals?: {
+    page?(nodeId: string, query?: { per_page?: number; cursor?: string | null }): Promise<CursorPage<RevisionApproval>>
     list(nodeId: string): Promise<RevisionApproval[]>
     bind(nodeId: string, revisionId: string, input: BindApprovalPayload, idempotencyKey?: string): Promise<RevisionApproval>
     recordOutcome(nodeId: string, approvalId: string, input: RecordApprovalOutcomePayload, idempotencyKey?: string): Promise<RevisionApproval>
@@ -102,6 +104,7 @@ export interface ReviewClient {
     download(nodeId: string, jobId: string): Promise<Blob>
     apply(nodeId: string, jobId: string, input: ApplyExchangeImportPayload, idempotencyKey?: string): Promise<ApplyExchangeReceipt>
     releases?: {
+      page?(nodeId: string, query?: { per_page?: number; cursor?: string | null; include_revoked?: boolean; include_expired?: boolean }): Promise<CursorPage<DocumentRelease>>
       list(nodeId: string, query?: { include_revoked?: boolean; include_expired?: boolean }): Promise<DocumentRelease[]>
       create(nodeId: string, input?: CreateReleasePayload, idempotencyKey?: string): Promise<DocumentRelease>
       show(nodeId: string, releaseId: string): Promise<DocumentRelease>
@@ -249,6 +252,7 @@ export function createReviewClient(options: ReviewClientOptions = {}) {
         })).data,
     },
     holds: {
+      page: (nodeId, query = {}) => request<CursorPage<RevisionHold>>('GET', `/review/documents/${nodeId}/holds`, { query: { ...query, per_page: query.per_page ?? 50 } }),
       list: async (nodeId, query) =>
         (await request<{ data: RevisionHold[] }>('GET', `/review/documents/${nodeId}/holds`, {
           query: {
@@ -268,6 +272,7 @@ export function createReviewClient(options: ReviewClientOptions = {}) {
         }),
     },
     approvals: {
+      page: (nodeId, query = {}) => request<CursorPage<RevisionApproval>>('GET', `/review/documents/${nodeId}/approvals`, { query: { ...query, per_page: query.per_page ?? 50 } }),
       list: async (nodeId) =>
         (await request<{ data: RevisionApproval[] }>('GET', `/review/documents/${nodeId}/approvals`)).data,
       bind: async (nodeId, revisionId, input, idempotencyKey) =>
@@ -371,6 +376,7 @@ export function createReviewClient(options: ReviewClientOptions = {}) {
           })
         ).data,
       releases: {
+        page: (nodeId, query = {}) => request<CursorPage<DocumentRelease>>('GET', `/documents/${nodeId}/releases`, { query: { ...query, per_page: query.per_page ?? 50 } }),
         list: async (nodeId, query) =>
           (await request<{ data: DocumentRelease[] }>('GET', `/documents/${nodeId}/releases`, {
             query: {

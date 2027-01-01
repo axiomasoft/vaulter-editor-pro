@@ -21,6 +21,7 @@
             "options": {
                 "symlink": true,
                 "versions": {
+                    "axiomasoft/vaulter-editor-pro-contracts": "1.0.x-dev",
                     "axiomasoft/vaulter-editor-pro-review": "1.0.x-dev",
                     "axiomasoft/vaulter-editor-pro-exchange": "1.0.x-dev"
                 }

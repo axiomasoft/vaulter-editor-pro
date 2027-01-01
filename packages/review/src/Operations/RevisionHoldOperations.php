@@ -8,10 +8,12 @@ use DateTimeImmutable;
 use Illuminate\Contracts\Container\Container;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
+use Vaulter\Data\Page;
 use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Drive\Contracts\DriveHandle;
+use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Data\Snapshots\NodeSnapshot;
 use Vaulter\Drive\Enums\Access\Ability;
 use Vaulter\Drive\Enums\DriveStatus;
@@ -69,6 +71,19 @@ final readonly class RevisionHoldOperations implements DriveExtension
         $doc = $this->lookup->documentForNode($snapshot->id);
 
         return $this->holds->listForDocument($doc['id'], $includeReleased, $includeExpired);
+    }
+
+    /** @return Page<RevisionHoldData> */
+    public function page(
+        NodeSnapshot|string|int $document,
+        ListOptions $options,
+        bool $includeReleased = false,
+        bool $includeExpired = false,
+    ): Page {
+        $snapshot = $this->drive()->nodes()->find($document);
+        $doc = $this->lookup->documentForNode($snapshot->id);
+
+        return $this->holds->pageForDocument($doc['id'], $options, $includeReleased, $includeExpired);
     }
 
     public function acquire(

@@ -10,6 +10,7 @@ parameters:
     level: max
     tmpDir: build/phpstan
     paths:
+        - packages/contracts/src
         - packages/review/src
         - packages/review/database
         - packages/exchange/src

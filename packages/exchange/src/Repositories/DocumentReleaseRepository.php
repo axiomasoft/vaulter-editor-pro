@@ -15,6 +15,8 @@ use JsonException;
 use Packman\Attributes\Internal;
 use stdClass;
 use Vaulter\Database\VaulterDatabase;
+use Vaulter\Drive\Data\ListOptions;
+use Vaulter\Drive\Exceptions\Nodes\InvalidCursorException;
 use Vaulter\EditorPro\Contracts\ResolvedEmbeddedSource;
 use Vaulter\EditorPro\Exchange\Data\DocumentReleaseData;
 use Vaulter\EditorPro\Exchange\Data\DocumentReleaseSourceData;
@@ -178,6 +180,18 @@ final readonly class DocumentReleaseRepository
     /** @return list<DocumentReleaseData> */
     public function listForDocument(int|string $documentId, bool $includeRevoked = true, bool $includeExpired = true): array
     {
+        return $this->fetchReleases($documentId, $includeRevoked, $includeExpired, null);
+    }
+
+    /** @return list<DocumentReleaseData> Up to perPage + 1 candidates before recipient and source checks. */
+    public function pageCandidates(int|string $documentId, ListOptions $options, bool $includeRevoked, bool $includeExpired): array
+    {
+        return $this->fetchReleases($documentId, $includeRevoked, $includeExpired, $options);
+    }
+
+    /** @return list<DocumentReleaseData> */
+    private function fetchReleases(int|string $documentId, bool $includeRevoked, bool $includeExpired, ?ListOptions $options): array
+    {
         if (! $this->lookup->fitsKey($documentId)) {
             return [];
         }
@@ -194,7 +208,19 @@ final readonly class DocumentReleaseRepository
             $query->where(static fn (Builder $q): Builder => $q->whereNull('expires_at')->orWhere('expires_at', '>', $now));
         }
 
-        $rows = $query->orderByDesc('created_at')->get();
+        if ($options === null) {
+            $query->orderByDesc('created_at');
+        } else {
+            if ($options->cursor !== null) {
+                if (! $this->lookup->isUuid($options->cursor)) {
+                    throw InvalidCursorException::invalid();
+                }
+                $query->where('id', '>', strtolower($options->cursor));
+            }
+            $query->orderBy('id')->limit($options->perPage + 1);
+        }
+
+        $rows = $query->get();
         if ($rows->isEmpty()) {
             return [];
         }
@@ -339,7 +365,7 @@ final readonly class DocumentReleaseRepository
     {
         $validIds = array_values(array_unique(array_filter(
             $releaseIds,
-            fn (string $id): bool => $this->lookup->isUuid($id),
+            $this->lookup->isUuid(...),
         )));
         if ($validIds === []) {
             return [];

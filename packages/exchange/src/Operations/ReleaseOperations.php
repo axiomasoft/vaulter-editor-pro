@@ -13,10 +13,12 @@ use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
 use RuntimeException;
 use Throwable;
+use Vaulter\Data\Page;
 use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Drive\Contracts\DriveHandle;
+use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Data\Snapshots\NodeSnapshot;
 use Vaulter\Drive\Enums\Access\Ability;
 use Vaulter\Drive\Enums\DriveStatus;
@@ -112,24 +114,37 @@ final readonly class ReleaseOperations implements DriveExtension
         bool $includeRevoked = true,
         bool $includeExpired = true,
     ): array {
-        $drive = $this->drive();
-        $nodeSnap = $drive->nodes()->find($document);
-        $abilities = $drive->nodes()->abilities($nodeSnap)->flags;
-        if (($abilities[Ability::View->value] ?? false) !== true) {
-            throw PermissionDeniedException::forAbility(Ability::View->value);
-        }
-        $docMeta = $this->lookup->documentForNode($nodeSnap->id);
+        $documentId = $this->viewableDocumentId($document);
 
-        $releases = $this->releases->listForDocument($docMeta['id'], $includeRevoked, $includeExpired);
-        $matching = array_values(array_filter(
-            $releases,
-            fn (DocumentReleaseData $release): bool => $this->matchesRecipient($release),
-        ));
-
-        return $this->filterReadableReleases($matching);
+        return $this->visibleReleases($this->releases->listForDocument($documentId, $includeRevoked, $includeExpired));
     }
 
-    public function find(NodeSnapshot|string|int $document, string $releaseId): DocumentReleaseData
+    /** @return Page<DocumentReleaseData> */
+    public function page(
+        NodeSnapshot|string|int $document,
+        ListOptions $options,
+        bool $includeRevoked = true,
+        bool $includeExpired = true,
+    ): Page {
+        $documentId = $this->viewableDocumentId($document);
+        $items = [];
+        // Only a visible release may supply a public cursor, even when a whole batch is hidden.
+        while (true) {
+            $batch = $this->releases->pageCandidates($documentId, $options, $includeRevoked, $includeExpired);
+            foreach ($this->visibleReleases($batch) as $release) {
+                if (count($items) === $options->perPage) {
+                    return new Page($items, array_last($items)?->id);
+                }
+                $items[] = $release;
+            }
+            if (count($batch) <= $options->perPage) {
+                return new Page($items, null);
+            }
+            $options = $options->cursor($batch[$options->perPage]->id);
+        }
+    }
+
+    private function viewableDocumentId(NodeSnapshot|string|int $document): int|string
     {
         $drive = $this->drive();
         $nodeSnap = $drive->nodes()->find($document);
@@ -137,9 +152,24 @@ final readonly class ReleaseOperations implements DriveExtension
         if (($abilities[Ability::View->value] ?? false) !== true) {
             throw PermissionDeniedException::forAbility(Ability::View->value);
         }
-        $docMeta = $this->lookup->documentForNode($nodeSnap->id);
 
-        $release = $this->releases->findForDocument($docMeta['id'], $releaseId)
+        return $this->lookup->documentForNode($nodeSnap->id)['id'];
+    }
+
+    /**
+     * @param  list<DocumentReleaseData>  $releases
+     * @return list<DocumentReleaseData>
+     */
+    private function visibleReleases(array $releases): array
+    {
+        $matching = array_values(array_filter($releases, $this->matchesRecipient(...)));
+
+        return $this->filterReadableReleases($matching);
+    }
+
+    public function find(NodeSnapshot|string|int $document, string $releaseId): DocumentReleaseData
+    {
+        $release = $this->releases->findForDocument($this->viewableDocumentId($document), $releaseId)
             ?? throw ExchangeException::releaseNotFound($releaseId);
         if (! $this->matchesRecipient($release)) {
             throw ExchangeException::releaseNotFound($releaseId);
@@ -955,7 +985,7 @@ final readonly class ReleaseOperations implements DriveExtension
 
     private function protectionPolicy(): ?ContentProtectionPolicy
     {
-        if (! interface_exists(ContentProtectionPolicy::class) || ! $this->container->bound(ContentProtectionPolicy::class)) {
+        if (! $this->container->bound(ContentProtectionPolicy::class)) {
             return null;
         }
 

@@ -2,6 +2,19 @@
     "schema": "vaulter.release/v2",
     "php": [
         {
+            "name": "axiomasoft/vaulter-editor-pro-contracts",
+            "path": "packages/contracts",
+            "split": "axiomasoft/vaulter-editor-pro-contracts",
+            "channel": "private",
+            "release_line": "php-editor-pro-contracts",
+            "tag_prefix": "editor-pro-contracts-v",
+            "license": "proprietary",
+            "access": "restricted",
+            "tested_ranges": {
+                "axiomasoft/vaulter-drive": "^1.0"
+            }
+        },
+        {
             "name": "axiomasoft/vaulter-editor-pro-review",
             "path": "packages/review",
             "split": "axiomasoft/vaulter-editor-pro-review",
@@ -14,6 +27,7 @@
                 "axiomasoft/vaulter-core": "^1.0",
                 "axiomasoft/vaulter-drive": "^1.0",
                 "axiomasoft/vaulter-documents": "^1.0",
+                "axiomasoft/vaulter-editor-pro-contracts": "^1.0",
                 "axiomasoft/vaulter-media": "^1.0",
                 "axiomasoft/vaulter-collaboration": "^1.0"
             }
@@ -31,6 +45,7 @@
                 "axiomasoft/vaulter-core": "^1.0",
                 "axiomasoft/vaulter-drive": "^1.0",
                 "axiomasoft/vaulter-documents": "^1.0",
+                "axiomasoft/vaulter-editor-pro-contracts": "^1.0",
                 "axiomasoft/vaulter-media": "^1.0",
                 "axiomasoft/vaulter-collaboration": "^1.0"
             }

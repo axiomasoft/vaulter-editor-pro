@@ -9,10 +9,12 @@ use Illuminate\Contracts\Container\Container;
 use Override;
 use Packman\Attributes\Api;
 use Packman\Attributes\Internal;
+use Vaulter\Data\Page;
 use Vaulter\Documents\Data\Snapshots\DocumentRevisionSnapshot;
 use Vaulter\Documents\DocumentsManager;
 use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Drive\Contracts\DriveHandle;
+use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Data\Snapshots\NodeSnapshot;
 use Vaulter\Drive\Enums\Access\Ability;
 use Vaulter\Drive\Enums\DriveStatus;
@@ -418,15 +420,27 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
     #[Override]
     public function list(NodeSnapshot|string|int $document): array
     {
+        return array_map($this->visibleApproval(...), $this->approvals->listForDocument($this->viewableDocumentId($document)));
+    }
+
+    /** @return Page<RevisionApprovalData> */
+    public function page(NodeSnapshot|string|int $document, ListOptions $options): Page
+    {
+        $page = $this->approvals->pageForDocument($this->viewableDocumentId($document), $options);
+
+        return new Page(array_map($this->visibleApproval(...), $page->items), $page->nextCursor);
+    }
+
+    private function viewableDocumentId(NodeSnapshot|string|int $document): int|string
+    {
         $drive = $this->drive();
         $snapshot = $drive->nodes()->find($document);
         $abilities = $drive->nodes()->abilities($snapshot->id)->flags;
         if (! ($abilities[Ability::View->value] ?? false)) {
             throw PermissionDeniedException::forAbility(Ability::View->value);
         }
-        $doc = $this->lookup->documentForNode($snapshot->id);
 
-        return array_map($this->visibleApproval(...), $this->approvals->listForDocument($doc['id']));
+        return $this->lookup->documentForNode($snapshot->id)['id'];
     }
 
     #[Override]
@@ -435,15 +449,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
         string $externalSystem,
         string $externalAssignmentId,
     ): ?RevisionApprovalData {
-        $drive = $this->drive();
-        $snapshot = $drive->nodes()->find($document);
-        $abilities = $drive->nodes()->abilities($snapshot->id)->flags;
-        if (! ($abilities[Ability::View->value] ?? false)) {
-            throw PermissionDeniedException::forAbility(Ability::View->value);
-        }
-        $doc = $this->lookup->documentForNode($snapshot->id);
-
-        $approval = $this->approvals->findByExternal($doc['id'], $externalSystem, $externalAssignmentId);
+        $approval = $this->approvals->findByExternal($this->viewableDocumentId($document), $externalSystem, $externalAssignmentId);
 
         return $approval === null ? null : $this->visibleApproval($approval);
     }

@@ -8,13 +8,16 @@ Private / proprietary distribution channel.
 
 | Path | Artifact | Role |
 | --- | --- | --- |
+| `packages/contracts/` | `axiomasoft/vaulter-editor-pro-contracts` | Shared host interfaces and data objects |
 | `packages/review/` | `axiomasoft/vaulter-editor-pro-review` | Review, comments and suggestions |
 | `packages/exchange/` | `axiomasoft/vaulter-editor-pro-exchange` | Server-side exchange jobs |
 | `packages/docx/` | `@vaulter/editor-pro-docx` | Tiptap JSON and OOXML mapping |
 | `packages/vue/` | `@vaulter/editor-pro-vue` | Vue 3 review and DOCX UI |
 | `release/packages.json` | — | Private PHP ZIP and npm tgz manifest |
 
-Composer path repository `packages/*` and npm workspaces ship `review`, `exchange`, `docx` and `vue`. CI on PHP 8.4 and 8.5 runs migrations, `unindexed-fks.sql` and Pest on PostgreSQL 18.7 and 19.0 and on SQLite, plus PHPStan, Pint, and Node.js 26.13.1 `test`, `typecheck` and `build` for `docx` and `vue`.
+Publish `contracts` before `review` and `exchange`. Composer installs it automatically with either package.
+
+CI on PHP 8.4 and 8.5 runs migrations, `unindexed-fks.sql` and Pest on PostgreSQL 18.7 and 19.0 and on SQLite, plus PHPStan, Pint, and Node.js 26.13.1 `test`, `typecheck` and `build` for `docx` and `vue`.
 
 ## Toolchain
 
