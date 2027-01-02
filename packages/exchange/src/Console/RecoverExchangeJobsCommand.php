@@ -36,7 +36,7 @@ final class RecoverExchangeJobsCommand extends Command
         $reclaimed = $exchange->reclaimExpiredLeases($limit);
         $finalized = $imports->recover($limit);
         $purgedJobs = $exchange->purgeExpiredJobs(limit: $limit);
-        $skipReleases = $this->option('skip-releases');
+        $skipReleases = $this->option('skip-releases') === true;
         $purgedReleases = $skipReleases ? 0 : $exchange->purgeExpiredReleases($limit);
         $releasedPins = $pins->recover($limit, $skipReleases);
 
