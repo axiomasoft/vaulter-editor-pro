@@ -36,7 +36,7 @@ active. Each declares, in one module class (`EditorProReviewModule`, `EditorProE
 | `EventSink` (restore anchor transition) | review | On `DocumentRestored` marks anchors of earlier generations `historical`; on cross-generation replacement marks them `detached` |
 | `RevisionPruneProtection` `review.revision-pins` | review | Keeps pinned revisions out of revision pruning (`pins.enforce_retention`) |
 | `DriveExtension` `exchange.jobs` | exchange | Exposes `ExchangeOperations` on a drive handle |
-| `EventSink` `exchange.purge-pins` | exchange | Releases the Media pins of exchange jobs deleted with a purged document |
+| Tagged `NodeDeletionGuard` | exchange | Releases job and release pins for documents in the purged subtree before their rows cascade away |
 | `RouteLabelSource` | both | Metric labels of the module's routes (Vaulter request duration and throttling metrics) |
 
 Entry points from PHP are `ReviewManager` (`pins()`, `comments()`, `suggestions()`) and
@@ -90,7 +90,7 @@ A job moves `queued` → `running` → `preview_ready` (import) or `completed` (
    generation the preview was built from. A changed document answers `exchange_stale_preview`.
    `apply_command_id` makes the apply idempotent; a different id on an applied job answers
    `exchange_already_applied`.
-4. **Recover.** `vaulter-editor-pro-exchange:recover` reclaims expired leases. With automatic dispatch it resubmits these jobs and aged queued jobs. Purging expired jobs releases their Media pins.
+4. **Recover.** `vaulter-editor-pro-exchange:recover` reclaims expired leases. With automatic dispatch it resubmits these jobs and aged queued jobs. It purges expired jobs and releases, then checks for orphaned Media pins across all exchange owners. Each run removes up to `--limit` orphaned reference keys per pin type. `--skip-releases` skips both release expiry and release pin cleanup.
 
 Both `DocxExchangeRuntime` and `ExchangeActorResolver` are SPIs: bind your own implementation
 in the container to run conversions elsewhere or to resolve queued actors differently.

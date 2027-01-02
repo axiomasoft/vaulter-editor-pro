@@ -799,35 +799,6 @@ final readonly class ExchangeJobRepository
                 ->orWhere(static fn (Builder $central) => $central->whereNull('journal.tenant_id')->where($jobs.'.tenant_id', $nil)));
     }
 
-    /**
-     * Reconcile only this module's pins against the surviving owners in the purge transaction.
-     * A worker's output pin and its owner row become visible together, so no pre-purge snapshot is needed.
-     */
-    public function releasePinsForDeletedJobs(Connection $conn): void
-    {
-        $references = $this->lookup->table('blob_references');
-        $jobs = $this->lookup->table('document_exchange_jobs');
-
-        foreach ([self::SOURCE_PIN_OWNER, self::OUTPUT_PIN_OWNER] as $owner) {
-            $this->pins->releaseOwner($owner, static fn (): iterable => $conn
-                ->table($references, 'exchange_pin')
-                ->where('exchange_pin.owner_type', $owner)
-                ->whereNotExists(static function (Builder $query) use ($jobs, $conn): void {
-                    // reference_key is resolved from the outer pin query. Exchange keys are job UUIDs.
-                    $query->from($jobs, 'exchange_job')
-                        ->whereRaw(match ($conn->getDriverName()) {
-                            'pgsql' => 'id = CAST(reference_key AS uuid)',
-                            'mysql', 'mariadb' => 'id = CAST(reference_key AS CHAR(36))',
-                            default => 'id = reference_key',
-                        });
-                })
-                ->distinct()
-                ->select('exchange_pin.reference_key')
-                ->lazyById(column: 'exchange_pin.reference_key', alias: 'reference_key')
-                ->map(static fn (stdClass $row): string => Identity::stringify($row->reference_key)));
-        }
-    }
-
     private function assertActiveLease(Connection $conn, mixed $row, string $leaseToken): void
     {
         if (! $row instanceof stdClass) {

@@ -7,7 +7,6 @@ namespace Vaulter\EditorPro\Exchange\Repositories;
 use Carbon\CarbonImmutable;
 use DateTimeImmutable;
 use DateTimeInterface;
-use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
@@ -333,28 +332,6 @@ final readonly class DocumentReleaseRepository
         });
 
         return $count;
-    }
-
-    public function releasePinsForDeletedReleases(Connection $conn): void
-    {
-        $references = $this->lookup->table('blob_references');
-        $releases = $this->lookup->table('document_releases');
-
-        $this->pins->releaseOwner(self::RELEASE_PIN_OWNER, static fn (): iterable => $conn
-            ->table($references, 'release_pin')
-            ->where('release_pin.owner_type', self::RELEASE_PIN_OWNER)
-            ->whereNotExists(static function (Builder $query) use ($releases, $conn): void {
-                $query->from($releases, 'doc_release')
-                    ->whereRaw(match ($conn->getDriverName()) {
-                        'pgsql' => 'id = CAST(reference_key AS uuid)',
-                        'mysql', 'mariadb' => 'id = CAST(reference_key AS CHAR(36))',
-                        default => 'id = reference_key',
-                    });
-            })
-            ->distinct()
-            ->select('release_pin.reference_key')
-            ->lazyById(column: 'release_pin.reference_key', alias: 'reference_key')
-            ->map(static fn (stdClass $row): string => Identity::stringify($row->reference_key ?? '')));
     }
 
     /**
