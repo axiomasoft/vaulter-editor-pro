@@ -29,7 +29,6 @@ use Vaulter\EditorPro\Exchange\Errors\ExchangeProblemDefinitions;
 use Vaulter\EditorPro\Exchange\Http\Problems\ExchangeProblemCodes;
 use Vaulter\EditorPro\Exchange\Http\Support\ExchangeRouteLabels;
 use Vaulter\EditorPro\Exchange\Jobs\JournalImportSink;
-use Vaulter\EditorPro\Exchange\Jobs\ReleaseExchangePinsOnPurge;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperationPolicies;
 use Vaulter\EditorPro\Exchange\Operations\ExchangeOperations;
 use Vaulter\EditorPro\Exchange\Operations\ReleaseOperations;
@@ -158,7 +157,6 @@ final class EditorProExchangeModule implements ExtensionPlugin, WithConfiguratio
             ['slot' => RouteLabelSource::class, 'id' => 'exchange.routes', 'implementation' => ExchangeRouteLabels::class],
             ['slot' => DriveExtension::class, 'id' => 'exchange.jobs', 'implementation' => ExchangeOperations::class, 'key' => ExchangeOperations::class],
             ['slot' => DriveExtension::class, 'id' => 'exchange.releases', 'implementation' => ReleaseOperations::class, 'key' => ReleaseOperations::class],
-            ['slot' => EventSink::class, 'id' => 'exchange.purge-pins', 'implementation' => ReleaseExchangePinsOnPurge::class],
             ...(enum_exists(CommandEventType::class) ? [
                 ['slot' => EventSink::class, 'id' => 'exchange.journal-imports', 'implementation' => JournalImportSink::class],
             ] : []),

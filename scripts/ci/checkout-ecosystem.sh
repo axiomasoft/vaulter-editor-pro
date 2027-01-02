@@ -7,7 +7,8 @@
 #
 # Packman is fetched at the tag named by the version the root composer.json pins for
 # axiomasoft/packman, so CI and the path repository can never disagree. The Vaulter
-# base is pinned for the document merge contract. Collaboration follows main. VAULTER_READ_TOKEN, when set, is sent as an HTTP header
+# base is pinned for the document merge contract and the Vue createTransport export.
+# Collaboration follows main. VAULTER_READ_TOKEN, when set, is sent as an HTTP header
 # (never written into a URL or a git config) for the private repositories.
 set -euo pipefail
 
@@ -41,7 +42,7 @@ fi
 for sibling in "${siblings[@]}"; do
     case "$sibling" in
         vaulter)
-            fetch_dependency vaulter https://github.com/axiomasoft/vaulter.git 786235b54a21d730fcc4a480374d4cd5c798c9b3
+            fetch_dependency vaulter https://github.com/axiomasoft/vaulter.git f0eb6ca4e5c41630015886de9f845f97c497e87a
             ;;
         vaulter-collaboration)
             fetch_dependency "$sibling" "https://github.com/axiomasoft/$sibling.git" refs/heads/main

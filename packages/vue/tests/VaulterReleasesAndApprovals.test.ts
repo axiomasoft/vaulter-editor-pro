@@ -1,3 +1,4 @@
+import { createTransport } from '@vaulter/vue'
 import { describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
@@ -57,7 +58,7 @@ function makeRelease(overrides: Partial<DocumentRelease> = {}): DocumentRelease 
 describe('WP-E4: reviewClient holds/approvals/releases, VaulterPageBreak & UI components', () => {
   it('forwards idempotency keys on pins/holds/approvals/releases and uses node-scoped capabilities route', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse(200, { data: [] }))
-    const client = createReviewClient({ baseUrl: '/api/vaulter/v1', fetch: fetchMock })
+    const client = createReviewClient(createTransport({ fetch: fetchMock }))
 
     await client.pins.pin('doc-1', 'rev-1', { pin_reason: 'manual_version' }, 'pin-key-1')
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/vaulter/v1/review/documents/doc-1/revisions/rev-1/pin')

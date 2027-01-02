@@ -9,6 +9,7 @@ export {
   ReviewApiError,
   useReviewClient,
   vaulterReviewClientKey,
+  withReviewProblems,
 } from './api/reviewClient'
 export type {
   AddAnchoredCommentPayload,

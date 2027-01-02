@@ -1,3 +1,4 @@
+import { createTransport } from '@vaulter/vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { effectScope } from 'vue'
@@ -114,7 +115,7 @@ describe('VaulterDocxExchange UI & Reconnect Workflow (10.2)', () => {
       return jsonResponse(404, { code: 'not_found' })
     })
 
-    const client = createReviewClient({ fetch: fetchMock as unknown as typeof fetch })
+    const client = createReviewClient(createTransport({ fetch: fetchMock }))
     const wrapper = mount(VaulterDocxExchange, {
       props: {
         nodeId: 'node-1',

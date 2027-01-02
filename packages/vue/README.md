@@ -25,6 +25,26 @@ Peer dependencies: `vue`, `@tiptap/core`, `@tiptap/pm`, `@vaulter/vue`, `yjs`,
 The server side is `axiomasoft/vaulter-editor-pro-review` and
 `axiomasoft/vaulter-editor-pro-exchange`.
 
+## Review client
+
+`createReviewClient({ baseUrl, headers, csrfToken, fetch })` creates a shared
+`@vaulter/vue` transport on the first request. To reuse a host transport, pass it
+directly or use `createReviewClient({ transport })`.
+
+```ts
+import { createTransport } from '@vaulter/vue'
+import { createReviewClient, withReviewProblems } from '@vaulter/editor-pro-vue'
+
+const transport = createTransport({ baseUrl: '/api/vaulter/v1', fetch: withReviewProblems() })
+const review = createReviewClient(transport)
+```
+
+`ReviewApiError.cause` holds the shared `VaulterApiError`. The options adapter
+automatically retains the full JSON document in `ReviewApiError.problem`.
+When creating a host transport, use `withReviewProblems(fetch)` to retain
+unknown top-level fields. Otherwise only fields exposed by the shared parser
+remain available after it reads the response.
+
 ## Development
 
 ```bash
