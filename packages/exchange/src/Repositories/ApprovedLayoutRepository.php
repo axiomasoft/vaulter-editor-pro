@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace Vaulter\EditorPro\Exchange\Repositories;
 
 use Illuminate\Support\Str;
-use JsonException;
 use Override;
 use Packman\Attributes\Internal;
 use stdClass;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
+use Vaulter\EditorPro\Exchange\Support\Payload;
 use Vaulter\EditorPro\Review\Contracts\ApprovedLayoutStore;
 use Vaulter\Support\Identity;
 
@@ -209,22 +209,9 @@ final readonly class ApprovedLayoutRepository implements ApprovedLayoutStore
         ];
     }
 
-    /** @return array<mixed> */
+    /** @return array<string, mixed> */
     private static function decodeJson(mixed $raw): array
     {
-        if (is_array($raw)) {
-            return $raw;
-        }
-        if (is_string($raw) && $raw !== '') {
-            try {
-                $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
-
-                return is_array($decoded) ? $decoded : [];
-            } catch (JsonException) {
-                return [];
-            }
-        }
-
-        return [];
+        return Payload::decodeJsonMap($raw);
     }
 }

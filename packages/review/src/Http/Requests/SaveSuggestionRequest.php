@@ -9,6 +9,7 @@ use Vaulter\EditorPro\Review\Data\StructuralSuggestionInput;
 use Vaulter\EditorPro\Review\Data\TextSuggestionInput;
 use Vaulter\EditorPro\Review\Enums\SuggestionKind;
 use Vaulter\EditorPro\Review\Exceptions\UnsupportedSuggestionException;
+use Vaulter\EditorPro\Review\Support\Payload;
 use Vaulter\Http\Requests\VaulterFormRequest;
 
 /** Request payload for `POST review/documents/{node}/suggestions`. */
@@ -104,12 +105,7 @@ final class SaveSuggestionRequest extends VaulterFormRequest
      */
     private function stringMap(array $raw): array
     {
-        $out = [];
-        foreach ($raw as $k => $v) {
-            $out[(string) $k] = $v;
-        }
-
-        return $out;
+        return Payload::stringMap($raw);
     }
 
     private static function strVal(mixed $value): string

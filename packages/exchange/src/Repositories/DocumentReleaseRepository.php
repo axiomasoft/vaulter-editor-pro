@@ -10,7 +10,6 @@ use DateTimeInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
-use JsonException;
 use Packman\Attributes\Internal;
 use stdClass;
 use Vaulter\Database\VaulterDatabase;
@@ -21,6 +20,7 @@ use Vaulter\EditorPro\Exchange\Data\DocumentReleaseData;
 use Vaulter\EditorPro\Exchange\Data\DocumentReleaseSourceData;
 use Vaulter\EditorPro\Exchange\Enums\ExchangeFormat;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
+use Vaulter\EditorPro\Exchange\Support\Payload;
 use Vaulter\Media\Contracts\Cas\BlobPins;
 use Vaulter\Support\Identity;
 
@@ -431,31 +431,7 @@ final readonly class DocumentReleaseRepository
     /** @return array<string, mixed> */
     private function decodeJsonObject(mixed $raw): array
     {
-        if (is_array($raw)) {
-            $out = [];
-            foreach ($raw as $k => $v) {
-                $out[(string) $k] = $v;
-            }
-
-            return $out;
-        }
-        if (is_string($raw) && $raw !== '') {
-            try {
-                $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
-                if (is_array($decoded)) {
-                    $out = [];
-                    foreach ($decoded as $k => $v) {
-                        $out[(string) $k] = $v;
-                    }
-
-                    return $out;
-                }
-            } catch (JsonException) {
-                return [];
-            }
-        }
-
-        return [];
+        return Payload::decodeJsonMap($raw);
     }
 
     private function toImmutable(mixed $value): ?DateTimeImmutable

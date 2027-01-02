@@ -31,9 +31,7 @@ use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Drive\Contracts\DriveHandle;
 use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Enums\Access\Ability;
-use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
-use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Exceptions\Nodes\InvalidCursorException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
@@ -296,10 +294,7 @@ final readonly class SuggestionOperations implements DriveExtension
      */
     public function save(int|string $nodeId, TextSuggestionInput|StructuralSuggestionInput $input, ?int $expectedVersion = 0, ?array $ifMatch = null): TextSuggestion
     {
-        $drive = ReviewDriveHandle::fromContext($this->vaulter, $this->context);
-        if ($drive->snapshot()->status !== DriveStatus::Active) {
-            throw DriveArchivedException::forDrive($drive->snapshot()->id);
-        }
+        $drive = ReviewDriveHandle::activeFromContext($this->vaulter, $this->context);
 
         $nodeSnap = $drive->nodes()->find($nodeId);
         $abilities = $drive->nodes()->abilities($nodeSnap)->flags;

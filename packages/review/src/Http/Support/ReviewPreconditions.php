@@ -8,9 +8,7 @@ use Illuminate\Http\Request;
 use Packman\Attributes\Internal;
 use Vaulter\Documents\Exceptions\CommentNotFoundException;
 use Vaulter\Drive\Enums\Access\Ability;
-use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
-use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
@@ -119,10 +117,7 @@ final readonly class ReviewPreconditions
         bool $delete,
         bool $authorOnly = false,
     ): AnchoredCommentData {
-        $drive = ReviewDriveHandle::fromContext($this->vaulter, $context);
-        if ($drive->snapshot()->status !== DriveStatus::Active) {
-            throw DriveArchivedException::forDrive($drive->snapshot()->id);
-        }
+        $drive = ReviewDriveHandle::activeFromContext($this->vaulter, $context);
 
         $drive->nodes()->find($nodeId);
         $ops = $drive->extension(AnchoredCommentOperations::class);

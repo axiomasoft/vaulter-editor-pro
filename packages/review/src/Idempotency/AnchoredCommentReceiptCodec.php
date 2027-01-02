@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Vaulter\EditorPro\Review\Idempotency;
 
-use DateTimeImmutable;
 use InvalidArgumentException;
 use LogicException;
 use Packman\Attributes\Internal;
@@ -13,6 +12,8 @@ use Vaulter\EditorPro\Review\Data\AnchoredCommentData;
 use Vaulter\EditorPro\Review\Data\CommentAnchorData;
 use Vaulter\EditorPro\Review\Enums\AnchorState;
 use Vaulter\EditorPro\Review\Enums\SelectorKind;
+use Vaulter\EditorPro\Review\Support\Payload;
+use Vaulter\EditorPro\Review\Support\ReceiptFields;
 use Vaulter\Idempotency\ReceiptCodec;
 use Vaulter\Idempotency\ResourceRef;
 
@@ -21,8 +22,6 @@ use Vaulter\Idempotency\ResourceRef;
 final class AnchoredCommentReceiptCodec implements ReceiptCodec
 {
     public const string KIND = 'review.anchored-comment';
-
-    private const string TIME_FORMAT = 'Y-m-d\TH:i:s.uP';
 
     public function kind(): string
     {
@@ -45,8 +44,8 @@ final class AnchoredCommentReceiptCodec implements ReceiptCodec
 
         return [
             'etag' => $result->etag,
-            'edited_at' => $result->editedAt?->format(self::TIME_FORMAT),
-            'archived_at' => $result->archivedAt?->format(self::TIME_FORMAT),
+            'edited_at' => $result->editedAt?->format(ReceiptFields::TIME_FORMAT),
+            'archived_at' => $result->archivedAt?->format(ReceiptFields::TIME_FORMAT),
             'archived_by' => $result->archivedBy,
             'comment' => [
                 'id' => $c->id,
@@ -56,9 +55,9 @@ final class AnchoredCommentReceiptCodec implements ReceiptCodec
                 'author_id' => $c->authorId,
                 'body' => $c->body,
                 'anchor' => $c->anchor,
-                'resolved_at' => $c->resolvedAt?->format(self::TIME_FORMAT),
+                'resolved_at' => $c->resolvedAt?->format(ReceiptFields::TIME_FORMAT),
                 'resolved_by' => $c->resolvedBy,
-                'created_at' => $c->createdAt->format(self::TIME_FORMAT),
+                'created_at' => $c->createdAt->format(ReceiptFields::TIME_FORMAT),
                 'version' => $c->version,
             ],
             'anchor' => $a === null ? null : [
@@ -75,72 +74,65 @@ final class AnchoredCommentReceiptCodec implements ReceiptCodec
                 'anchor_state' => $a->anchorState->value,
                 'version' => $a->version,
                 'etag' => $a->etag,
-                'created_at' => $a->createdAt->format(self::TIME_FORMAT),
-                'updated_at' => $a->updatedAt->format(self::TIME_FORMAT),
+                'created_at' => $a->createdAt->format(ReceiptFields::TIME_FORMAT),
+                'updated_at' => $a->updatedAt->format(ReceiptFields::TIME_FORMAT),
             ],
         ];
     }
 
     public function decode(array $body, int $version): AnchoredCommentData
     {
-        if ($version !== 1) {
-            throw new LogicException(sprintf('[Vaulter Review] Unknown receipt version %d for %s.', $version, self::KIND));
-        }
+        ReceiptFields::assertVersion($version, self::KIND);
 
         $c = $body['comment'] ?? null;
         if (! is_array($c)) {
             throw new LogicException('[Vaulter Review] Missing comment payload in receipt.');
         }
 
-        /** @var array<string, mixed>|null $legacyAnchor */
-        $legacyAnchor = is_array($c['anchor'] ?? null) ? $c['anchor'] : null;
-
         $comment = new CommentSnapshot(
-            id: $this->requireString($c, 'id'),
-            nodeId: $this->requireString($c, 'node_id'),
-            parentId: is_string($c['parent_id'] ?? null) ? $c['parent_id'] : null,
-            authorType: $this->requireString($c, 'author_type'),
-            authorId: $this->requireString($c, 'author_id'),
-            body: $this->requireString($c, 'body'),
-            anchor: $legacyAnchor,
-            resolvedAt: $this->nullableTime($c['resolved_at'] ?? null),
-            resolvedBy: is_string($c['resolved_by'] ?? null) ? $c['resolved_by'] : null,
-            createdAt: $this->requiredTime($c['created_at'] ?? null),
-            version: $this->requireInt($c, 'version'),
+            id: ReceiptFields::requireString($c, 'id'),
+            nodeId: ReceiptFields::requireString($c, 'node_id'),
+            parentId: ReceiptFields::optionalString($c['parent_id'] ?? null),
+            authorType: ReceiptFields::requireString($c, 'author_type'),
+            authorId: ReceiptFields::requireString($c, 'author_id'),
+            body: ReceiptFields::requireString($c, 'body'),
+            anchor: is_array($c['anchor'] ?? null) ? Payload::stringMap($c['anchor']) : null,
+            resolvedAt: ReceiptFields::nullableTime($c['resolved_at'] ?? null),
+            resolvedBy: ReceiptFields::optionalString($c['resolved_by'] ?? null),
+            createdAt: ReceiptFields::requiredTime($c['created_at'] ?? null),
+            version: ReceiptFields::requireInt($c, 'version'),
         );
 
         $anchorData = null;
         $a = $body['anchor'] ?? null;
         if (is_array($a)) {
-            /** @var array<string, mixed> $selectorPayload */
-            $selectorPayload = is_array($a['selector_payload'] ?? null) ? $a['selector_payload'] : [];
-
+            $rawSelectorKind = ReceiptFields::requireString($a, 'selector_kind');
             $anchorData = new CommentAnchorData(
-                id: $this->requireString($a, 'id'),
-                commentId: $this->requireString($a, 'comment_id'),
-                documentId: $this->requireString($a, 'document_id'),
-                generation: $this->requireInt($a, 'generation'),
-                sourcePosition: $this->requireInt($a, 'source_position'),
-                schemaVersion: $this->requireInt($a, 'schema_version'),
-                blockId: $this->requireString($a, 'block_id'),
-                selectorKind: SelectorKind::tryFrom($rawSelectorKind = $this->requireString($a, 'selector_kind')) ?? $rawSelectorKind,
-                selectorPayload: $selectorPayload,
-                quoteText: $this->requireString($a, 'quote_text'),
-                anchorState: AnchorState::from($this->requireString($a, 'anchor_state')),
-                version: $this->requireInt($a, 'version'),
-                etag: $this->requireString($a, 'etag'),
-                createdAt: $this->requiredTime($a['created_at'] ?? null),
-                updatedAt: $this->requiredTime($a['updated_at'] ?? null),
+                id: ReceiptFields::requireString($a, 'id'),
+                commentId: ReceiptFields::requireString($a, 'comment_id'),
+                documentId: ReceiptFields::requireString($a, 'document_id'),
+                generation: ReceiptFields::requireInt($a, 'generation'),
+                sourcePosition: ReceiptFields::requireInt($a, 'source_position'),
+                schemaVersion: ReceiptFields::requireInt($a, 'schema_version'),
+                blockId: ReceiptFields::requireString($a, 'block_id'),
+                selectorKind: SelectorKind::tryFrom($rawSelectorKind) ?? $rawSelectorKind,
+                selectorPayload: Payload::stringMapOrEmpty($a['selector_payload'] ?? null),
+                quoteText: ReceiptFields::requireString($a, 'quote_text'),
+                anchorState: AnchorState::from(ReceiptFields::requireString($a, 'anchor_state')),
+                version: ReceiptFields::requireInt($a, 'version'),
+                etag: ReceiptFields::requireString($a, 'etag'),
+                createdAt: ReceiptFields::requiredTime($a['created_at'] ?? null),
+                updatedAt: ReceiptFields::requiredTime($a['updated_at'] ?? null),
             );
         }
 
         return new AnchoredCommentData(
             comment: $comment,
             anchor: $anchorData,
-            etag: $this->requireString($body, 'etag'),
-            editedAt: $this->nullableTime($body['edited_at'] ?? null),
-            archivedAt: $this->nullableTime($body['archived_at'] ?? null),
-            archivedBy: is_string($body['archived_by'] ?? null) ? $body['archived_by'] : null,
+            etag: ReceiptFields::requireString($body, 'etag'),
+            editedAt: ReceiptFields::nullableTime($body['edited_at'] ?? null),
+            archivedAt: ReceiptFields::nullableTime($body['archived_at'] ?? null),
+            archivedBy: ReceiptFields::optionalString($body['archived_by'] ?? null),
         );
     }
 
@@ -151,43 +143,5 @@ final class AnchoredCommentReceiptCodec implements ReceiptCodec
         }
 
         return new ResourceRef('node', $result->comment->nodeId);
-    }
-
-    /** @param array<array-key, mixed> $fields */
-    private function requireString(array $fields, string $key): string
-    {
-        $val = $fields[$key] ?? null;
-        if (! is_string($val)) {
-            throw new LogicException(sprintf('[Vaulter Review] Receipt missing string "%s".', $key));
-        }
-
-        return $val;
-    }
-
-    /** @param array<array-key, mixed> $fields */
-    private function requireInt(array $fields, string $key): int
-    {
-        $val = $fields[$key] ?? null;
-        if (! is_int($val)) {
-            throw new LogicException(sprintf('[Vaulter Review] Receipt missing int "%s".', $key));
-        }
-
-        return $val;
-    }
-
-    private function requiredTime(mixed $raw): DateTimeImmutable
-    {
-        return $this->nullableTime($raw) ?? throw new LogicException('[Vaulter Review] Receipt missing valid timestamp.');
-    }
-
-    private function nullableTime(mixed $raw): ?DateTimeImmutable
-    {
-        if (! is_string($raw) || $raw === '') {
-            return null;
-        }
-
-        $parsed = DateTimeImmutable::createFromFormat(self::TIME_FORMAT, $raw);
-
-        return $parsed !== false ? $parsed : throw new LogicException('[Vaulter Review] Invalid timestamp in receipt.');
     }
 }

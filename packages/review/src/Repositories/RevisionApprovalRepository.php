@@ -25,6 +25,7 @@ use Vaulter\EditorPro\Review\Data\RevisionApprovalData;
 use Vaulter\EditorPro\Review\Enums\ApprovalState;
 use Vaulter\EditorPro\Review\Exceptions\RevisionApprovalConflictException;
 use Vaulter\EditorPro\Review\Exceptions\RevisionApprovalNotFoundException;
+use Vaulter\EditorPro\Review\Support\Payload;
 use Vaulter\Support\Identity;
 
 /**
@@ -418,19 +419,7 @@ final readonly class RevisionApprovalRepository implements ApprovedReleaseLookup
     /** @return array<string, mixed> */
     private function decodeJsonObject(mixed $raw): array
     {
-        if (is_array($raw)) {
-            /** @var array<string, mixed> $raw */
-            return $raw;
-        }
-        if (is_string($raw) && $raw !== '') {
-            $decoded = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
-            if (is_array($decoded)) {
-                /** @var array<string, mixed> $decoded */
-                return $decoded;
-            }
-        }
-
-        return [];
+        return Payload::decodeJsonMap($raw, throw: true);
     }
 
     private function toImmutable(mixed $value): ?DateTimeImmutable

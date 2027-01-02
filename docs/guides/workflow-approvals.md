@@ -180,7 +180,7 @@ Keep the document ID, any source selectors and all text out of notifications.
    refresh after a conflict. Reconcile an unknown outcome with Workflows
    before offering another decision.
 
-Run the example on an isolated test machine with PHP 8.4, PostgreSQL 18 tools,
+Run the example on an isolated test machine with PHP 8.5, PostgreSQL 18 tools,
 Node 26, Playwright Chromium and the installed sibling packages. From the
 repository root, with the database environment variables unset so the harness
 creates a disposable cluster, run the following command.

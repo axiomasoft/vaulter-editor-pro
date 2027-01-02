@@ -14,6 +14,7 @@ use Vaulter\Configuration\IdsOptions;
 use Vaulter\Database\VaulterDatabase;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
+use Vaulter\EditorPro\Exchange\Support\Payload;
 use Vaulter\Support\Identity;
 use Vaulter\ValueObjects\Access\ActorRef;
 
@@ -113,11 +114,25 @@ final readonly class ExchangeLookup
         }
 
         return match ($this->idsOptions->strategy) {
-            'bigint' => preg_match('/^[0-9]+$/', $raw) === 1,
+            'bigint' => $this->fitsBigint($raw),
             'uuid7' => preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $raw) === 1,
             'ulid' => preg_match('/^[0-9A-HJKMNP-TV-Z]{26}$/i', $raw) === 1,
             default => true,
         };
+    }
+
+    private function fitsBigint(string $key): bool
+    {
+        if (! ctype_digit($key)) {
+            return false;
+        }
+        $key = ltrim($key, '0');
+        $maximum = in_array($this->connection()->getDriverName(), ['mysql', 'mariadb'], true)
+            ? '18446744073709551615'
+            : '9223372036854775807';
+
+        return strlen($key) < strlen($maximum)
+            || (strlen($key) === strlen($maximum) && strcmp($key, $maximum) <= 0);
     }
 
     public function isUuid(string $value): bool
@@ -160,19 +175,7 @@ final readonly class ExchangeLookup
 
     public static function journalProposalId(string $jobId, string $commandId): string
     {
-        $hash = hash('sha256', 'proposal:'.$jobId.':'.$commandId);
-        $b = substr($hash, 0, 32);
-        $timeHi = (hexdec(substr($b, 12, 4)) & 0x0FFF) | 0x4000;
-        $clockSeq = (hexdec(substr($b, 16, 4)) & 0x3FFF) | 0x8000;
-
-        return sprintf(
-            '%s-%s-%04x-%04x-%s',
-            substr($b, 0, 8),
-            substr($b, 8, 4),
-            $timeHi,
-            $clockSeq,
-            substr($b, 20, 12),
-        );
+        return Payload::deterministicUuid('proposal:'.$jobId.':'.$commandId);
     }
 
     public function encodeFingerprintHex(string $hex, ?Connection $connection = null): string

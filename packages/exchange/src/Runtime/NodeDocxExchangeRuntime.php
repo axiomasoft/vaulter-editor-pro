@@ -13,6 +13,7 @@ use Vaulter\EditorPro\Exchange\Contracts\DocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeExportResult;
 use Vaulter\EditorPro\Exchange\Data\ExchangeRuntimeImportResult;
 use Vaulter\EditorPro\Exchange\Exceptions\ExchangeException;
+use Vaulter\EditorPro\Exchange\Support\Payload;
 use Vaulter\Support\CheckedStream;
 
 /**
@@ -463,27 +464,12 @@ final class NodeDocxExchangeRuntime implements DocxExchangeRuntime
      */
     private static function stringKeyMap(array $raw): array
     {
-        $out = [];
-        foreach ($raw as $k => $v) {
-            $out[(string) $k] = $v;
-        }
-
-        return $out;
+        return Payload::stringMap($raw);
     }
 
     /** @return list<array<string, mixed>> */
     private static function listOfStringMaps(mixed $raw): array
     {
-        if (! is_array($raw)) {
-            return [];
-        }
-        $out = [];
-        foreach ($raw as $item) {
-            if (is_array($item)) {
-                $out[] = self::stringKeyMap($item);
-            }
-        }
-
-        return $out;
+        return Payload::listOfStringMaps($raw);
     }
 }
