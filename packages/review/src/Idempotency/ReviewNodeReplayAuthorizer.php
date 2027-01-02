@@ -6,9 +6,7 @@ namespace Vaulter\EditorPro\Review\Idempotency;
 
 use Packman\Attributes\Internal;
 use Vaulter\Drive\Enums\Access\Ability;
-use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
-use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
@@ -34,10 +32,7 @@ final readonly class ReviewNodeReplayAuthorizer implements ReplayAuthorizer
     public function authorize(?ResourceRef $resource, ?ResourceRef $scope): void
     {
         $targetNodeId = $resource?->kind === 'node' ? $resource->id : ($scope?->kind === 'node' ? $scope->id : $this->nodeId);
-        $drive = ReviewDriveHandle::fromContext($this->vaulter, $this->context);
-        if ($drive->snapshot()->status !== DriveStatus::Active) {
-            throw DriveArchivedException::forDrive($drive->snapshot()->id);
-        }
+        $drive = ReviewDriveHandle::activeFromContext($this->vaulter, $this->context);
 
         $drive->nodes()->find($targetNodeId);
         $abilities = $drive->nodes()->abilities($targetNodeId)->flags;

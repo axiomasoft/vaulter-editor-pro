@@ -6,6 +6,7 @@ namespace Vaulter\EditorPro\Review\Support;
 
 use Packman\Attributes\Internal;
 use Vaulter\Drive\Contracts\DriveHandle;
+use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
@@ -35,6 +36,23 @@ final class ReviewDriveHandle
 
         if ($withIdempotency && $context->operation->idempotencyKey !== null) {
             $drive = $drive->withIdempotencyKey($context->operation->idempotencyKey, $context->operation->requestFingerprint);
+        }
+
+        return $drive;
+    }
+
+    public static function activeFromContext(
+        Vaulter $vaulter,
+        DriveContext $context,
+        bool $withIdempotency = false,
+    ): DriveHandle {
+        return self::assertActive(self::fromContext($vaulter, $context, $withIdempotency));
+    }
+
+    public static function assertActive(DriveHandle $drive): DriveHandle
+    {
+        if ($drive->snapshot()->status !== DriveStatus::Active) {
+            throw DriveArchivedException::forDrive($drive->snapshot()->id);
         }
 
         return $drive;

@@ -55,7 +55,7 @@ PostgreSQL 18 cluster from `/usr/lib/postgresql/18/bin`.
 `.github/workflows/ci.yml` is a DAG. GitHub draws it from each job's `needs`:
 
 ```
-changes ──► quality ──► php (8.4/8.5 × PostgreSQL 18.7/19.0, SQLite once per PHP)
+changes ──► quality ──► php (8.5/8.6 × PostgreSQL 18.7/19.0, SQLite once per PHP)
                    ├──► mysql (MySQL 9.7 exchange and review integration)
                    ├──► node (docx and vue test, typecheck, build)
                    ├──► docx-libreoffice (corpus gate)
@@ -68,14 +68,14 @@ changes ──► quality ──► php (8.4/8.5 × PostgreSQL 18.7/19.0, SQLite
    lanes whose files did not change. An E2E-only change runs quality and Playwright. Changes to DOCX corpus binaries run the PHP, MySQL, Node, LibreOffice and Playwright checks that consume those fixtures.
 2. **Quality** is the fast fail: the Node engines assertion, stop-cranes, `composer validate`,
    Pint, PHPStan, actionlint and zizmor. Heavier lanes start only after it succeeds.
-3. **PHP, MySQL, Node, LibreOffice and E2E** then run in parallel. The PHP 8.4 / PostgreSQL 18.7 cell
+3. **PHP, MySQL, Node, LibreOffice and E2E** then run in parallel. The PHP 8.5 / PostgreSQL 18.7 cell
    uploads a Clover coverage artifact.
 4. **CI gate** compares each result with the change plan. Every selected lane must succeed and every unselected lane must be skipped. A missing plan fails the gate. Branch protection requires `CI gate`.
 
 Triggers: pushes to `main`, pull requests, and manual `workflow_dispatch`. A PR branch is tested by its
 `pull_request` run only (no second push run). A newer run of the same PR cancels the earlier one; runs on
-`main` are never cancelled. The PHP matrix covers PHP 8.4, 8.5 and 8.6 on PostgreSQL 18.7 and PostgreSQL
-19.0 on PHP 8.4 (four jobs instead of the full cross product of six).
+`main` are never cancelled. The PHP matrix covers PHP 8.5 and 8.6 on PostgreSQL 18.7 and PostgreSQL
+19.0.
 Every action is pinned to a commit SHA and the database images to a digest. PHP and Node setup,
 Composer/npm caching, and workflow lint live in composite actions under `.github/actions/`.
 

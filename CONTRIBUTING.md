@@ -24,7 +24,7 @@ writes it to a URL or git config.
 
 ## Prerequisites
 
-- PHP `>=8.4 <8.6` with Composer
+- PHP `>=8.5 <8.7` with Composer
 - Node.js `>=26.13.1` with npm
 - PostgreSQL 18 or 19 for the server-database lane (optional locally; SQLite is the default)
 

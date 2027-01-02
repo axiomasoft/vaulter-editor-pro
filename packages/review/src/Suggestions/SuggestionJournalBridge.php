@@ -22,6 +22,7 @@ use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\EditorPro\Review\Exceptions\SuggestionConflictException;
+use Vaulter\EditorPro\Review\Support\Payload;
 use Vaulter\Support\Identity;
 use Vaulter\ValueObjects\Access\ActorRef;
 
@@ -277,12 +278,7 @@ final readonly class SuggestionJournalBridge
      */
     private function stringMap(array $raw): array
     {
-        $out = [];
-        foreach ($raw as $k => $v) {
-            $out[(string) $k] = $v;
-        }
-
-        return $out;
+        return Payload::stringMap($raw);
     }
 
     public static function canonicalDigest(mixed $value): string
@@ -292,19 +288,7 @@ final readonly class SuggestionJournalBridge
 
     public static function deterministicUuid(string $seed): string
     {
-        $hash = hash('sha256', $seed);
-        $b = substr($hash, 0, 32);
-        $timeHi = (hexdec(substr($b, 12, 4)) & 0x0FFF) | 0x4000;
-        $clockSeq = (hexdec(substr($b, 16, 4)) & 0x3FFF) | 0x8000;
-
-        return sprintf(
-            '%s-%s-%04x-%04x-%s',
-            substr($b, 0, 8),
-            substr($b, 8, 4),
-            $timeHi,
-            $clockSeq,
-            substr($b, 20, 12),
-        );
+        return Payload::deterministicUuid($seed);
     }
 
     private static function canonical(mixed $value): mixed

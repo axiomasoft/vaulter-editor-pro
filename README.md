@@ -17,11 +17,11 @@ Private / proprietary distribution channel.
 
 Publish `contracts` before `review` and `exchange`. Composer installs it automatically with either package.
 
-CI on PHP 8.4 and 8.5 runs migrations, `unindexed-fks.sql` and Pest on PostgreSQL 18.7 and 19.0 and on SQLite, plus PHPStan, Pint, and Node.js 26.13.1 `test`, `typecheck` and `build` for `docx` and `vue`.
+CI on PHP 8.5 and 8.6 runs migrations, `unindexed-fks.sql` and Pest on PostgreSQL 18.7 and 19.0 and on SQLite, plus PHPStan, Pint, and Node.js 26.13.1 `test`, `typecheck` and `build` for `docx` and `vue`.
 
 ## Toolchain
 
-- PHP `>=8.4 <8.6`
+- PHP `>=8.5 <8.7`
 - Node.js `>=26.13.1` (`package.json` `engines.node`)
 - PostgreSQL CI matrix: 18.7 and 19.0
 
@@ -41,7 +41,7 @@ checked out by `scripts/ci/checkout-ecosystem.sh` with `secrets.VAULTER_READ_TOK
 - **Stop-cranes**: `composer validate` and `scripts/ci/engineering-rails.py` (license
   denylist: copyleft, `UNLICENSED`, commercial TipTap and Univer package scopes; banned calls and patterns), with its negative
   self-test.
-- **PHP 8.4/8.5 × PostgreSQL 18.7/19.0**: build the DOCX CLI, migrate,
+- **PHP 8.5/8.6 × PostgreSQL 18.7/19.0**: build the DOCX CLI, migrate,
   `scripts/ci/sql/unindexed-fks.sql`, then `composer test:parallel` on PostgreSQL (one database
   per worker) and on SQLite.
 - **MySQL 9.7** runs exchange and review integration tests, including interrupted migration recovery.

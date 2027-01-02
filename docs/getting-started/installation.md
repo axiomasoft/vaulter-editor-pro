@@ -8,7 +8,7 @@ commands below assume that channel is configured as a Composer repository and an
 
 | | Version |
 | --- | --- |
-| PHP | `>=8.4 <8.7` (exchange also needs `ext-zip`, `ext-xmlreader`, `ext-libxml`) |
+| PHP | `>=8.5 <8.7` (exchange also needs `ext-zip`, `ext-xmlreader`, `ext-libxml`) |
 | Laravel | 13 |
 | Vaulter | `axiomasoft/vaulter-core`, `-drive`, `-documents` 1.x; exchange also `-media` 1.x |
 | Node.js | `>=26.13.1` (exchange workers run the DOCX CLI; the frontend build) |

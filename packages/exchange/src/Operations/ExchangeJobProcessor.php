@@ -34,6 +34,7 @@ use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
 use Vaulter\EditorPro\Exchange\Runtime\LegacyImportRegistry;
 use Vaulter\EditorPro\Exchange\Runtime\PdfRenderer;
 use Vaulter\EditorPro\Exchange\Security\DocxZipArchiveGuard;
+use Vaulter\EditorPro\Exchange\Support\Payload;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\Data\Snapshots\BlobSnapshot;
 use Vaulter\Media\Exceptions\Cas\BlobUnavailableException;
@@ -575,27 +576,12 @@ final readonly class ExchangeJobProcessor
      */
     private static function stringMap(array $raw): array
     {
-        $out = [];
-        foreach ($raw as $k => $v) {
-            $out[(string) $k] = $v;
-        }
-
-        return $out;
+        return Payload::stringMap($raw);
     }
 
     /** @return list<array<string, mixed>> */
     private static function listOfStringMaps(mixed $raw): array
     {
-        if (! is_array($raw)) {
-            return [];
-        }
-        $out = [];
-        foreach ($raw as $item) {
-            if (is_array($item)) {
-                $out[] = self::stringMap($item);
-            }
-        }
-
-        return $out;
+        return Payload::listOfStringMaps($raw);
     }
 }

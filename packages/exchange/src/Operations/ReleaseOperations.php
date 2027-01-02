@@ -21,14 +21,11 @@ use Vaulter\Drive\Contracts\DriveHandle;
 use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Data\Snapshots\NodeSnapshot;
 use Vaulter\Drive\Enums\Access\Ability;
-use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
-use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Contracts\BatchEmbeddedSourceAccessPolicy;
-use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceAccessPolicy;
 use Vaulter\EditorPro\Contracts\EmbeddedSourceResolver;
 use Vaulter\EditorPro\Contracts\ReleaseArtifactRenderer;
@@ -54,6 +51,8 @@ use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
 use Vaulter\EditorPro\Exchange\Runtime\NodeDocxExchangeRuntime;
 use Vaulter\EditorPro\Exchange\Runtime\PdfRenderer;
 use Vaulter\EditorPro\Exchange\Runtime\ReleaseArtifactRendererRegistry;
+use Vaulter\EditorPro\Exchange\Support\ContentProtectionGuard;
+use Vaulter\EditorPro\Exchange\Support\Payload;
 use Vaulter\Idempotency\IdempotentWrite;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\ValueObjects\Cas\BlobScope;
@@ -947,28 +946,17 @@ final readonly class ReleaseOperations implements DriveExtension
 
     private function activeDrive(): DriveHandle
     {
-        $drive = $this->drive();
-        if ($drive->snapshot()->status !== DriveStatus::Active) {
-            throw DriveArchivedException::forDrive($drive->snapshot()->id);
-        }
-
-        return $drive;
+        return ExchangeDriveHandle::activeFromContext($this->vaulter, $this->context);
     }
 
     private function assertWriteAllowed(string $nodeId, string $operation): void
     {
-        $policy = $this->protectionPolicy();
-        if ($policy !== null && ! $policy->allowsWrite($this->context, $nodeId, $operation)) {
-            throw PermissionDeniedException::forAction($operation);
-        }
+        ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $nodeId, $operation);
     }
 
     private function assertExportAllowed(string $nodeId, string $format): void
     {
-        $policy = $this->protectionPolicy();
-        if ($policy !== null && ! $policy->allowsExport($this->context, $nodeId, $format)) {
-            throw PermissionDeniedException::forAction('exchange.export');
-        }
+        ContentProtectionGuard::assertExportAllowed($this->container, $this->context, $nodeId, $format);
     }
 
     private function artifactRenderers(): ReleaseArtifactRendererRegistry
@@ -981,15 +969,6 @@ final readonly class ReleaseOperations implements DriveExtension
         }
 
         return new ReleaseArtifactRendererRegistry;
-    }
-
-    private function protectionPolicy(): ?ContentProtectionPolicy
-    {
-        if (! $this->container->bound(ContentProtectionPolicy::class)) {
-            return null;
-        }
-
-        return $this->container->make(ContentProtectionPolicy::class);
     }
 
     private static function nodeIdOf(NodeSnapshot|string|int $node): string
@@ -1009,21 +988,6 @@ final readonly class ReleaseOperations implements DriveExtension
     /** @return list<array<string, mixed>> */
     private static function listOfStringMaps(mixed $raw): array
     {
-        if (! is_array($raw)) {
-            return [];
-        }
-        $out = [];
-        foreach ($raw as $item) {
-            if (! is_array($item)) {
-                continue;
-            }
-            $row = [];
-            foreach ($item as $k => $v) {
-                $row[(string) $k] = $v;
-            }
-            $out[] = $row;
-        }
-
-        return $out;
+        return Payload::listOfStringMaps($raw);
     }
 }

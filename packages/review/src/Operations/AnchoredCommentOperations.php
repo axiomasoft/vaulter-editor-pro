@@ -26,9 +26,7 @@ use Vaulter\Drive\Contracts\DriveHandle;
 use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Data\Snapshots\NodeSnapshot;
 use Vaulter\Drive\Enums\Access\Ability;
-use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
-use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
@@ -42,6 +40,7 @@ use Vaulter\EditorPro\Review\Data\CommentAnchorData;
 use Vaulter\EditorPro\Review\Data\CommentAnchorInput;
 use Vaulter\EditorPro\Review\Enums\AnchorState;
 use Vaulter\EditorPro\Review\Enums\CommentFilterStatus;
+use Vaulter\EditorPro\Review\Enums\CommentMutationVerb;
 use Vaulter\EditorPro\Review\Enums\HoldReason;
 use Vaulter\EditorPro\Review\Enums\ReviewEventType;
 use Vaulter\EditorPro\Review\Enums\SelectorKind;
@@ -392,7 +391,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
                 context: $this->context,
                 vaulter: $this->vaulter,
                 documentsOptions: $this->documentsOptions,
-                verb: ReviewCommentReplayAuthorizer::VERB_ADD,
+                verb: CommentMutationVerb::Add,
                 nodeId: $nodeId,
             ),
             fingerprint: [
@@ -504,7 +503,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             context: $this->context,
             vaulter: $this->vaulter,
             documentsOptions: $this->documentsOptions,
-            verb: ReviewCommentReplayAuthorizer::VERB_RESOLVE,
+            verb: CommentMutationVerb::Resolve,
             nodeId: $nodeId,
         );
 
@@ -565,7 +564,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             context: $this->context,
             vaulter: $this->vaulter,
             documentsOptions: $this->documentsOptions,
-            verb: ReviewCommentReplayAuthorizer::VERB_REOPEN,
+            verb: CommentMutationVerb::Reopen,
             nodeId: $nodeId,
         );
 
@@ -632,7 +631,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             context: $this->context,
             vaulter: $this->vaulter,
             documentsOptions: $this->documentsOptions,
-            verb: ReviewCommentReplayAuthorizer::VERB_REANCHOR,
+            verb: CommentMutationVerb::Reanchor,
             nodeId: $nodeId,
         );
 
@@ -851,7 +850,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             context: $this->context,
             vaulter: $this->vaulter,
             documentsOptions: $this->documentsOptions,
-            verb: ReviewCommentReplayAuthorizer::VERB_ADD,
+            verb: CommentMutationVerb::Add,
             nodeId: $nodeId,
         );
 
@@ -897,7 +896,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             context: $this->context,
             vaulter: $this->vaulter,
             documentsOptions: $this->documentsOptions,
-            verb: ReviewCommentReplayAuthorizer::VERB_EDIT,
+            verb: CommentMutationVerb::Edit,
             nodeId: $nodeId,
         );
 
@@ -975,7 +974,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
             context: $this->context,
             vaulter: $this->vaulter,
             documentsOptions: $this->documentsOptions,
-            verb: ReviewCommentReplayAuthorizer::VERB_ARCHIVE,
+            verb: CommentMutationVerb::Archive,
             nodeId: $nodeId,
         );
 
@@ -1049,9 +1048,7 @@ final readonly class AnchoredCommentOperations implements DriveExtension
 
     private function assertMutableCommentsContext(DriveHandle $drive): void
     {
-        if ($drive->snapshot()->status !== DriveStatus::Active) {
-            throw DriveArchivedException::forDrive($drive->snapshot()->id);
-        }
+        ReviewDriveHandle::assertActive($drive);
 
         if (! $this->documentsOptions->comments->enabled || ! $drive->profile()->commentsEnabled()) {
             throw ProfileRestrictionException::forOperation('comments');

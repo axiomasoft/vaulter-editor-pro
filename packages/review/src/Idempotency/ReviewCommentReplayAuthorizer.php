@@ -7,13 +7,12 @@ namespace Vaulter\EditorPro\Review\Idempotency;
 use Packman\Attributes\Internal;
 use Vaulter\Documents\Configuration\DocumentsOptions;
 use Vaulter\Drive\Enums\Access\Ability;
-use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
-use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Data\AnchoredCommentData;
+use Vaulter\EditorPro\Review\Enums\CommentMutationVerb;
 use Vaulter\EditorPro\Review\Support\ReviewDriveHandle;
 use Vaulter\Idempotency\ReplayAuthorizer;
 use Vaulter\Idempotency\ResourceRef;
@@ -27,31 +26,35 @@ final class ReviewCommentReplayAuthorizer implements ReplayAuthorizer
 {
     public const string AUTHORED = 'node-author';
 
-    public const string VERB_ADD = 'add';
+    public const string VERB_ADD = CommentMutationVerb::Add->value;
 
-    public const string VERB_EDIT = 'edit';
+    public const string VERB_EDIT = CommentMutationVerb::Edit->value;
 
-    public const string VERB_ARCHIVE = 'archive';
+    public const string VERB_ARCHIVE = CommentMutationVerb::Archive->value;
 
-    public const string VERB_RESOLVE = 'resolve';
+    public const string VERB_RESOLVE = CommentMutationVerb::Resolve->value;
 
-    public const string VERB_REOPEN = 'reopen';
+    public const string VERB_REOPEN = CommentMutationVerb::Reopen->value;
 
-    public const string VERB_REANCHOR = 'reanchor';
+    public const string VERB_REANCHOR = CommentMutationVerb::Reanchor->value;
 
     private bool $provedByAuthorship = false;
+
+    private readonly CommentMutationVerb $verb;
 
     public function __construct(
         private readonly DriveContext $context,
         private readonly Vaulter $vaulter,
         private readonly DocumentsOptions $documentsOptions,
-        private readonly string $verb,
+        CommentMutationVerb|string $verb,
         private readonly string $nodeId,
-    ) {}
+    ) {
+        $this->verb = $verb instanceof CommentMutationVerb ? $verb : CommentMutationVerb::from($verb);
+    }
 
     public function provedByAuthorship(): void
     {
-        if ($this->verb !== self::VERB_ADD) {
+        if ($this->verb !== CommentMutationVerb::Add) {
             $this->provedByAuthorship = true;
         }
     }
@@ -59,7 +62,7 @@ final class ReviewCommentReplayAuthorizer implements ReplayAuthorizer
     public function scope(mixed $result): ResourceRef
     {
         if ($result instanceof AnchoredCommentData) {
-            $isAuthor = $this->verb !== self::VERB_ADD && $this->isActorAuthor($result->comment->authorType, $result->comment->authorId);
+            $isAuthor = $this->verb !== CommentMutationVerb::Add && $this->isActorAuthor($result->comment->authorType, $result->comment->authorId);
 
             return new ResourceRef($isAuthor ? self::AUTHORED : 'node', $result->comment->nodeId);
         }
@@ -73,10 +76,7 @@ final class ReviewCommentReplayAuthorizer implements ReplayAuthorizer
             ? $resource->id
             : ($scope !== null && in_array($scope->kind, ['node', self::AUTHORED], true) ? $scope->id : $this->nodeId);
 
-        $drive = ReviewDriveHandle::fromContext($this->vaulter, $this->context);
-        if ($drive->snapshot()->status !== DriveStatus::Active) {
-            throw DriveArchivedException::forDrive($drive->snapshot()->id);
-        }
+        $drive = ReviewDriveHandle::activeFromContext($this->vaulter, $this->context);
 
         // Enforces View + live node existence (trashed/hidden -> NodeNotFoundException).
         $drive->nodes()->find($targetNodeId);
@@ -91,10 +91,10 @@ final class ReviewCommentReplayAuthorizer implements ReplayAuthorizer
         }
 
         $authored = $scope?->kind === self::AUTHORED;
-        if ($this->verb === self::VERB_EDIT && ! $authored) {
+        if ($this->verb === CommentMutationVerb::Edit && ! $authored) {
             throw PermissionDeniedException::forAction('comment.edit');
         }
-        if ($this->verb !== self::VERB_ADD && ! $authored && ! ($abilities[Ability::Edit->value] ?? false)) {
+        if ($this->verb !== CommentMutationVerb::Add && ! $authored && ! ($abilities[Ability::Edit->value] ?? false)) {
             throw PermissionDeniedException::forAbility(Ability::Edit->value);
         }
     }

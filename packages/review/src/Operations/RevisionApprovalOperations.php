@@ -17,9 +17,7 @@ use Vaulter\Drive\Contracts\DriveHandle;
 use Vaulter\Drive\Data\ListOptions;
 use Vaulter\Drive\Data\Snapshots\NodeSnapshot;
 use Vaulter\Drive\Enums\Access\Ability;
-use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
-use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
 use Vaulter\EditorPro\Review\Approvals\ApprovalSourceVerifierRegistry;
@@ -480,9 +478,7 @@ final readonly class RevisionApprovalOperations implements DriveExtension, Revis
 
     private function assertActiveDrive(DriveHandle $drive): void
     {
-        if ($drive->snapshot()->status !== DriveStatus::Active) {
-            throw DriveArchivedException::forDrive($drive->snapshot()->id);
-        }
+        ReviewDriveHandle::assertActive($drive);
     }
 
     private static function assignmentRef(BindRevisionApprovalInput $input): string

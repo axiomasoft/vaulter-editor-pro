@@ -30,14 +30,11 @@ use Vaulter\Drive\Contracts\DriveExtension;
 use Vaulter\Drive\Contracts\DriveHandle;
 use Vaulter\Drive\Data\Snapshots\NodeSnapshot;
 use Vaulter\Drive\Enums\Access\Ability;
-use Vaulter\Drive\Enums\DriveStatus;
 use Vaulter\Drive\Exceptions\Access\PermissionDeniedException;
-use Vaulter\Drive\Exceptions\DriveArchivedException;
 use Vaulter\Drive\Exceptions\Nodes\NodeNotFoundException;
 use Vaulter\Drive\Exceptions\Profiles\ProfileRestrictionException;
 use Vaulter\Drive\Operations\DriveContext;
 use Vaulter\Drive\Vaulter;
-use Vaulter\EditorPro\Contracts\ContentProtectionPolicy;
 use Vaulter\EditorPro\Exchange\Configuration\ExchangeOptions;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeImportInput;
 use Vaulter\EditorPro\Exchange\Data\ApplyExchangeReceiptData;
@@ -60,6 +57,8 @@ use Vaulter\EditorPro\Exchange\Repositories\ExchangeLookup;
 use Vaulter\EditorPro\Exchange\Repositories\ExchangeReviewStateStore;
 use Vaulter\EditorPro\Exchange\Runtime\CanonicalJson;
 use Vaulter\EditorPro\Exchange\Runtime\PdfRenderer;
+use Vaulter\EditorPro\Exchange\Support\ContentProtectionGuard;
+use Vaulter\EditorPro\Exchange\Support\Payload;
 use Vaulter\Idempotency\IdempotentWrite;
 use Vaulter\Media\Contracts\Cas\BlobStore;
 use Vaulter\Media\Exceptions\Cas\BlobUnavailableException;
@@ -1047,37 +1046,17 @@ final readonly class ExchangeOperations implements DriveExtension
 
     private function assertWriteAllowed(string $nodeId, string $operation): void
     {
-        $policy = $this->protectionPolicy();
-        if ($policy !== null && ! $policy->allowsWrite($this->context, $nodeId, $operation)) {
-            throw PermissionDeniedException::forAction($operation);
-        }
+        ContentProtectionGuard::assertWriteAllowed($this->container, $this->context, $nodeId, $operation);
     }
 
     private function assertExportAllowed(string $nodeId, string $format): void
     {
-        $policy = $this->protectionPolicy();
-        if ($policy !== null && ! $policy->allowsExport($this->context, $nodeId, $format)) {
-            throw PermissionDeniedException::forAction('exchange.export');
-        }
-    }
-
-    private function protectionPolicy(): ?ContentProtectionPolicy
-    {
-        if (! $this->container->bound(ContentProtectionPolicy::class)) {
-            return null;
-        }
-
-        return $this->container->make(ContentProtectionPolicy::class);
+        ContentProtectionGuard::assertExportAllowed($this->container, $this->context, $nodeId, $format);
     }
 
     private function activeDrive(): DriveHandle
     {
-        $drive = ExchangeDriveHandle::fromContext($this->vaulter, $this->context);
-        if ($drive->snapshot()->status !== DriveStatus::Active) {
-            throw DriveArchivedException::forDrive($drive->snapshot()->id);
-        }
-
-        return $drive;
+        return ExchangeDriveHandle::activeFromContext($this->vaulter, $this->context);
     }
 
     /**
@@ -1086,11 +1065,6 @@ final readonly class ExchangeOperations implements DriveExtension
      */
     private static function stringMap(array $raw): array
     {
-        $out = [];
-        foreach ($raw as $k => $v) {
-            $out[(string) $k] = $v;
-        }
-
-        return $out;
+        return Payload::stringMap($raw);
     }
 }

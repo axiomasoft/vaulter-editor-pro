@@ -5,8 +5,8 @@
 #
 # Usage: scripts/ci/checkout-ecosystem.sh [sibling ...]   (default: all three)
 #
-# Packman is fetched at the tag named by the version the root composer.json pins for
-# axiomasoft/packman, so CI and the path repository can never disagree. The Vaulter
+# Packman is fetched at the commit pinned by packman_ref below (matching the composer.json
+# path repository version), so CI and the path repository agree. The Vaulter
 # base is pinned for the document merge contract and the Vue createTransport export.
 # Collaboration follows main. VAULTER_READ_TOKEN, when set, is sent as an HTTP header
 # (never written into a URL or a git config) for the private repositories.
